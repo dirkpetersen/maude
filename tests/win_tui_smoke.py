@@ -146,14 +146,17 @@ try:
             from textual.widgets import RadioButton
             rb = lambda sel, n: app.query_one(sel).query(RadioButton)[n]
             labels = lambda sel: [str(b.label) for b in app.query_one(sel).query(RadioButton) if b.display]
-            get_on = lambda: {sel: [str(b.label) for b in app.query_one(sel).query(RadioButton) if b.value]
+            back = lambda l: next((a for a in maude.AGENTS if maude.agent_display(a) == l), l)  # shown label -> internal name
+            get_on = lambda: {sel: [back(str(b.label)) for b in app.query_one(sel).query(RadioButton) if b.value]
                               for sel in ("#agent-select", "#model-select")}
             cols = [app.query_one(i).region.x for i in ("#agent-col", "#model-col", "#effort-col")]
             assert cols == sorted(cols) and len(set(cols)) == 3, cols            # Agent | Model | Thinking, left to right
             assert [str(app.query_one(i).render()) for i in ("#agent-label", "#model-label", "#effort-label")] == ["Agent", "Model", "Thinking"]
             AG = ["Claude Code", "Codex", "Antigravity", "Grok CLI", "Kiro CLI", "GitHub Copilot CLI", "OpenCode", "Crush"]
-            assert labels("#agent-select") == AG == list(maude.AGENTS), labels("#agent-select")
-            dis = lambda: [str(b.label) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
+            assert AG == list(maude.AGENTS)
+            SHOWN = ["Claude Code", "Codex", "Antigravity", "Grok", "Kiro", "GH Copilot", "OpenCode", "Crush"]
+            assert labels("#agent-select") == SHOWN == [maude.agent_display(a) for a in AG], labels("#agent-select")
+            dis = lambda: [back(str(b.label)) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
             assert dis() == [a for a in AG if a not in ("Kiro CLI", "GitHub Copilot CLI")], dis()
             assert all(b.display for b in app.query_one("#agent-select").query(RadioButton))  # greyed out, not hidden
             await wait_until(pilot, lambda: get_on() == {"#agent-select": ["Kiro CLI"], "#model-select": ["auto"]})
@@ -459,7 +462,8 @@ try:
         async with maude.MaudeApp().run_test(size=(120, 35)) as pilot:
             app = pilot.app
             await pilot.pause()
-            lit = lambda sel: [str(b.label) for b in app.query_one(sel).query(RadioButton) if b.value]
+            back = lambda l: next((a for a in maude.AGENTS if maude.agent_display(a) == l), l)
+            lit = lambda sel: [back(str(b.label)) for b in app.query_one(sel).query(RadioButton) if b.value]
             await wait_until(pilot, lambda: lit("#model-select") == ["sonnet"] and lit("#agent-select") == ["Kiro CLI"] and lit("#effort-select") == ["high"])
             await wait_until(pilot, lambda: all(app.query_one(i).region.height > 0 for i in ("#model-select", "#agent-select", "#effort-select", "#fresh-context", "#perplexity", "#maude-version")))
             assert lit("#model-select") == ["sonnet"] and lit("#agent-select") == ["Kiro CLI"], (lit("#model-select"), lit("#agent-select"))
@@ -849,7 +853,7 @@ try:
                                                     "focus=" + str(scr.focused), "rc=" + (rc_file.read_text() if rc_file.exists() else "-"))
 
     async def check_settings_screen():
-        disabled = lambda a: [str(b.label) for b in a.query_one("#agent-select").query(RadioButton) if b.disabled]
+        disabled = lambda a: [next((x for x in maude.AGENTS if maude.agent_display(x) == str(b.label)), str(b.label)) for b in a.query_one("#agent-select").query(RadioButton) if b.disabled]
         akey_file, okey_file = home / ".maude" / "anthropic-key", home / ".maude" / "opencode-key"
         maude.save_settings({"native_only_approved": True})
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:

@@ -16,6 +16,7 @@ mkdir -p "$d/home"
 py() { HOME="$d/home" python3 -I "${SCRIPT_DIR}/maude-extract.py" "$MAUDE_PY" "$1"; }
 
 assert_eq "agents, in order" "('Claude Code', 'Codex', 'Antigravity', 'Grok CLI', 'Kiro CLI', 'GitHub Copilot CLI', 'OpenCode', 'Crush')" "$(py 'AGENTS')"
+assert_eq "agent_display shortens the three CLI names" "Grok|Kiro|GH Copilot|Codex" "$(py '"|".join(agent_display(a) for a in ("Grok CLI", "Kiro CLI", "GitHub Copilot CLI", "Codex"))')"
 assert_eq "binaries come from AGENT_BINARIES" "{'Claude Code': 'claude', 'Codex': 'codex', 'Antigravity': 'agy', 'Grok CLI': 'grok', 'Kiro CLI': 'kiro-cli', 'GitHub Copilot CLI': 'copilot', 'OpenCode': 'opencode', 'Crush': 'crush'}" "$(py 'AGENT_BIN')"
 assert_eq "tool file missing -> default" "Claude Code" "$(py 'read_tool()')"
 assert_eq "save + read"       "Crush"       "$(py 'save_tool("Crush") or read_tool()')"

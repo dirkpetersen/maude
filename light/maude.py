@@ -643,6 +643,13 @@ OLD_MODEL_FILE = Path.home() / ".maude-model"  # previous location, migrated on 
 AGENTS        = ("Claude Code", "Codex", "Antigravity", "Grok CLI", "Kiro CLI",
                  "GitHub Copilot CLI", "OpenCode", "Crush")
 AI_TOOLS      = AGENTS
+# Display-only names for the Agent column (the internal names above are persistent keys: files, models json, dicts).
+AGENT_DISPLAY = {"Grok CLI": "Grok", "Kiro CLI": "Kiro", "GitHub Copilot CLI": "GH Copilot"}
+
+
+def agent_display(name: str) -> str:
+    """The label shown in the Agent column for an internal agent name."""
+    return AGENT_DISPLAY.get(name, name)
 DEFAULT_TOOL  = "Claude Code"
 # Agent -> the command it runs (the vendors' names come from AGENT_BINARIES, shared with the installers).
 AGENT_BIN = {"Claude Code": "claude", "Codex": AGENT_BINARIES["codex"], "Antigravity": AGENT_BINARIES["antigravity"],
@@ -6515,7 +6522,7 @@ class MaudeApp(App):
                         yield Label("Agent", id="agent-label")
                         with RadioSet(id="agent-select"):
                             for t in AGENTS:
-                                yield RadioButton(t, value=(t == self._tool),
+                                yield RadioButton(agent_display(t), value=(t == self._tool),
                                                   disabled=not agent_allowed(t, self._settings))
                     with Vertical(classes="opt-col", id="model-col"):
                         yield Label("Model", id="model-label")
@@ -7024,8 +7031,8 @@ class MaudeApp(App):
         session (the saved choice is not overwritten). Turning it off enables everything and goes back to the
         saved agent. Inside the sandbox it changes nothing. The Settings screen calls this after save_settings()."""
         self._settings = load_settings()
-        for b in self.query_one("#agent-select", RadioSet).query(RadioButton):
-            b.disabled = not agent_allowed(str(b.label), self._settings)
+        for a, b in zip(AGENTS, self.query_one("#agent-select", RadioSet).query(RadioButton)):
+            b.disabled = not agent_allowed(a, self._settings)
         saved = read_tool()
         want = restrict_agent(saved, self._settings)  # the user's own choice, unless forbidden now
         self._forced = want != saved
@@ -7046,7 +7053,10 @@ class MaudeApp(App):
 
     @on(RadioSet.Changed, "#agent-select")
     def agent_changed(self, event: RadioSet.Changed) -> None:
-        new = str(event.pressed.label)
+        idx = event.index
+        if not 0 <= idx < len(AGENTS):
+            return
+        new = AGENTS[idx]
         if new == self._tool:
             return
         if not agent_allowed(new, self._settings):  # greyed out: cannot normally be clicked, never accept it
