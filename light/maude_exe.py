@@ -1303,32 +1303,74 @@ def ensure_user_path(d: str) -> bool:
         return False
 
 
-def self_install(env=os.environ, warn=lambda m: print(m, file=sys.stderr)) -> tuple[str, bool, bool]:
+def install_failed_text(target: str, err, old_ver: str | None, new_ver: str, vt: bool = False,
+                        exists: bool = True, cur: str = "") -> str:
+    """The prominent block shown when the installed maude.exe could not be replaced (pure; vt = colours).
+    exists: the target is there (an older copy stays in use); else a first install failed and cur is used."""
+    if exists:
+        old = f"version {old_ver}" if old_ver else "an older version"
+        lines = [
+            "MAUDE COULD NOT UPDATE ITS INSTALLED COPY",
+            "",
+            f"The installed copy at {target} could NOT be replaced.",
+            f"Reason: {err}",
+            "Most likely it is in use by another running Maude, or access was denied.",
+            "Close ALL Maude windows, then run this maude.exe again.",
+            "",
+            f"Until then Explorer's \"Open in Maude\" and the 'maude' command keep running the OLD copy ({old}),",
+            f"not this one (version {new_ver}).",
+        ]
+    else:
+        lines = [
+            "MAUDE COULD NOT BE INSTALLED",
+            "",
+            f"Maude could not be installed to {target}: {err}",
+            f"Explorer's \"Open in Maude\" will use this copy at {cur or 'this location'} instead (version {new_ver}).",
+            "Keep this file where it is, or fix the problem above and run this maude.exe again.",
+        ]
+    w = max(len(x) for x in lines) + 4
+    bar = "*" * (w + 2)
+    body = [bar] + ["* " + x.ljust(w - 2) + " *" for x in lines] + [bar]
+    text = "\n".join(body)
+    if vt:
+        text = "\x1b[1;38;2;224;82;82m" + text + "\x1b[0m"
+    return "\n" + text + "\n"
+
+
+def self_install(env=os.environ, warn=lambda m: print(m, file=sys.stderr), fail=None) -> tuple[str, bool, bool]:
     """Return (exe path used by the menu, whether the exe or menu changed, whether PATH changed).
-    warn() receives the one warning it may print (so the caller can clear the banner first)."""
+    warn() receives the one-line notes it may print (so the caller can clear the banner first).
+    fail(target, err, old_ver, exists, cur) is called instead of warn() when the installed copy could not be replaced."""
     if not getattr(sys, "frozen", False):  # plain `python maude_exe.py`: never install python.exe
         return os.path.abspath(sys.executable), False, False
     import winreg
     cur = os.path.abspath(sys.executable)
     target = install_target(env["USERPROFILE"])
     exe, changed = target, False
+    inst_ver = None
     if os.path.normcase(cur) != os.path.normcase(target):
         os.makedirs(os.path.dirname(target), exist_ok=True)
         tmp = target + ".new"
         try:
             same = (os.path.isfile(target) and os.path.getsize(target) == os.path.getsize(cur)
                     and open(target, "rb").read() == open(cur, "rb").read())
-            if not same and os.path.isfile(target) and not should_overwrite_installed(VERSION, installed_version(target)):
+            if not same and os.path.isfile(target):
+                inst_ver = installed_version(target)
+            if not same and os.path.isfile(target) and not should_overwrite_installed(VERSION, inst_ver):
                 warn(f"maude: the installed {target} is newer than this maude.exe ({VERSION}); keeping it.")
             elif not same:
                 shutil.copy2(cur, tmp)
                 os.replace(tmp, target)  # fails with PermissionError while the old copy runs
                 changed = True
         except OSError as err:
-            warn(f"maude: could not update {target}: {err}")
             with contextlib.suppress(OSError):
                 os.remove(tmp)
-            if not os.path.exists(target):
+            exists = os.path.exists(target)
+            if fail is not None:
+                fail(target, err, inst_ver, exists, cur)
+            else:
+                warn(f"maude: could not update {target}: {err}")
+            if not exists:
                 exe = cur
     for k in KEYS:
         try:
@@ -1460,6 +1502,25 @@ def clear_banner(out=None) -> None:
     with contextlib.suppress(Exception):
         out.write("\x1b[1A\r\x1b[2K")
         out.flush()
+
+
+def clear_screen(out=None, isatty=None, enable_vt=None) -> bool:
+    """Start an agent on a clean screen: clear the screen and home the cursor (the scrollback is left alone).
+    Only on a real console (stdout a tty) with virtual terminal sequences working; a no-op when output is
+    redirected and with MAUDE_STEP_TIMING=1 (so the timing lines printed before stay visible). Never raises."""
+    out = out or sys.stdout
+    try:
+        if os.environ.get("MAUDE_STEP_TIMING") == "1":
+            return False
+        if not (isatty() if isatty else out.isatty()):
+            return False
+        if not (enable_vt or _enable_vt)():
+            return False
+        out.write("\x1b[2J\x1b[H")
+        out.flush()
+        return True
+    except Exception:
+        return False
 
 
 def timing_report(marks, out=None) -> None:
@@ -1884,7 +1945,16 @@ def _main(argv: list[str]) -> int:
         def _warn(msg):
             clear_banner()
             print(msg, file=sys.stderr)
-        exe, changed, path_changed = self_install(warn=_warn)
+        def _fail(target, err, old_ver, exists, cur):
+            clear_banner()
+            vt = False
+            with contextlib.suppress(Exception):
+                vt = sys.stderr.isatty() and _enable_vt()
+            print(install_failed_text(target, err, old_ver, VERSION, vt, exists, cur), file=sys.stderr)
+            if sys.stdin.isatty() and not sys.stdout.closed:
+                with contextlib.suppress(EOFError, OSError):
+                    input("Press Enter to continue with this copy. ")
+        exe, changed, path_changed = self_install(warn=_warn, fail=_fail)
         if changed or path_changed:
             clear_banner()
         if changed:

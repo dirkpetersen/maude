@@ -1534,9 +1534,7 @@ MODELS_FALLBACK_JSON = r'''{
       {"label": "opus", "id": "claude-opus-5.5"},
       {"label": "sonnet", "id": "claude-sonnet-5.5"},
       {"label": "haiku", "id": "claude-haiku-5.5"},
-      {"label": "5.6 sol", "id": "gpt-5.6-sol"},
-      {"label": "5.6 terra", "id": "gpt-5.6-terra"},
-      {"label": "5.6 luna", "id": "gpt-5.6-luna"},
+      {"label": "6.2 astra", "id": "gpt-6.2-astra"},
       {"label": "grok 4.7", "id": "grok-4.7"}
     ]},
     "GitHub Copilot CLI": {"models": [
@@ -1843,6 +1841,9 @@ def _open_project_win(path: Path, model: str, fresh: bool, tool: str, effort: st
     """Windows: run the tool natively in the project folder, OUTSIDE the sandbox, with normal
     permission prompts (no bypass flag anywhere). Children go through mx._run so Ctrl+C
     never kills them."""
+    clear = getattr(mx, "clear_screen", None)
+    if clear:  # a clean screen for this open (no-op unless a real console); what Maude prints next stays visible
+        clear()
     with _timed("offer_git"):
         mx.offer_git()
     with _timed("offer_gh"):

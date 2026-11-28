@@ -1083,10 +1083,10 @@ if mode in ("realtui", "notfolder"):
 else:
     m.run_tui = lambda *a, **k: (m.clear_banner(), ev.append(("call", "tui")))[1] or 0  # real run_tui erases before app.run()
 if mode == "warn":
-    m.self_install = lambda env=None, warn=None: (warn("maude: could not update X: denied"), ("x", False, False))[1]
+    m.self_install = lambda env=None, warn=None, fail=None: (warn("maude: could not update X: denied"), ("x", False, False))[1]
     os.environ.pop("MAUDE_NO_INSTALL", None)
 elif mode == "installed":
-    m.self_install = lambda env=None, warn=None: ("C:\\x\\maude.exe", True, True)
+    m.self_install = lambda env=None, warn=None, fail=None: ("C:\\x\\maude.exe", True, True)
     os.environ.pop("MAUDE_NO_INSTALL", None)
 else:
     os.environ["MAUDE_NO_INSTALL"] = "1"
@@ -1231,4 +1231,35 @@ with m.timed("x"): pass'
 assert_eq "timed: silent without MAUDE_STEP_TIMING (even with MAUDE_TIMING=1)" "" "$(env -u MAUDE_STEP_TIMING MAUDE_TIMING=1 python3 -I -c "$tm_code" "${SCRIPT_DIR}/../light" 2>&1)"
 assert_contains "timed: prints with MAUDE_STEP_TIMING=1" "Maude timing: x " "$(env -u MAUDE_TIMING MAUDE_STEP_TIMING=1 python3 -I -c "$tm_code" "${SCRIPT_DIR}/../light" 2>&1)"
 
+# install_failed_text: the fat warning when the installed copy cannot be replaced
+IFT="$(py "m.install_failed_text(r'C:\\u\\.local\\bin\\maude.exe', PermissionError(13, 'Access is denied'), '1.2.3', '1.3.0')")"
+assert_contains "install failed: says could NOT be replaced" "could NOT be replaced" "$IFT"
+assert_contains "install failed: target" 'C:\u\.local\bin\maude.exe' "$IFT"
+assert_contains "install failed: error" "Access is denied" "$IFT"
+assert_contains "install failed: old version" "version 1.2.3" "$IFT"
+assert_contains "install failed: new version" "version 1.3.0" "$IFT"
+assert_contains "install failed: close windows" "Close ALL Maude windows" "$IFT"
+assert_eq "install failed: plain has no escape" 0 "$(py "int('\x1b' in m.install_failed_text('t', 'e', None, '1'))")"
+assert_eq "install failed: vt has escape" 1 "$(py "int('\x1b' in m.install_failed_text('t', 'e', None, '1', True))")"
+FIRST="$(py "m.install_failed_text(r'C:\\u\\bin\\maude.exe', 'denied', None, '1.3.0', False, False, r'C:\\dl\\maude.exe')")"
+assert_contains "install failed (first install): says not installed" "could not be installed to C:\\u\\bin\\maude.exe: denied" "$FIRST"
+assert_contains "install failed (first install): uses this copy" 'will use this copy at C:\dl\maude.exe' "$FIRST"
+assert_eq "install failed (first install): no OLD wording" 0 "$(py "int('OLD' in m.install_failed_text('t', 'e', None, '1', False, False, 'c'))")"
+assert_eq "install failed (update): no 'will use this copy'" 0 "$(py "int('will use this copy' in m.install_failed_text('t', 'e', '1', '2'))")"
+assert_contains "install failed: unknown old version" "an older version" "$(py "m.install_failed_text('t', 'e', None, '1')")"
+# clear_screen: only on a tty with VT, never with MAUDE_STEP_TIMING=1, never raises
+CS="$(python3 -I - "${SCRIPT_DIR}/../light" <<'PY'
+import sys, io, os
+sys.path.insert(0, sys.argv[1])
+import maude_exe as m
+def case():
+    o = io.StringIO(); r = m.clear_screen(o, *case.a)
+    return r, o.getvalue().replace("\x1b", "ESC")
+case.a = (lambda: False, lambda: True); print(*case())
+case.a = (lambda: True, lambda: False); print(*case())
+case.a = (lambda: True, lambda: True); print(*case())
+os.environ["MAUDE_STEP_TIMING"] = "1"; print(*case())
+PY
+)"
+assert_eq "clear_screen: no tty / no VT / clears / timing mode" "$(printf 'False \nFalse \nTrue ESC[2JESC[H\nFalse ')" "$CS"
 suite_summary

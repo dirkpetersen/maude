@@ -155,7 +155,8 @@ HKCU\Software\Classes\Directory\Background\shell\OpenInMaude\command  (default) 
 ```
 
 3. Adds `%USERPROFILE%\.local\bin` to the user PATH (`HKCU\Environment`, value `Path`, appended, nothing reordered, the system PATH is never touched) if it is not there, and broadcasts a settings change. This runs on every start, so it also repairs a PATH entry that a user removed. Open a new PowerShell window to type `maude`.
-4. When the exe or the menu was newly installed, prints: Shift+right-click any folder in Explorer and select "Open in Maude". When PATH changed, it also says so.
+4. If the installed copy cannot be replaced (usually because another running Maude holds `maude.exe`, or access is denied), Maude shows a framed red warning with the reason and the versions: Explorer's "Open in Maude" and the `maude` command keep running the old copy until you close all Maude windows and run the new `maude.exe` again. It waits for Enter ("Press Enter to continue with this copy") when run in a console. When no copy was installed yet, the warning says Maude could not be installed and that this copy is used instead. A newer installed copy is only a one-line note.
+5. When the exe or the menu was newly installed, prints: Shift+right-click any folder in Explorer and select "Open in Maude". When PATH changed, it also says so.
 
 Windows 11 shows these entries under "Show more options".
 

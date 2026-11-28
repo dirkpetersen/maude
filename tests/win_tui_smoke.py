@@ -161,7 +161,7 @@ try:
             assert all(b.display for b in app.query_one("#agent-select").query(RadioButton))  # greyed out, not hidden
             await wait_until(pilot, lambda: get_on() == {"#agent-select": ["Kiro CLI"], "#model-select": ["auto"]})
             assert get_on() == {"#agent-select": ["Kiro CLI"], "#model-select": ["auto"]}, get_on()
-            assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku", "5.6 sol", "5.6 terra", "5.6 luna", "grok 4.7"], labels("#model-select")
+            assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku", "6.2 astra", "grok 4.7"], labels("#model-select")
             assert not app.query_one("#effort-select").disabled  # Kiro CLI has --effort
             assert maude.read_tool() == "Claude Code" and not maude.MODEL_FILE.exists(), "a restricted start writes nothing"
             await pilot.click(rb("#agent-select", 7)); await pilot.pause()   # Crush: disabled, a click changes nothing
@@ -491,7 +491,7 @@ try:
                 auto = app.query_one("#autostart", Checkbox)
                 assert str(auto.label) == "Autostart" and auto.region.height == 1 and auto.region.x == fresh.region.x, auto.region
                 assert auto.region.y == perp.region.y + 1 and auto.region.bottom <= side.bottom, (auto.region, side)
-                # With a 9-entry model list (Kiro CLI, Copilot CLI) the sandbox column is one row taller
+                # With a 9-entry model list (Copilot CLI) the sandbox column is one row taller
                 # than 120x35 shows: the version line is reached by scrolling the sidebar (at most 1 row).
                 sb = app.query_one("#sidebar")
                 assert sb.max_scroll_y <= 1, sb.max_scroll_y
