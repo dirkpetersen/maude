@@ -100,7 +100,7 @@ assert_eq "bun: missing -> skipped quietly" "skipped" "$out"
 
 # ── One-time Gemini cleanup (_remove_gemini_once) ───────────────────
 gh="$d/gemhome"; mkdir -p "$gh/.claude/skills/gemini" "$gh/.gemini" "$gh/.local/bin" "$gh/.bun/bin"
-printf -- '---\nname: gemini\n---\nbody\n' > "$gh/.claude/skills/gemini/SKILL.md"
+printf -- "---\nname: gemini\ndescription: Wield Google's Gemini CLI as a powerful auxiliary tool\n---\nbody\n" > "$gh/.claude/skills/gemini/SKILL.md"
 echo keep > "$gh/.gemini/.env"
 ln -s "$gh/.bun/bin/gemini" "$gh/.local/bin/gemini"
 printf '#!/bin/sh\necho "$@" >> "$HOME/bun.log"\n' > "$gh/.bun/bin/bun"; chmod +x "$gh/.bun/bin/bun"
@@ -112,6 +112,10 @@ assert_eq "gemini cleanup: bun remove -g ran" "remove -g @google/gemini-cli" "$(
 assert_file_exists "gemini cleanup: marker written" "$gh/.maude/gemini-removed"
 ( HOME="$gh"; _remove_gemini_once )
 assert_eq "gemini cleanup: runs once" "1" "$(wc -l < "$gh/bun.log" | tr -d ' ')"
+# a user's own gemini skill (no Maude description line) is kept
+gu="$d/gemuser"; mkdir -p "$gu/.claude/skills/gemini"; printf -- '---\nname: gemini\n---\nmine\n' > "$gu/.claude/skills/gemini/SKILL.md"
+( HOME="$gu"; PATH=/usr/bin:/bin; _remove_gemini_once ) >/dev/null
+assert_file_exists "gemini cleanup: user's own skill kept" "$gu/.claude/skills/gemini/SKILL.md"
 # a skill dir with user files is never deleted
 rm -f "$gh/.maude/gemini-removed"; mkdir -p "$gh/.claude/skills/gemini"
 printf -- '---\n' > "$gh/.claude/skills/gemini/SKILL.md"; echo mine > "$gh/.claude/skills/gemini/notes.txt"

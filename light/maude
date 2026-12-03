@@ -441,25 +441,25 @@ _update_lock() {
 }
 
 # Gemini was replaced by Antigravity. Once per sandbox (marker ~/.maude/gemini-removed): remove the Maude-managed
-# reviewer skill (only ~/.claude/skills/gemini when it is the SKILL.md that Maude downloaded: a real dir holding
-# nothing but SKILL.md, or a symlink; never anything else) and the Bun global package. ~/.gemini is user data
-# and stays. rm -f / rmdir only, no recursive delete.
+# reviewer skill (only ~/.claude/skills/gemini when it is a real dir holding nothing but the SKILL.md that Maude
+# shipped, recognised by its description line; never anything else), Maude's ~/.local/bin/gemini link into
+# ~/.bun, the cached lib and the Bun global package. ~/.gemini is user data and stays. No recursive delete.
 _remove_gemini_once() {
     local marker="$HOME/.maude/gemini-removed" sk="$HOME/.claude/skills/gemini"
     [[ -e "$marker" ]] && return 0
-    if [[ -L "$sk" ]]; then
-        rm -f "$sk"
-    elif [[ -d "$sk" ]]; then
+    if [[ -d "$sk" && ! -L "$sk" ]]; then
         local extra
         extra=$(find "$sk" -mindepth 1 ! -name SKILL.md -print -quit 2>/dev/null)
-        if [[ -z "$extra" ]] && head -n 1 "$sk/SKILL.md" 2>/dev/null | grep -q '^---'; then
+        # every Maude-shipped version had this description line; a user's own gemini skill is kept
+        if [[ -z "$extra" ]] && grep -q "^description: Wield Google's Gemini CLI" "$sk/SKILL.md" 2>/dev/null; then
             rm -f "$sk/SKILL.md"
             rmdir "$sk" 2>/dev/null || true
         else
-            echo -e "${YELLOW}  Note: ~/.claude/skills/gemini holds other files; left in place (remove it yourself).${NC}"
+            echo -e "${YELLOW}  Note: ~/.claude/skills/gemini is not the copy Maude installed; left in place (remove it yourself).${NC}"
         fi
     fi
-    [[ -L "$HOME/.local/bin/gemini" ]] && rm -f "$HOME/.local/bin/gemini"
+    [[ -L "$HOME/.local/bin/gemini" && "$(readlink "$HOME/.local/bin/gemini")" == */.bun/bin/gemini ]] && rm -f "$HOME/.local/bin/gemini"
+    rm -f "$HOME/.local/lib/maude/gemini.sh"   # an old wrapper whose self-update failed would otherwise reinstall it
     if [[ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]] || command -v bun >/dev/null 2>&1; then
         local _b; _b="${BUN_INSTALL:-$HOME/.bun}/bin/bun"; [[ -x "$_b" ]] || _b=bun
         ( flock -w 600 9 2>/dev/null || true; timeout -k 10 120 "$_b" remove -g @google/gemini-cli >/dev/null 2>&1 || true ) 9>"$HOME/.maude-pkg-install.lock"
