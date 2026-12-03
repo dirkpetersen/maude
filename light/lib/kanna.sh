@@ -19,7 +19,7 @@ kanna_needs_fix() {
 _kanna_fix_version() {
     kanna_needs_fix || return 0
     echo "Updating kanna to $KANNA_WANT. This can take up to 2 minutes, please wait..." >&2
-    ( flock -w 600 9 2>/dev/null || true; bun install -g "$KANNA_PKG" ) 9>"$HOME/.maude-pkg-install.lock" >&2 || true
+    ( flock -w 600 9 2>/dev/null || true; timeout -k 10 "${MAUDE_PKG_TIMEOUT:-300}" bun install -g "$KANNA_PKG" || { _r=$?; [[ $_r == 124 || $_r == 137 ]] && echo "install timed out after ${MAUDE_PKG_TIMEOUT:-300} s" >&2; exit $_r; } ) 9>"$HOME/.maude-pkg-install.lock" >&2 || true
     if declare -F ensure_tool_symlinks >/dev/null; then ensure_tool_symlinks; fi
     return 0
 }

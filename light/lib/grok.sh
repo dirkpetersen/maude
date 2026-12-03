@@ -62,7 +62,7 @@ update_grok() {
         installed=1
     # flock serializes global package installs across the concurrent
     # `maude update` jobs (npm's global prefix is shared).
-    elif command -v npm >/dev/null 2>&1 && ( flock -w 600 9 2>/dev/null || true; timeout 300 npm install -g @xai-official/grok >/dev/null 2>&1 ) 9>"$HOME/.maude-pkg-install.lock"; then
+    elif command -v npm >/dev/null 2>&1 && ( flock -w 600 9 2>/dev/null || true; timeout -k 10 "${MAUDE_PKG_TIMEOUT:-300}" npm install -g @xai-official/grok >/dev/null 2>&1 || { _r=$?; [[ $_r == 124 || $_r == 137 ]] && echo "install timed out after ${MAUDE_PKG_TIMEOUT:-300} s" >&2; exit $_r; } ) 9>"$HOME/.maude-pkg-install.lock"; then
         installed=1
     fi
     if [[ $installed -eq 1 ]]; then

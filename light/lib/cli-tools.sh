@@ -27,7 +27,7 @@ update_crush() {
     # npm (not bun): the package downloads its binary in a postinstall script,
     # which bun skips for untrusted packages. flock: npm's global prefix is
     # shared with the concurrent `maude update` jobs.
-    if ( flock -w 600 9 2>/dev/null || true; timeout 300 npm install -g @charmland/crush >/dev/null 2>&1 ) 9>"$HOME/.maude-pkg-install.lock"; then
+    if ( flock -w 600 9 2>/dev/null || true; timeout -k 10 "${MAUDE_PKG_TIMEOUT:-300}" npm install -g @charmland/crush >/dev/null 2>&1 || { _r=$?; [[ $_r == 124 || $_r == 137 ]] && echo "install timed out after ${MAUDE_PKG_TIMEOUT:-300} s" >&2; exit $_r; } ) 9>"$HOME/.maude-pkg-install.lock"; then
         local nb; nb="$(npm prefix -g 2>/dev/null)/bin/crush"
         mkdir -p "$HOME/.local/bin"
         [[ -x "$nb" ]] && ln -sfn "$nb" "$bin"

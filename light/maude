@@ -330,7 +330,7 @@ maude_maybe_update() {
         # ('maude update') so the dispatcher below still launches the TUI.
         # Env-prefix scope: it does not persist in this shell afterwards.
         local _urc=0
-        _MAUDE_UPDATE_THEN_TUI=1 update_all || _urc=$?
+        _MAUDE_UPDATE_THEN_TUI=1 update_all quiet || _urc=$?
         pause_if_update_failed "$_urc"
     fi
 }
@@ -371,10 +371,76 @@ launch_tui() {
     echo ""
 }
 
+# Wait for background jobs (names in $@, PIDs in JPID, exit codes into JRC) and
+# show progress: a line per finished job, and a "still running" line (updated
+# in place on a TTY, at most every MAUDE_PROGRESS_EVERY s (default 15) otherwise).
+_wait_jobs() {
+    local every="${MAUDE_PROGRESS_EVERY:-15}" tty=0 t0=$SECONDS lastp=$SECONDS
+    local n p e line f left
+    local -A _el=()
+    local pending=("$@")
+    [[ -t 1 ]] && tty=1
+    _fmt_secs() { if (( $1 >= 60 )); then printf '%dm%02ds' $(( $1 / 60 )) $(( $1 % 60 )); else printf '%ds' "$1"; fi; }
+    while (( ${#pending[@]} )); do
+        left=()
+        for n in "${pending[@]}"; do
+            p=${JPID[$n]}
+            if kill -0 "$p" 2>/dev/null; then
+                e=$(ps -o etimes= -p "$p" 2>/dev/null | tr -d ' ')
+                [[ -n "$e" ]] && _el[$n]=$e
+                left+=("$n")
+            else
+                wait "$p"; JRC[$n]=$?
+                (( tty )) && printf '\r\033[K'
+                if (( JRC[$n] == 0 )); then
+                    echo -e "${GREEN}  ✓ $n ($(_fmt_secs "${_el[$n]:-0}"))${NC}"
+                else
+                    echo -e "${YELLOW}  ✗ $n failed ($(_fmt_secs "${_el[$n]:-0}"))${NC}"
+                fi
+            fi
+        done
+        pending=("${left[@]}")
+        (( ${#pending[@]} )) || break
+        line=""
+        for n in "${pending[@]}"; do line+="${line:+, }$n $(_fmt_secs "${_el[$n]:-0}")"; done
+        line="  still running ($(_fmt_secs $(( SECONDS - t0 )))): $line"
+        if (( tty )); then
+            printf '\r\033[K%s' "$line"
+        elif (( SECONDS - lastp >= every )); then
+            echo "$line"; lastp=$SECONDS
+        fi
+        sleep 1
+    done
+    (( tty )) && printf '\r\033[K'
+    unset -f _fmt_secs
+    return 0
+}
+
 # ── Update everything: maude CLI, Claude Code, the maude TUI, kanna ───
+# Only one 'maude update' at a time (lock fd 8, non-blocking). The lock is
+# dropped before the self-update re-exec (the new process takes it again) and
+# is closed (8>&-) in every background job, so nothing that outlives
+# update_all can keep it. $1 = quiet: skip silently when it is held.
+_update_unlock() { exec 8>&-; }
+_update_lock() {
+    local f="$HOME/.maude-update.lock" pid when
+    exec 8>>"$f" || return 0
+    if ! flock -n 8; then
+        exec 8>&-
+        if [[ "${1:-}" != quiet ]]; then
+            read -r pid when < "$f" 2>/dev/null || true
+            echo -e "${YELLOW}Another 'maude update' is already running (started ${when:-unknown} / PID ${pid:-unknown}). Wait for it to finish, then try again.${NC}"
+        fi
+        return 1
+    fi
+    : > "$f"
+    echo "$$ $(date +%H:%M:%S)" >&8
+}
+
 update_all() {
     local ts rc=0 _lf
     ts=$(date +%s)
+    _update_lock "${1:-}" || return 0
 
     # Update the maude CLI first. Linux/bash keeps the running script's open
     # inode valid across rename(2), so the current invocation can safely mv a
@@ -401,7 +467,9 @@ update_all() {
                 elif mv "$tmp_path" "$self_path"; then
                     echo -e "${GREEN}  ✓ maude wrapper updated — continuing this update with the new version...${NC}"
                     echo ""
+                    _update_unlock
                     _MAUDE_UPDATE_STAGE2=1 exec "$self_path" update
+                    _update_lock quiet || return 0   # exec failed: take the lock back
                     # Only reached if exec itself failed to launch the new
                     # binary (e.g. permissions) — fall back to finishing this
                     # run with the OLD code, same as before this change.
@@ -544,7 +612,7 @@ update_all() {
           echo "claude is not installed; skipping"
           exit 1
       fi
-    ) > "${JOUT[claude]}" 2>&1 &
+    ) > "${JOUT[claude]}" 2>&1 8>&- &
     JPID[claude]=$!
 
     _alloc_job statusline
@@ -560,7 +628,7 @@ update_all() {
           echo "statusline download missing or invalid (kept existing copy)"
           exit 1
       fi
-    ) > "${JOUT[statusline]}" 2>&1 &
+    ) > "${JOUT[statusline]}" 2>&1 8>&- &
     JPID[statusline]=$!
 
     _alloc_job maudepy
@@ -575,19 +643,19 @@ update_all() {
           echo "could not fetch a valid maude.py (kept existing copy)"
           exit 1
       fi
-    ) > "${JOUT[maudepy]}" 2>&1 &
+    ) > "${JOUT[maudepy]}" 2>&1 8>&- &
     JPID[maudepy]=$!
 
     _alloc_job kanna
     ( if command -v bun >/dev/null 2>&1; then
           # flock serializes global package installs across the concurrent
           # `maude update` jobs (bun/npm share a global store).
-          ( flock -w 600 9 2>/dev/null || true; bun install -g "$KANNA_PKG" ) 9>"$HOME/.maude-pkg-install.lock"
+          ( flock -w 600 9 2>/dev/null || true; timeout -k 10 "${MAUDE_PKG_TIMEOUT:-300}" bun install -g "$KANNA_PKG" || { _r=$?; [[ $_r == 124 || $_r == 137 ]] && echo "install timed out after ${MAUDE_PKG_TIMEOUT:-300} s" >&2; exit $_r; } ) 9>"$HOME/.maude-pkg-install.lock"
       else
           echo "bun is not installed; skipping kanna update"
           exit 1
       fi
-    ) > "${JOUT[kanna]}" 2>&1 &
+    ) > "${JOUT[kanna]}" 2>&1 8>&- &
     JPID[kanna]=$!
 
     mkdir -p "$MAUDE_LIB_DIR"
@@ -605,13 +673,13 @@ update_all() {
           fi
       done
       exit $lib_rc
-    ) > "${JOUT[libs]}" 2>&1 &
+    ) > "${JOUT[libs]}" 2>&1 8>&- &
     JPID[libs]=$!
 
     # The reviewer-CLI jobs below need update_gemini/update_codex/etc, which
     # live in the libs just fetched — wait for that ONE job. The other jobs
     # started above keep running in the background regardless.
-    wait "${JPID[libs]}"; JRC[libs]=$?
+    _wait_jobs libs
 
     # Re-source the freshly-downloaded copies (or the prior cached ones, if
     # the fetch above failed) so this shell — and the jobs about to launch —
@@ -641,30 +709,30 @@ update_all() {
 
     if declare -F update_skills >/dev/null; then
         _alloc_job skills
-        ( update_skills ) > "${JOUT[skills]}" 2> "${JERR[skills]}" &
+        ( update_skills ) > "${JOUT[skills]}" 2> "${JERR[skills]}" 8>&- &
         JPID[skills]=$!
     fi
     if declare -F update_gemini >/dev/null; then
         _alloc_job gemini
-        ( update_gemini ) > "${JOUT[gemini]}" 2> "${JERR[gemini]}" &
+        ( update_gemini ) > "${JOUT[gemini]}" 2> "${JERR[gemini]}" 8>&- &
         JPID[gemini]=$!
     fi
     local _rtool
     for _rtool in codex opencode grok kiro crush antigravity copilot; do
         if declare -F "update_${_rtool}" >/dev/null; then
             _alloc_job "$_rtool"
-            ( "update_${_rtool}" ) > "${JOUT[$_rtool]}" 2> "${JERR[$_rtool]}" &
+            ( "update_${_rtool}" ) > "${JOUT[$_rtool]}" 2> "${JERR[$_rtool]}" 8>&- &
             JPID[$_rtool]=$!
         fi
     done
     unset _rtool
 
-    local _jname
+    local _jname _pend=()
     for _jname in "${!JPID[@]}"; do
-        [[ -n "${JRC[$_jname]+x}" ]] && continue   # libs already waited on above
-        wait "${JPID[$_jname]}"; JRC[$_jname]=$?
+        [[ -n "${JRC[$_jname]+x}" ]] || _pend+=("$_jname")   # libs already waited on above
     done
-    unset _jname
+    _wait_jobs "${_pend[@]}"
+    unset _jname _pend
 
     # ── Print results, in the same order the old sequential run used ────
     echo -e "${BOLD}Updating Claude Code...${NC}"
@@ -991,6 +1059,7 @@ update_all() {
     # Clean up the per-job capture files (individual files, never a dir).
     [[ ${#JOUT[@]} -gt 0 ]] && rm -f "${JOUT[@]}"
     [[ ${#JERR[@]} -gt 0 ]] && rm -f "${JERR[@]}"
+    _update_unlock
     return $rc
 }
 
@@ -1093,7 +1162,7 @@ case "$1" in
         # the TUI. Capture and clear it so it doesn't leak to child processes.
         _then_tui="${_MAUDE_UPDATE_THEN_TUI:-}"
         unset _MAUDE_UPDATE_THEN_TUI
-        update_all
+        update_all ${_then_tui:+quiet}
         _urc=$?
         if [[ "$_then_tui" == "1" ]]; then
             pause_if_update_failed "$_urc"
