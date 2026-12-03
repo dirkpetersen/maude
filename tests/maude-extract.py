@@ -30,6 +30,8 @@ WANT = {
     "load_models_config", "agent_models", "resolve_model", "maybe_update_models", "load_settings", "save_settings",
     "agent_allowed", "restrict_agent", "read_agent_models", "save_agent_model", "maude_dir",
     "_decode_state", "_migrate_state", "_read_state", "_write_state", "read_model_effort", "_save_model_effort",
+    "AGENT_UPDATES_FILE", "AGENT_UPDATE_SECS", "agent_update_due", "agent_update_prompt", "read_agent_updates",
+    "record_agent_update", "offer_agent_update", "AGENT_LIB", "sandbox_install_agent", "sandbox_agent_run",
     "read_model", "read_effort", "save_model", "save_effort", "replace_retry", "_mac_has_claude_sessions",
 }
 src = open(sys.argv[1], encoding="utf-8").read()

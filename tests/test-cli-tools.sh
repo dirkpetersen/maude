@@ -87,7 +87,7 @@ assert_eq "agy: binary content from the archive" "agy-binary" "$(cat "$h/.local/
 assert_contains "agy: manifest of this CPU" "/manifests/linux_${_arch}.json" "$(cat "$d/log")"
 assert_eq "agy: every URL is https" "0" "$(grep -v '^FLAG' "$d/log" | grep -vc '^https://')"
 run "$h" good ok update_antigravity
-assert_eq "agy: second run is a no-op" "cli: installed (updates itself)" "$RUN_OUT"
+assert_eq "agy: second run is a no-op" "cli: installed (updates itself; the TUI can re-download it)" "$RUN_OUT"
 assert_eq "agy: no network on the no-op run" "0" "$(wc -l < "$d/log" | tr -d ' ')"
 
 h="$d/h2"; mkdir -p "$h"
@@ -129,7 +129,10 @@ assert_contains "copilot: script gets no terminal on stdin" "STDIN=notty" "$(cat
 assert_contains "copilot: curl is https-only and path-as-is" "FLAG --path-as-is" "$(cat "$d/log")"
 assert_contains "copilot: --proto-redir =https" "FLAG --proto-redir =https" "$(cat "$d/log")"
 run "$h" good ok update_copilot
-assert_eq "copilot: second run is a no-op" "cli: installed (update with 'copilot update')" "$RUN_OUT"
+assert_eq "copilot: second run is a no-op" "cli: installed (the TUI offers updates when you open it)" "$RUN_OUT"
+MAUDE_AGENT_UPGRADE=1 run "$h" good ok update_copilot
+assert_eq "copilot: MAUDE_AGENT_UPGRADE=1 runs the installer again" "cli: installed" "$RUN_OUT"
+assert_contains "copilot: upgrade run downloads the script" "https://gh.io/copilot-install" "$(cat "$d/log")"
 h="$d/h5"; mkdir -p "$h"
 run "$h" good installfail update_copilot
 assert_eq "copilot: failing vendor script -> failed" "cli: failed" "$RUN_OUT"
@@ -142,9 +145,9 @@ BOOT="$REPO_ROOT/light/maude-bootstrap.sh"
 MAUDE="$REPO_ROOT/light/maude"
 assert_contains "bootstrap installs antigravity + copilot" "for _tool in kiro crush antigravity copilot; do" "$(cat "$BOOT")"
 assert_contains "bootstrap installs codex + grok (reviewer libs)" "for _tool in codex opencode grok; do" "$(cat "$BOOT")"
-assert_eq "maude update runs codex/grok/antigravity/copilot jobs and prints them" "2" "$(grep -c 'for _rtool in codex opencode grok kiro crush antigravity copilot; do' "$MAUDE")"
-assert_contains "maude update: cli-tools names antigravity/copilot" "kiro|crush|antigravity|copilot) _lf=cli-tools" "$(cat "$MAUDE")"
-assert_contains "maude update: install-if-missing message covers them" "kiro|crush|antigravity|copilot) echo" "$(cat "$MAUDE")"
+assert_eq "maude update runs only codex/opencode/grok (skill + config, MAUDE_NO_CLI=1)" "2" "$(grep -c 'for _rtool in codex opencode grok; do' "$MAUDE")"
+assert_eq "maude update no longer installs kiro/crush/antigravity/copilot" "0" "$(grep -c 'update_antigravity\|kiro crush antigravity' "$MAUDE")"
+assert_contains "maude update passes MAUDE_NO_CLI=1" 'MAUDE_NO_CLI=1 "update_${_rtool}"' "$(cat "$MAUDE")"
 assert_contains "codex installer lib installs the codex binary" 'codex_bin="$HOME/.local/bin/codex"' "$(cat "$REPO_ROOT/light/lib/codex.sh")"
 assert_contains "grok installer lib installs the grok binary" 'grok_bin="$HOME/.local/bin/grok"' "$(cat "$REPO_ROOT/light/lib/grok.sh")"
 

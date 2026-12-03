@@ -36,7 +36,7 @@ pip install --quiet --break-system-packages 'textual>=8.2.4,<9'
 # corporate proxy returning HTML) must not abort the whole bootstrap under
 # set -e. Content-validate before sourcing; keep a cached copy if present.
 mkdir -p "$HOME/.local/lib/maude"
-for _lib in ensure-tools.sh refresh-md.sh update-skills.sh gemini.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh; do
+for _lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh; do
     _lib_dst="$HOME/.local/lib/maude/$_lib"
     if curl -fsSL "$GH_RAW/lib/$_lib" -o "$_lib_dst.tmp" 2>/dev/null \
        && grep -q '^[a-z_]*()' "$_lib_dst.tmp"; then
@@ -118,16 +118,8 @@ else
 fi
 unset count
 
-# ── Install Google's Gemini CLI + gemini skill ───────────────────────
-echo "Installing Gemini CLI + skill..."
-if update_gemini; then
-    echo "  Gemini CLI + skill installed."
-else
-    echo "  WARNING: Gemini CLI/skill install had problems — continuing."
-fi
-
 # ── Install reviewer CLIs (Codex, OpenCode, Grok) + skills ───────────
-# Same warn-and-continue posture as Gemini: a reviewer failing to install
+# Warn-and-continue: a reviewer failing to install
 # must never abort the bootstrap.
 for _tool in codex opencode grok; do
     echo "Installing ${_tool} CLI + skill..."
@@ -164,8 +156,7 @@ echo "Claude Code: MAUDE.md installed."
 # ── Ensure key env vars are in ~/.bashrc ─────────────────────────────
 for _ev in \
     "export COLORTERM=truecolor" \
-    "export PYTHONDONTWRITEBYTECODE=1" \
-    "export GEMINI_CLI_TRUST_WORKSPACE=true"; do
+    "export PYTHONDONTWRITEBYTECODE=1"; do
     _key=$(echo "$_ev" | sed 's/export //;s/=.*//')
     if ! grep -q "export ${_key}=" "$HOME/.bashrc" 2>/dev/null; then
         printf '\n%s\n' "$_ev" >> "$HOME/.bashrc"

@@ -12,9 +12,13 @@ update_opencode() {
     local rc=0
     local cli_status="unchanged" skill_status="unchanged" config_status="kept (user-owned)"
 
-    # ── OpenCode CLI (installed globally via Bun, like gemini/kanna) ──
+    # ── OpenCode CLI (installed globally via Bun, like kanna) ──
     # npm package is 'opencode-ai', NOT 'opencode'. The curl installer would
     # append its own PATH lines to ~/.bashrc, which Maude manages itself.
+    if [[ -n "${MAUDE_NO_CLI:-}" ]]; then
+        # maude update: the agent binary is installed/updated when the user opens it, not here
+        cli_status="not touched (updated when you open OpenCode)"
+    else
     if command -v bun >/dev/null 2>&1; then
         # Resolve the binary by path, not bare name — the caller's PATH may
         # not include ~/.bun/bin or a freshly-created ~/.local/bin yet.
@@ -50,6 +54,8 @@ update_opencode() {
         cli_status="skipped (bun not found)"
         rc=1
     fi
+    fi
+
 
     # ── OpenCode skill ──
     if declare -F maude_fetch_skill >/dev/null; then

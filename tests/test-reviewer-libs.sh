@@ -101,7 +101,7 @@ rm -rf "$CFG_HOME"
 
 # ── maude_fetch_skill: fetch from the local repo via file:// ─────────
 FETCH_HOME=$(mktemp -d)
-for _skill in codex opencode grok gemini; do
+for _skill in codex opencode grok; do
     out=$(HOME="$FETCH_HOME" MAUDE_RAW="file://$REPO_ROOT/light" maude_fetch_skill "$_skill")
     assert_eq "maude_fetch_skill $_skill: installs from repo" "installed (new)" "$out"
     assert_file_exists "maude_fetch_skill $_skill: SKILL.md present" \
@@ -175,12 +175,12 @@ rm -rf "$GEN_HOME"
 
 # ── Pipeline wiring ───────────────────────────────────────────────────
 assert_exit_zero "bootstrap lib loop includes reviewer libs" \
-    grep -q 'gemini.sh llm-mode.sh codex.sh opencode.sh grok.sh' "$REPO_ROOT/light/maude-bootstrap.sh"
-assert_exit_zero "bootstrap installs reviewers below gemini" \
+    grep -q 'update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh' "$REPO_ROOT/light/maude-bootstrap.sh"
+assert_exit_zero "bootstrap installs reviewers" \
     grep -q 'for _tool in codex opencode grok' "$REPO_ROOT/light/maude-bootstrap.sh"
 assert_exit_zero "update_all lib list includes reviewer libs" \
-    grep -q 'gemini.sh llm-mode.sh codex.sh opencode.sh grok.sh' "$REPO_ROOT/light/maude"
-assert_exit_zero "update_all updates reviewers below gemini" \
+    grep -q 'update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh' "$REPO_ROOT/light/maude"
+assert_exit_zero "update_all refreshes reviewer skill + config" \
     grep -q 'for _rtool in codex opencode grok' "$REPO_ROOT/light/maude"
 
 # Repo-root skills committed for all three tools

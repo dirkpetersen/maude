@@ -1,11 +1,13 @@
 # cli-tools.sh — sourced by maude-bootstrap.sh and the maude CLI.
 # Install-if-missing for the extra TUI "AI tool" CLIs: Kiro CLI and Crush.
+# MAUDE_AGENT_UPGRADE=1 (set by the TUI when the user agrees to update an agent that is being opened) makes
+# the four install-if-missing functions run their installer again although the binary exists (an update in place).
 # Both print one `cli:` status line and return non-zero on failure, like the
 # reviewer libs, so update_all and the bootstrap loops can treat them the same.
 
 update_kiro() {
     local bin="$HOME/.local/bin/kiro-cli"
-    if [[ -x "$bin" ]]; then echo "cli: installed (update with 'kiro-cli update')"; return 0; fi
+    if [[ -x "$bin" && -z "${MAUDE_AGENT_UPGRADE:-}" ]]; then echo "cli: installed (the TUI offers updates when you open it)"; return 0; fi
     # Download to a private temp dir first, then run (no curl | bash).
     # --no-modify-path: Maude manages ~/.bashrc and ~/.local/bin is on PATH.
     local d rc=1
@@ -22,7 +24,7 @@ update_kiro() {
 
 update_crush() {
     local bin="$HOME/.local/bin/crush"
-    if [[ -x "$bin" ]]; then echo "cli: installed (update with 'npm update -g @charmland/crush')"; return 0; fi
+    if [[ -x "$bin" && -z "${MAUDE_AGENT_UPGRADE:-}" ]]; then echo "cli: installed (the TUI offers updates when you open it)"; return 0; fi
     if ! command -v npm >/dev/null 2>&1; then echo "cli: skipped (npm not found)"; return 1; fi
     # npm (not bun): the package downloads its binary in a postinstall script,
     # which bun skips for untrusted packages. flock: npm's global prefix is
@@ -44,7 +46,7 @@ update_crush() {
 # MAUDE_AGY_MANIFEST_BASE overrides the manifest host (tests).
 update_antigravity() {
     local bin="$HOME/.local/bin/agy"
-    if [[ -x "$bin" ]]; then echo "cli: installed (updates itself)"; return 0; fi
+    if [[ -x "$bin" && -z "${MAUDE_AGENT_UPGRADE:-}" ]]; then echo "cli: installed (updates itself; the TUI can re-download it)"; return 0; fi
     local base="${MAUDE_AGY_MANIFEST_BASE:-https://antigravity-cli-auto-updater-974169037036.us-central1.run.app}"
     local arch
     case "$(uname -m)" in
@@ -87,7 +89,7 @@ PY
 # @github/copilot needs Node.js 22+ and is not used.
 update_copilot() {
     local bin="$HOME/.local/bin/copilot"
-    if [[ -x "$bin" ]]; then echo "cli: installed (update with 'copilot update')"; return 0; fi
+    if [[ -x "$bin" && -z "${MAUDE_AGENT_UPGRADE:-}" ]]; then echo "cli: installed (the TUI offers updates when you open it)"; return 0; fi
     local d rc=1
     d=$(mktemp -d) || { echo "cli: failed (no temp dir)"; return 1; }
     mkdir -p "$HOME/.local/bin"

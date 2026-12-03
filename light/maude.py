@@ -354,16 +354,18 @@ def _mac_find(name: str, which=None, run=None) -> str | None:
     return found
 
 
-def mac_ensure_tool(tool: str, find=None, ask=None, run=None, say=print, quiet_hint: bool = False) -> str | None:
+def mac_ensure_tool(tool: str, find=None, ask=None, run=None, say=print, quiet_hint: bool = False,
+                    force: bool = False) -> str | None:
     """Return the path of `tool` (a binary name) on macOS, offering to install it when missing.
     None = not available (declined, no installer, failed or not found yet; the reason was printed,
     except the no-installer hint with quiet_hint=True). Asks y/N and shows the command first.
-    Never runs an installer without a yes, never uses sudo."""
+    Never runs an installer without a yes, never uses sudo. force=True: update an installed tool (the caller
+    already asked; brew upgrades instead of installing) and return its path."""
     find = find or _mac_find
     ask = ask or input
     run = run or subprocess.run
     exe = find(tool)
-    if exe:
+    if exe and not force:
         return exe
     label = MAC_TOOL_LABELS.get(tool, tool)
     brew = find("brew")
@@ -373,12 +375,14 @@ def mac_ensure_tool(tool: str, find=None, ask=None, run=None, say=print, quiet_h
             say(f"{label} is not installed.\n{shown}")
         return None
     if argv[0] == "brew":
-        argv = [brew, *argv[1:]]
-    say(f"{label} is not installed.\nCommand that will run: {shown}")
+        argv = [brew, *(["upgrade"] if force else ["install"]), *argv[2:]]
+        if force:
+            shown = shown.replace("brew install", "brew upgrade")
+    say(f"{'Updating ' + label if force else label + ' is not installed.'}\nCommand that will run: {shown}")
     if note:
         say(note)
     try:
-        yes = ask(f"Install {label} now? [y/N] ").strip().lower() in ("y", "yes")
+        yes = True if force else ask(f"Install {label} now? [y/N] ").strip().lower() in ("y", "yes")
     except (EOFError, KeyboardInterrupt):
         yes = False
     if not yes:
@@ -659,6 +663,8 @@ AGENT_BIN = {"Claude Code": "claude", "Codex": AGENT_BINARIES["codex"], "Antigra
 INSTALL_LABEL = {"Grok CLI": "Grok", "GitHub Copilot CLI": "Copilot CLI"}
 TOOL_FILE     = STATE_DIR / "maude-tool"      # the saved agent (file name kept for compatibility)
 OLD_TOOL_FILE = Path.home() / ".maude-tool"
+AGENT_UPDATES_FILE = STATE_DIR / "agent-updates.json"  # {"<agent>": <epoch seconds of its last update check>}
+AGENT_UPDATE_SECS = 7 * 86400  # a non-Claude agent is offered an update at most once per 7 days, when it is opened
 AGENT_MODELS_FILE = STATE_DIR / "agent-models.json"  # {"<agent>": "<model id>"}: the model last used per agent
 # Outside the sandbox (NATIVE) and with settings["native_only_approved"], only these agents may run.
 NATIVE_APPROVED_AGENTS = ("Kiro CLI", "GitHub Copilot CLI")
@@ -1815,14 +1821,22 @@ def _open_other_tool(tool: str, model: str, fresh: bool, effort: str = "") -> No
     cmd = tool_command(tool, model, fresh, effort)
     env = _child_env(tools=True, tool=tool)  # raw clauderc exports only
     if IS_MAC:  # offer the install (y/N, never sudo); the TUI is suspended here
+        was = _mac_find(cmd[0])
         exe = mac_ensure_tool(cmd[0])
         if not exe:  # mac_ensure_tool said why (declined, no installer, failed)
             input("Press Enter to go back. ")
             return
+        if was:  # already installed: maybe offer an update (a fresh install counts as just checked)
+            offer_agent_update(tool, lambda t: mac_ensure_tool(cmd[0], force=True))
+        else:
+            record_agent_update(tool)
         cmd = [exe, *cmd[1:]]
     elif not shutil.which(cmd[0]):
-        input(f"{tool} is not installed; run 'maude update'. Press Enter to go back. ")
-        return
+        if not sandbox_install_agent(tool) or not shutil.which(cmd[0]):
+            input("Press Enter to go back. ")
+            return
+    else:
+        offer_agent_update(tool, sandbox_agent_run)
     if tool == "Kiro CLI" and subprocess.run([cmd[0], "whoami"], capture_output=True, env=env).returncode != 0:
         # Interop is off in the sandbox, so a browser cannot open: use the device code flow.
         subprocess.run([cmd[0], "login", "--use-device-flow"], check=False, env=env)
@@ -1865,8 +1879,13 @@ def _open_project_win(path: Path, model: str, fresh: bool, tool: str, effort: st
         return
     label, binary = INSTALL_LABEL.get(tool, tool), AGENT_BIN[tool]
     if label in getattr(mx, "TOOL_INSTALL", {}):  # found on the PATH or the installer folders, else offered
+        was = mx.find_tool(binary)
         with _timed("ensure_tool " + label):
             exe = mx.ensure_tool(label, mx.find_tool, refresh=mx.refresh_path)
+        if exe and was:  # already installed: maybe offer an update
+            offer_agent_update(tool, lambda t: mx.ensure_tool(label, mx.find_tool, refresh=mx.refresh_path, force=True))
+        elif exe:  # just installed counts as checked
+            record_agent_update(tool)
     else:  # no installer known for it: only a hint, when it is truly missing
         with _timed("find_tool " + binary):
             exe = mx.find_tool(binary)
@@ -2022,6 +2041,133 @@ def save_agent_model(agent: str, model: str) -> None:
             raise
     except OSError:
         pass
+
+# ── Agents are installed and updated when the user opens them (Claude Code is updated by `maude update`) ──
+
+def agent_update_due(stamp, now: float) -> bool:
+    """Pure. True when the agent's last update check (epoch seconds, None = never) is 7 days or more ago.
+    A stamp that is not a number, or lies in the future (clock change), counts as due."""
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or stamp > now:
+        return True
+    return now - stamp >= AGENT_UPDATE_SECS
+
+
+def agent_update_prompt(tool: str, stamp, now: float) -> str:
+    """Pure. The question shown before an update check."""
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or stamp > now:
+        when = "never checked"
+    else:
+        n = int((now - stamp) // 86400)
+        when = f"last checked {n} day{'' if n == 1 else 's'} ago"
+    return f"Check for a {agent_display(tool)} update? ({when}) [Y/n] "
+
+
+def read_agent_updates() -> dict:
+    """~/.maude/agent-updates.json as {agent: epoch seconds}; {} when missing or corrupt."""
+    try:
+        d = json.loads(_decode_state(AGENT_UPDATES_FILE.read_bytes()))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in d.items() if isinstance(k, str)} if isinstance(d, dict) else {}
+
+
+def record_agent_update(tool: str, now: float | None = None) -> None:
+    """Remember that `tool` was checked now (atomic write, best effort)."""
+    d = read_agent_updates()
+    d[tool] = int(time.time() if now is None else now)
+    try:
+        maude_dir()
+        fd, tmp = tempfile.mkstemp(dir=str(STATE_DIR), prefix=".agent-updates-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(d, f, indent=2, sort_keys=True)
+            replace_retry(tmp, AGENT_UPDATES_FILE)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
+def offer_agent_update(tool: str, upgrade, ask=input, say=print, now: float | None = None) -> None:
+    """Called when an installed non-Claude agent is about to start. If its last check is 7+ days ago (or never),
+    ask; the time is recorded first, so a yes, a no, a failure and Ctrl+C all count as "checked" and the
+    question comes back after 7 days. upgrade(tool) does the update; nothing here ever blocks opening the project."""
+    if tool == DEFAULT_TOOL:  # Claude Code is updated by `maude update`
+        return
+    now = time.time() if now is None else now
+    stamp = read_agent_updates().get(tool)
+    if not agent_update_due(stamp, now):
+        return
+    try:
+        yes = ask(agent_update_prompt(tool, stamp, now)).strip().lower() in ("", "y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        yes = False
+    record_agent_update(tool, now)
+    if not yes:
+        return
+    try:
+        upgrade(tool)
+    except KeyboardInterrupt:
+        say(f"{agent_display(tool)} update cancelled.")
+    except Exception as err:  # backstop: a failed update never stops the project from opening
+        say(f"The {agent_display(tool)} update failed: {err}")
+
+
+# Sandbox: agent -> (lib file, function). The functions install the agent (and refresh its skill/config); with
+# MAUDE_AGENT_UPGRADE=1 the install-if-missing ones also run again when the binary exists (an update in place).
+AGENT_LIB = {"Codex": ("codex.sh", "update_codex"), "Antigravity": ("cli-tools.sh", "update_antigravity"),
+             "Grok CLI": ("grok.sh", "update_grok"), "Kiro CLI": ("cli-tools.sh", "update_kiro"),
+             "GitHub Copilot CLI": ("cli-tools.sh", "update_copilot"), "OpenCode": ("opencode.sh", "update_opencode"),
+             "Crush": ("cli-tools.sh", "update_crush")}
+
+
+def sandbox_agent_run(tool: str, say=print, run=subprocess.run) -> bool:
+    """Install or update one agent inside the sandbox with its lib function, same time limit as `maude update`
+    (MAUDE_PKG_TIMEOUT, default 300 s). True = the function succeeded. Prints why on failure."""
+    lib, fn = AGENT_LIB[tool]
+    libdir = Path.home() / ".local" / "lib" / "maude"
+    if not (libdir / lib).is_file():
+        say(f"{agent_display(tool)}: {libdir / lib} is missing; run 'maude update' once.")
+        return False
+    script = f'. "{libdir}/llm-mode.sh" 2>/dev/null; . "{libdir}/{lib}" && {fn}'
+    try:
+        limit = int(os.environ.get("MAUDE_PKG_TIMEOUT", "300"))
+    except ValueError:
+        limit = 300
+    env = {**os.environ, "MAUDE_AGENT_UPGRADE": "1"}
+    say(f"Working on {agent_display(tool)} (up to {limit} s)...")
+    try:
+        r = run(["timeout", "-k", "10", str(limit), "bash", "-c", script], env=env, stdout=subprocess.PIPE, text=True)
+    except OSError as err:
+        say(f"Could not run the {agent_display(tool)} installer: {err}")
+        return False
+    for line in (r.stdout or "").splitlines():
+        if line.strip():
+            say("  " + line.strip())
+    if r.returncode in (124, 137):
+        say(f"The {agent_display(tool)} install timed out after {limit} s.")
+    elif r.returncode:
+        say(f"The {agent_display(tool)} install or update failed (exit code {r.returncode}).")
+    return r.returncode == 0
+
+
+def sandbox_install_agent(tool: str, ask=input, say=print, run=sandbox_agent_run) -> bool:
+    """The agent's command is missing in the sandbox: offer to install it. True = installed (and counted as
+    just checked). False = declined or failed (the reason was printed)."""
+    try:
+        yes = ask(f"{agent_display(tool)} is not installed. Install it now? [Y/n] ").strip().lower() in ("", "y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        yes = False
+    if not yes:
+        return False
+    if not run(tool, say=say):
+        return False
+    record_agent_update(tool)
+    return True
 
 
 def recall_model(agent: str) -> str:
@@ -3095,19 +3241,9 @@ def add_keychain_to_bashrc() -> bool:
 
 AWS_CREDS_PATH  = Path.home() / ".aws"    / "credentials"
 AWS_CONFIG_PATH  = Path.home() / ".aws"    / "config"
-GEMINI_ENV_PATH  = Path.home() / ".gemini" / ".env"
 
 # Recognised credential-related env vars, for parsing pasted exports.
-CRED_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "AWS_", "AZURE_", "OPENAI_",
-                 "GEMINI_", "GOOGLE_")
-# Vars that belong to the Gemini CLI: routed to ~/.gemini/.env (where the
-# CLI looks by default) instead of ~/.azure/clauderc, which is Claude's
-# Azure-vs-AWS routing file and unrelated to Gemini.
-GEMINI_PREFIXES = ("GEMINI_", "GOOGLE_")
-# Default Vertex AI region when a user enables Vertex without naming one.
-# us-west1 is The Dalles, Oregon — the closest region (mirrors the Bedrock
-# tab defaulting to us-west-2, also Oregon).
-DEFAULT_VERTEX_LOCATION = "us-west1"
+CRED_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "AWS_", "AZURE_", "OPENAI_")
 CRED_KEY_RE = re.compile(r"^([A-Z_][A-Z0-9_]*)=(.*)$")
 
 
@@ -3585,116 +3721,6 @@ def remove_opencode_custom() -> bool:
     return changed
 
 
-def merge_gemini_env(values: dict[str, str], remove=None) -> None:
-    """Merge `values` into ~/.gemini/.env (dotenv format), the file the
-    Gemini CLI auto-loads. Preserves existing keys; `values` win on collision.
-    Any key in `remove` is deleted from the result.
-    """
-    existing: dict[str, str] = {}
-    if GEMINI_ENV_PATH.exists():
-        try:
-            for raw in GEMINI_ENV_PATH.read_text().splitlines():
-                line = raw.strip()
-                if not line or line.startswith("#"):
-                    continue
-                if line.startswith("export "):
-                    line = line[len("export "):].lstrip()
-                m = CRED_KEY_RE.match(line)
-                if m:
-                    k, v = m.group(1), m.group(2).strip()
-                    if (v.startswith('"') and v.endswith('"')) or \
-                       (v.startswith("'") and v.endswith("'")):
-                        v = v[1:-1]
-                    existing[k] = v
-        except OSError:
-            pass
-    existing.update(values)
-    for k in (remove or ()):
-        existing.pop(k, None)
-    GEMINI_ENV_PATH.parent.mkdir(parents=True, exist_ok=True)
-    # dotenv format — plain KEY="VALUE", no `export` (the CLI's loader
-    # does not strip it).
-    lines = [f'{k}="{v}"' for k, v in existing.items()]
-    GEMINI_ENV_PATH.write_text("\n".join(lines) + "\n")
-    try:
-        GEMINI_ENV_PATH.chmod(0o600)
-    except OSError:
-        pass
-
-
-def _env_file_value(text: str, key: str) -> str:
-    """Return the value of `key` in a dotenv/export blob, or '' if absent."""
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line.startswith("export "):
-            line = line[len("export "):].lstrip()
-        m = CRED_KEY_RE.match(line)
-        if m and m.group(1) == key:
-            v = m.group(2).strip()
-            if (v.startswith('"') and v.endswith('"')) or \
-               (v.startswith("'") and v.endswith("'")):
-                v = v[1:-1]
-            return v
-    return ""
-
-
-def finalize_gemini_vals(gemini_vals: dict[str, str]):
-    """Pick a Gemini-CLI auth mode that will actually authenticate.
-
-    The Gemini CLI accepts exactly:
-      - GEMINI_API_KEY                       → AI Studio (API keys WORK here)
-      - GOOGLE_GENAI_USE_VERTEXAI=true + ADC → Vertex (API keys are REJECTED;
-                                               needs OAuth / service account)
-      - GOOGLE_GENAI_USE_GCA=true            → OAuth / Code Assist
-
-    A bare API key must therefore go to AI Studio, never Vertex. We switch to
-    Vertex only on real intent: the flag is in *this* paste, or a service
-    account / ADC file is configured. Otherwise an API key (pasted as either
-    GEMINI_API_KEY or GOOGLE_API_KEY) is routed to AI Studio — and any stale
-    GOOGLE_GENAI_USE_VERTEXAI from a previous paste is turned back off so the
-    user isn't trapped on the Vertex path.
-
-    Returns (values_to_set, keys_to_remove).
-    """
-    out = dict(gemini_vals)
-    drop: set[str] = set()
-    existing = ""
-    if GEMINI_ENV_PATH.exists():
-        try:
-            existing = GEMINI_ENV_PATH.read_text()
-        except OSError:
-            pass
-
-    def present(key: str) -> bool:
-        return key in out or _env_file_value(existing, key) != ""
-
-    flag_in_paste = str(gemini_vals.get("GOOGLE_GENAI_USE_VERTEXAI", "")) \
-        .strip().lower() in ("1", "true", "yes")
-    vertex_intent = flag_in_paste or present("GOOGLE_APPLICATION_CREDENTIALS")
-
-    if vertex_intent:
-        out["GOOGLE_GENAI_USE_VERTEXAI"] = "true"
-        if not present("GOOGLE_CLOUD_LOCATION"):
-            out["GOOGLE_CLOUD_LOCATION"] = DEFAULT_VERTEX_LOCATION
-    elif present("GOOGLE_GENAI_USE_GCA"):
-        pass  # OAuth / Code Assist — nothing to inject
-    else:
-        # API-key path → AI Studio. The CLI reads AI Studio keys from
-        # GEMINI_API_KEY, so map GOOGLE_API_KEY onto it, and make sure Vertex
-        # isn't (still) forced on.
-        gkey = out.get("GOOGLE_API_KEY") or _env_file_value(existing, "GOOGLE_API_KEY")
-        if not present("GEMINI_API_KEY") and gkey:
-            out["GEMINI_API_KEY"] = gkey
-        if present("GEMINI_API_KEY") or gkey:
-            out["GOOGLE_GENAI_USE_VERTEXAI"] = "false"
-            # Standardise on GEMINI_API_KEY: drop GOOGLE_API_KEY so the CLI
-            # doesn't warn "Both ... set. Using GOOGLE_API_KEY" and pick the
-            # wrong one.
-            out.pop("GOOGLE_API_KEY", None)
-            drop.add("GOOGLE_API_KEY")
-    return out, drop
-
-
 _INI_HEADER_RE = re.compile(r"^\s*\[([^\]\r\n]*)\]")
 
 
@@ -4014,12 +4040,7 @@ class CredsEntryScreen(ModalScreen[bool]):
         with Vertical(id="creds-pane-paste", classes="creds-pane"):
             yield Label(
                 "Paste shell `export` lines or KEY=VALUE pairs. Recognised "
-                "prefixes: ANTHROPIC_*, CLAUDE_*, AWS_*, AZURE_*, OPENAI_*. "
-                "For Gemini, paste an API key (GEMINI_API_KEY or GOOGLE_API_KEY "
-                "from aistudio.google.com/apikey) — it's routed to AI Studio, no "
-                "OAuth. Vertex (needs a service account) is used only if you paste "
-                "GOOGLE_GENAI_USE_VERTEXAI=true / GOOGLE_APPLICATION_CREDENTIALS. "
-                "Saved to ~/.gemini/.env."
+                "prefixes: ANTHROPIC_*, CLAUDE_*, AWS_*, AZURE_*, OPENAI_*."
             )
             yield TextArea("", id="creds-text", language=None, show_line_numbers=False)
         with Vertical(id="creds-pane-anthropic", classes="creds-pane"):
@@ -4221,24 +4242,7 @@ class CredsEntryScreen(ModalScreen[bool]):
         if not values:
             self._set_status("[bold red]No recognised credential lines found.[/]")
             raise _CredsValidation()
-        # Route Gemini/Google vars to ~/.gemini/.env (the Gemini CLI's default
-        # location); everything else to ~/.azure/clauderc for the claude wrapper.
-        gemini_vals = {k: v for k, v in values.items()
-                       if k.startswith(GEMINI_PREFIXES)}
-        other_vals = {k: v for k, v in values.items()
-                      if not k.startswith(GEMINI_PREFIXES)}
-        if other_vals:
-            merge_clauderc(other_vals)
-        if gemini_vals:
-            # Infer the right auth mode (AI Studio vs Vertex) and standardise
-            # on GEMINI_API_KEY so a partial paste actually authenticates.
-            gemini_vals, drop = finalize_gemini_vals(gemini_vals)
-            merge_gemini_env(gemini_vals, remove=drop)
-            # Reflect into this session too: set the kept vars, clear dropped.
-            values = {**values, **gemini_vals}
-            for k in drop:
-                values.pop(k, None)
-                os.environ.pop(k, None)
+        merge_clauderc(values)
         os.environ.update(values)
 
     def _save_bedrock(self) -> None:

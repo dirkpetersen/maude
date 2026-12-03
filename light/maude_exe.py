@@ -498,19 +498,21 @@ def refresh_path(env=os.environ) -> None:
 
 
 def ensure_tool(tool: str, find, ask=lambda q: input(q), run=None, say=print, refresh=lambda: None,
-                native=None) -> str | None:
+                native=None, force: bool = False) -> str | None:
     """Return the tool's path, offering to install it (and bun) when missing. None = not available
     (declined, install failed or still not found); the reason has been printed.
-    native maps a label to a Python installer (default NATIVE_INSTALL); the rest run via PowerShell."""
+    native maps a label to a Python installer (default NATIVE_INSTALL); the rest run via PowerShell.
+    force=True: run the install command even when the tool exists (an update; the caller already asked, no question)."""
     exe = find(TOOL_INSTALL[tool][0])
-    if exe:
+    if exe and not force:
         return exe
     run = run or _run
     native = NATIVE_INSTALL if native is None else native
     for label, cmd in install_plan(tool, False, find("bun") is not None):
-        say(f"{label} is not installed on Windows.\nInstall command: {cmd}")
+        say(f"Updating {label}.\nInstall command: {cmd}" if force and label == tool
+            else f"{label} is not installed on Windows.\nInstall command: {cmd}")
         try:
-            yes = ask(f"Install {label} now? [Y/n] ").strip().lower() in ("", "y", "yes")
+            yes = True if force and label == tool else ask(f"Install {label} now? [Y/n] ").strip().lower() in ("", "y", "yes")
         except (EOFError, KeyboardInterrupt):
             yes = False
         if not yes:

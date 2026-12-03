@@ -5,7 +5,7 @@
 #   maude tui            Interactive project launcher (Textual UI)
 #   maude web            Launch kanna web UI (installs Chromium if needed)
 #   maude github         Wizard for GitHub identity, SSH/GPG keys, signing
-#   maude update         Update Claude Code, the maude TUI, and kanna
+#   maude update         Update Claude Code, Bun, the maude TUI, and kanna
 #   maude list           Show all available projects
 #   maude delete <name>  Move a project to Projects/.deleted (with confirmation)
 #   maude help           Show this help message
@@ -33,7 +33,7 @@ show_help() {
     echo -e "  ${CYAN}maude tui${NC}                 Interactive project launcher (experimental)"
     echo -e "  ${CYAN}maude web${NC}                 Launch web UI (kanna, experimental)"
     echo -e "  ${CYAN}maude github${NC}              Wizard for Git/SSH/GPG (Textual UI)"
-    echo -e "  ${CYAN}maude update${NC}              Update Claude Code, the maude TUI, and kanna"
+    echo -e "  ${CYAN}maude update${NC}              Update Claude Code, Bun, the maude TUI, and kanna"
     echo -e "  ${CYAN}maude help${NC}                Show this help message"
     echo ""
     echo "Examples:"
@@ -440,6 +440,58 @@ _update_lock() {
     echo "$$ $(date +%H:%M:%S)" >&8
 }
 
+# Gemini was replaced by Antigravity. Once per sandbox (marker ~/.maude/gemini-removed): remove the Maude-managed
+# reviewer skill (only ~/.claude/skills/gemini when it is the SKILL.md that Maude downloaded: a real dir holding
+# nothing but SKILL.md, or a symlink; never anything else) and the Bun global package. ~/.gemini is user data
+# and stays. rm -f / rmdir only, no recursive delete.
+_remove_gemini_once() {
+    local marker="$HOME/.maude/gemini-removed" sk="$HOME/.claude/skills/gemini"
+    [[ -e "$marker" ]] && return 0
+    if [[ -L "$sk" ]]; then
+        rm -f "$sk"
+    elif [[ -d "$sk" ]]; then
+        local extra
+        extra=$(find "$sk" -mindepth 1 ! -name SKILL.md -print -quit 2>/dev/null)
+        if [[ -z "$extra" ]] && head -n 1 "$sk/SKILL.md" 2>/dev/null | grep -q '^---'; then
+            rm -f "$sk/SKILL.md"
+            rmdir "$sk" 2>/dev/null || true
+        else
+            echo -e "${YELLOW}  Note: ~/.claude/skills/gemini holds other files; left in place (remove it yourself).${NC}"
+        fi
+    fi
+    [[ -L "$HOME/.local/bin/gemini" ]] && rm -f "$HOME/.local/bin/gemini"
+    if [[ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]] || command -v bun >/dev/null 2>&1; then
+        local _b; _b="${BUN_INSTALL:-$HOME/.bun}/bin/bun"; [[ -x "$_b" ]] || _b=bun
+        ( flock -w 600 9 2>/dev/null || true; timeout -k 10 120 "$_b" remove -g @google/gemini-cli >/dev/null 2>&1 || true ) 9>"$HOME/.maude-pkg-install.lock"
+    fi
+    mkdir -p -m 700 "$HOME/.maude" && : > "$marker"
+}
+
+# Bun is installed once by maude-bootstrap.sh and updated here with 'bun upgrade'. Prints "skipped" when bun is
+# not installed, else one "bun:<status>" line. Takes the global package lock (fd 9) so the binary is not replaced
+# while another job runs 'bun install -g'. A timeout or failure prints why and returns non-zero.
+_update_bun() {
+    local bin="${BUN_INSTALL:-$HOME/.bun}/bin/bun" before after rc=0
+    [[ -x "$bin" ]] || bin=$(command -v bun 2>/dev/null) || true
+    if [[ -z "$bin" ]]; then echo "skipped"; return 0; fi
+    (
+        flock -w 600 9 2>/dev/null || true
+        before=$("$bin" --version 2>/dev/null)
+        timeout -k 10 "${MAUDE_PKG_TIMEOUT:-300}" "$bin" upgrade >/dev/null 2>&1 || {
+            rc=$?
+            [[ $rc == 124 || $rc == 137 ]] && echo "upgrade timed out after ${MAUDE_PKG_TIMEOUT:-300} s" >&2 \
+                || echo "bun upgrade failed (exit code $rc)" >&2
+            exit $rc
+        }
+        after=$("$bin" --version 2>/dev/null)
+        if [[ -n "$after" && "$before" != "$after" ]]; then
+            echo "bun:updated (${before:-?} -> ${after})"
+        else
+            echo "bun:already up to date${after:+ (v${after})}"
+        fi
+    ) 9>"$HOME/.maude-pkg-install.lock"
+}
+
 update_all() {
     local ts rc=0 _lf
     ts=$(date +%s)
@@ -581,7 +633,7 @@ update_all() {
     # and guarded by locks in the libs: (1) ~/.bashrc — codex.sh and grok.sh
     # both run a vendor installer that appends a PATH block and then strip it
     # back out, so they serialize their whole install+strip on ~/.bashrc.lock
-    # (fd 200); (2) the bun/npm global package store — kanna, gemini, opencode
+    # (fd 200); (2) the bun/npm global package store — kanna, bun itself, opencode
     # and the codex/grok npm fallbacks serialize their installs on
     # ~/.maude-pkg-install.lock (fd 9). Deliberately NOT parallelized:
     # mom upgrade -y (the Ubuntu package manager step, further below) —
@@ -603,6 +655,7 @@ update_all() {
             || JERR[$1]="${TMPDIR:-/tmp}/maude-update.$$.$1.err"
     }
 
+    _remove_gemini_once
     echo -e "${BOLD}Starting parallel updates (Claude Code, statusline, maude TUI, kanna, libraries)...${NC}"
     echo ""
 
@@ -615,6 +668,10 @@ update_all() {
       fi
     ) > "${JOUT[claude]}" 2>&1 8>&- &
     JPID[claude]=$!
+
+    _alloc_job bun
+    ( _update_bun ) > "${JOUT[bun]}" 2> "${JERR[bun]}" 8>&- &
+    JPID[bun]=$!
 
     _alloc_job statusline
     ( statusline="$HOME/.claude/statusline.sh"
@@ -662,7 +719,7 @@ update_all() {
     mkdir -p "$MAUDE_LIB_DIR"
     _alloc_job libs
     ( lib_rc=0
-      for lib in ensure-tools.sh refresh-md.sh update-skills.sh gemini.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh; do
+      for lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh; do
           lib_tmp=$(mktemp)
           if curl -fsSL --max-time 10 "$GH_RAW/lib/$lib?cache=${ts}" -o "$lib_tmp" \
              && [[ -s "$lib_tmp" ]] && grep -q '^[a-z_]*()' "$lib_tmp"; then
@@ -677,7 +734,7 @@ update_all() {
     ) > "${JOUT[libs]}" 2>&1 8>&- &
     JPID[libs]=$!
 
-    # The reviewer-CLI jobs below need update_gemini/update_codex/etc, which
+    # The reviewer-CLI jobs below need update_codex/etc, which
     # live in the libs just fetched — wait for that ONE job. The other jobs
     # started above keep running in the background regardless.
     _wait_jobs libs
@@ -691,8 +748,6 @@ update_all() {
     . "$MAUDE_LIB_DIR/refresh-md.sh"   2>/dev/null || true
     # shellcheck source=/dev/null
     . "$MAUDE_LIB_DIR/update-skills.sh" 2>/dev/null || true
-    # shellcheck source=/dev/null
-    . "$MAUDE_LIB_DIR/gemini.sh" 2>/dev/null || true
     # shellcheck source=/dev/null
     . "$MAUDE_LIB_DIR/kanna.sh" 2>/dev/null || true
     declare -F ensure_kanna_layout >/dev/null && ensure_kanna_layout
@@ -713,16 +768,13 @@ update_all() {
         ( update_skills ) > "${JOUT[skills]}" 2> "${JERR[skills]}" 8>&- &
         JPID[skills]=$!
     fi
-    if declare -F update_gemini >/dev/null; then
-        _alloc_job gemini
-        ( update_gemini ) > "${JOUT[gemini]}" 2> "${JERR[gemini]}" 8>&- &
-        JPID[gemini]=$!
-    fi
+    # Codex, OpenCode and Grok: skill + config refresh only (MAUDE_NO_CLI=1). No agent binary is installed or
+    # updated here; each agent is installed and updated when the user opens it in the TUI (weekly offer).
     local _rtool
-    for _rtool in codex opencode grok kiro crush antigravity copilot; do
+    for _rtool in codex opencode grok; do
         if declare -F "update_${_rtool}" >/dev/null; then
             _alloc_job "$_rtool"
-            ( "update_${_rtool}" ) > "${JOUT[$_rtool]}" 2> "${JERR[$_rtool]}" 8>&- &
+            ( MAUDE_NO_CLI=1 "update_${_rtool}" ) > "${JOUT[$_rtool]}" 2> "${JERR[$_rtool]}" 8>&- &
             JPID[$_rtool]=$!
         fi
     done
@@ -745,6 +797,20 @@ update_all() {
         rc=1
     fi
     echo ""
+
+    if [[ "$(head -n1 "${JOUT[bun]}" 2>/dev/null)" != skipped ]]; then
+        echo -e "${BOLD}Updating Bun...${NC}"
+        if [[ "${JRC[bun]:-1}" -eq 0 ]]; then
+            echo -e "${GREEN}  ✓ $(grep '^bun:' "${JOUT[bun]}" | cut -d: -f2-)${NC}"
+        else
+            echo -e "${YELLOW}  ✗ Bun update failed (continuing)${NC}"
+            while IFS= read -r _eline; do
+                [[ -n "$_eline" ]] && echo -e "${YELLOW}  ! ${_eline}${NC}"
+            done < "${JERR[bun]}"
+            rc=1
+        fi
+        echo ""
+    fi
 
     echo -e "${BOLD}Refreshing statusline.sh...${NC}"
     if [[ "${JRC[statusline]:-1}" -eq 0 ]]; then
@@ -806,8 +872,7 @@ update_all() {
     local ev
     for ev in \
         "export COLORTERM=truecolor" \
-        "export PYTHONDONTWRITEBYTECODE=1" \
-        "export GEMINI_CLI_TRUST_WORKSPACE=true"; do
+        "export PYTHONDONTWRITEBYTECODE=1"; do
         local key; key=$(echo "$ev" | grep -oP 'export \K[A-Z_]+')
         if ! grep -q "export ${key}=" "$HOME/.bashrc" 2>/dev/null; then
             printf '\n%s\n' "$ev" >> "$HOME/.bashrc"
@@ -879,44 +944,14 @@ update_all() {
     fi
     echo ""
 
-    echo -e "${BOLD}Updating Gemini CLI + skill...${NC}"
-    if [[ -n "${JPID[gemini]:-}" ]]; then
-        local gemini_out cli_line skill_line
-        gemini_out=$(cat "${JOUT[gemini]}")
-        cli_line=$(grep '^cli:'   <<< "$gemini_out" | cut -d: -f2-)
-        skill_line=$(grep '^skill:' <<< "$gemini_out" | cut -d: -f2-)
-        if [[ "${JRC[gemini]:-1}" -eq 0 ]]; then
-            echo -e "${GREEN}  ✓ CLI:   ${cli_line}${NC}"
-            echo -e "${GREEN}  ✓ skill: ${skill_line}${NC}"
-        else
-            [[ -n "$cli_line"   ]] && echo -e "${YELLOW}  CLI:   ${cli_line}${NC}"
-            [[ -n "$skill_line" ]] && echo -e "${YELLOW}  skill: ${skill_line}${NC}"
-            rc=1
-        fi
-        if [[ -s "${JERR[gemini]}" ]]; then
-            while IFS= read -r _eline; do
-                [[ -n "$_eline" ]] && echo -e "${YELLOW}  ! ${_eline}${NC}"
-            done < "${JERR[gemini]}"
-        fi
-    else
-        echo -e "${YELLOW}  gemini.sh library not loaded — skipping${NC}"
-        rc=1
-    fi
-    echo ""
-
-    # Reviewer CLIs — right below Gemini, same status-line protocol
-    # (cli:/skill:/config: lines printed by each update_<tool> function).
-    # These already ran (in parallel with everything above) — this loop
-    # only reads back the captured output.
+    # Codex, OpenCode, Grok: skill and config refresh only (these already ran in parallel above; this reads back
+    # the captured cli:/skill:/config: lines). The agent binaries are updated when the user opens the agent.
     local _rtool _rline
-    for _rtool in codex opencode grok kiro crush antigravity copilot; do
-        case "$_rtool" in
-            kiro|crush|antigravity|copilot) echo -e "${BOLD}Installing ${_rtool} CLI if missing...${NC}" ;;
-            *)          echo -e "${BOLD}Updating ${_rtool} CLI + skill...${NC}" ;;
-        esac
+    for _rtool in codex opencode grok; do
+        echo -e "${BOLD}Refreshing ${_rtool} skill + config...${NC}"
         if [[ -n "${JPID[$_rtool]:-}" ]]; then
             while IFS= read -r _rline; do
-                [[ -z "$_rline" ]] && continue
+                [[ -z "$_rline" || "$_rline" == cli:* ]] && continue
                 if [[ "${JRC[$_rtool]:-1}" -eq 0 ]]; then
                     echo -e "${GREEN}  ✓ ${_rline}${NC}"
                 else
@@ -930,14 +965,13 @@ update_all() {
             fi
             [[ "${JRC[$_rtool]:-1}" -ne 0 ]] && rc=1
         else
-            case "$_rtool" in kiro|crush|antigravity|copilot) _lf=cli-tools ;; *) _lf=$_rtool ;; esac
-            echo -e "${YELLOW}  ${_lf}.sh library not loaded — skipping${NC}"
+            echo -e "${YELLOW}  ${_rtool}.sh library not loaded — skipping${NC}"
             rc=1
         fi
         echo ""
     done
     unset _rtool
-    # Idempotent; runs even when Kiro was already installed.
+    # Idempotent: ~/.kiro/skills follows ~/.claude/skills (a no-op when Kiro is not installed).
     if declare -F link_kiro_skills >/dev/null && ! link_kiro_skills; then
         echo -e "${YELLOW}  ! could not link ~/.kiro/skills${NC}"
         rc=1
@@ -1023,7 +1057,7 @@ update_all() {
     fi
     echo ""
 
-    # Skills (gemini + Anthropic) are scanned only when Claude Code starts a
+    # Skills (reviewer + Anthropic) are scanned only when Claude Code starts a
     # NEW session. The maude CLI and the TUI's Open Project both use
     # `claude --continue`, which resumes the prior session and won't see
     # freshly installed/updated skills — so point the user at a fresh start.

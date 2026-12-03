@@ -71,7 +71,7 @@ foundry_openai_url() {
 # Fetch .claude/skills/<name>/SKILL.md from the repo root into
 # ~/.claude/skills/<name>/. Echoes a one-line status ("installed (new)",
 # "updated", "up to date", or "failed (<url>)"); returns non-zero on failure.
-# Same download validation as update_gemini: non-empty + frontmatter sentinel.
+# Same download validation as the other skill installers: non-empty + frontmatter sentinel.
 maude_fetch_skill() {
     local name="$1"
     local repo_raw="${MAUDE_RAW%/light}"

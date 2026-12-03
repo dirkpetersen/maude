@@ -222,6 +222,14 @@ assert_eq "ensure: default Enter = yes" "x" "$(et_run 'Claude Code' '' 0 claude 
 assert_eq "ensure: no" "None Install Claude Code now? [Y/n] " "$(et_run 'Claude Code' n 0 claude)"
 assert_eq "ensure: install fails" "None" "$(et_run 'Kiro CLI' y 1 kiro-cli | cut -d' ' -f1)"
 assert_eq "ensure: installed but not found" "None" "$(et_run 'Kiro CLI' y 0 other | cut -d' ' -f1)"
+assert_eq "ensure force: installed tool is updated without a question" "x Updating Crush.|bun install -g --trust @charmland/crush|refresh" "$(python3 -I - "${SCRIPT_DIR}/../light" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1]); import maude_exe as m
+log = []
+r = m.ensure_tool("Crush", lambda b: "x", lambda q: log.append("ASKED") or "n", lambda c: log.append(c[-1]) or 0,
+                  lambda s: log.append(s.split(chr(10))[0]), lambda: log.append("refresh"), force=True)
+print(r, "|".join(log))
+PY
+)"
 assert_eq "ensure: kiro uses the native installer" "kiro-x Install Kiro CLI now? [Y/n] |native|refresh" "$(et_run 'Kiro CLI' y 0 kiro-cli | sed 's/^x/kiro-x/')"
 assert_eq "ps_cmd non-interactive" "['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', 'x']" "$(py "m.ps_cmd('x')")"
 

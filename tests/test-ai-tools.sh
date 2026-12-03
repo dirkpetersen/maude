@@ -245,4 +245,71 @@ assert_eq "mac sessions: env=None, no sessions -> False" "False" "$(ms envnone-e
 assert_eq "mac sessions: CLAUDE_CONFIG_DIR wins over ~/.claude -> False" "False" "$(ms cfgother)"
 assert_eq "mac sessions: CLAUDE_CODE_PROJECT_DIR_NAME set -> True" "True" "$(ms dirname)"
 assert_eq "mac sessions: error -> True" "True" "$(ms error)"
+
+# -- Agents are installed and updated when they are opened (once per 7 days, stamps in ~/.maude/agent-updates.json) --
+assert_eq "due: never recorded"            "True"  "$(py 'agent_update_due(None, 1000000)')"
+assert_eq "due: 6 days ago -> not due"      "False" "$(py 'agent_update_due(1000000 - 6*86400, 1000000)')"
+assert_eq "due: exactly 7 days -> due"      "True"  "$(py 'agent_update_due(1000000 - 7*86400, 1000000)')"
+assert_eq "due: 30 days -> due"             "True"  "$(py 'agent_update_due(1000000 - 30*86400, 1000000)')"
+assert_eq "due: stamp in the future -> due" "True"  "$(py 'agent_update_due(1000000 + 5, 1000000)')"
+assert_eq "due: garbage stamps -> due"      "True"  "$(py 'agent_update_due("x", 1000000) and agent_update_due(True, 1000000)')"
+assert_eq "prompt: never"  "Check for a Codex update? (never checked) [Y/n] " "$(py 'agent_update_prompt("Codex", None, 1000000)')"
+assert_eq "prompt: days"   "Check for a Kiro update? (last checked 12 days ago) [Y/n] " "$(py 'agent_update_prompt("Kiro CLI", 1000000 - 12*86400 - 5, 1000000)')"
+assert_eq "prompt: 1 day"  "Check for a Grok update? (last checked 1 day ago) [Y/n] " "$(py 'agent_update_prompt("Grok CLI", 1000000 - 86400, 1000000)')"
+rm -rf "$d/home/.maude"
+assert_eq "read: no file -> {}" "{}" "$(py 'read_agent_updates()')"
+assert_eq "record + read" "{'Codex': 1000000}" "$(py 'record_agent_update("Codex", 1000000) or read_agent_updates()')"
+assert_eq "record keeps the others" "{'Codex': 1000000, 'Crush': 5}" "$(py 'record_agent_update("Crush", 5) or read_agent_updates()')"
+assert_eq "stamp file format" '{"Codex": 1000000, "Crush": 5}' "$(python3 -c 'import json,sys;print(json.dumps(json.load(open(sys.argv[1])),sort_keys=True))' "$d/home/.maude/agent-updates.json")"
+assert_eq "state dir stays private" "700" "$(stat -c %a "$d/home/.maude")"
+printf 'not json' > "$d/home/.maude/agent-updates.json"
+assert_eq "read: corrupt -> {}" "{}" "$(py 'read_agent_updates()')"
+assert_eq "record over a corrupt file" "{'Codex': 7}" "$(py 'record_agent_update("Codex", 7) or read_agent_updates()')"
+OFFER='
+calls = []
+asked = []
+def up(t): calls.append(t)
+def mk(a):
+    def ask(q):
+        asked.append(q)
+        if isinstance(a, BaseException): raise a
+        return a
+    return ask
+'
+rm -f "$d/home/.maude/agent-updates.json"
+assert_eq "offer: yes, due -> updates and stamps" "(['Codex'], 1, {'Codex': 2000000})" "$(py "$OFFER
+offer_agent_update('Codex', up, ask=mk('y'), now=2000000)
+(calls, len(asked), read_agent_updates())")"
+assert_eq "offer: 3 days later -> no question" "([], 0)" "$(py "$OFFER
+offer_agent_update('Codex', up, ask=mk('y'), now=2000000 + 3*86400)
+(calls, len(asked))")"
+assert_eq "offer: no, due -> no update, but stamped" "([], 1, {'Codex': 2000000, 'Grok CLI': 3000000})" "$(py "$OFFER
+offer_agent_update('Grok CLI', up, ask=mk('n'), now=3000000)
+(calls, len(asked), read_agent_updates())")"
+assert_eq "offer: Enter = yes" "['Crush']" "$(py "$OFFER
+offer_agent_update('Crush', up, ask=mk(''), now=9000000)
+calls")"
+assert_eq "offer: Ctrl+C at the question = no, stamped" "([], {'OpenCode': 9000000})" "$(py "$OFFER
+import os
+os.unlink(AGENT_UPDATES_FILE)
+offer_agent_update('OpenCode', up, ask=mk(KeyboardInterrupt()), now=9000000)
+(calls, read_agent_updates())")"
+assert_eq "offer: failing update never raises, stamped, says why" "(1, {'Kiro CLI': 5000000})" "$(py "$OFFER
+import os
+os.unlink(AGENT_UPDATES_FILE)
+msgs = []
+def bad(t): raise RuntimeError('boom')
+offer_agent_update('Kiro CLI', bad, ask=mk('y'), say=msgs.append, now=5000000)
+(len(msgs), read_agent_updates())")"
+assert_eq "offer: Claude Code never asks" "([], 0)" "$(py "$OFFER
+offer_agent_update('Claude Code', up, ask=mk('y'), now=9e9)
+(calls, len(asked))")"
+assert_eq "install offer: Enter -> runs and stamps" "(True, 'Codex is not installed. Install it now? [Y/n] ', True)" "$(py "
+qs = []
+ok = sandbox_install_agent('Codex', ask=lambda q: qs.append(q) or '', say=print, run=lambda t, say=print: True)
+(ok, qs[0], 'Codex' in read_agent_updates())")"
+assert_eq "install offer: declined -> False, nothing run" "False" "$(py "sandbox_install_agent('Codex', ask=lambda q: 'n', run=lambda t, say=print: 1/0)")"
+assert_eq "install offer: failed install -> False" "False" "$(py "sandbox_install_agent('Codex', ask=lambda q: 'y', say=lambda m: None, run=lambda t, say=print: False)")"
+assert_eq "every non-Claude agent has a lib function" "[]" "$(py "[a for a in AGENTS if a != DEFAULT_TOOL and a not in AGENT_LIB]")"
+
 suite_summary

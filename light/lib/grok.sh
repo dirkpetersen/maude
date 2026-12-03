@@ -26,6 +26,10 @@ update_grok() {
     # generated config — updates flow through 'maude update' like all tools.
     # Resolve the binary by path, not bare name — the caller's PATH may not
     # include a freshly-created ~/.local/bin yet.
+    if [[ -n "${MAUDE_NO_CLI:-}" ]]; then
+        # maude update: the agent binary is installed/updated when the user opens it, not here
+        cli_status="not touched (updated when you open Grok)"
+    else
     local grok_bin="$HOME/.local/bin/grok"
     _grok_resolve() {
         [[ -x "$grok_bin" ]] || grok_bin="$HOME/.grok/bin/grok"
@@ -122,6 +126,8 @@ update_grok() {
     # (or a later run) can proceed.
     flock -u 200 2>/dev/null || true
     exec 200>&- 2>/dev/null || true
+    fi
+
 
     # ── Grok skill ──
     if declare -F maude_fetch_skill >/dev/null; then

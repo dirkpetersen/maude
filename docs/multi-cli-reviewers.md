@@ -9,9 +9,9 @@ credential application remains a separate follow-up phase)
 
 ## 1. Goal
 
-Maude already ships Google's **Gemini CLI** as an auxiliary "second opinion" tool that
-Claude Code can drive via a skill. This document architects three more, installed and
-maintained **right below Gemini** in both the bootstrap and update pipelines:
+Maude ships auxiliary "second opinion" CLIs that Claude Code can drive via a skill.
+(Google's Gemini CLI was removed; Antigravity is now a TUI agent and has no reviewer skill.)
+This document describes the three that exist:
 
 | Tool | Vendor | Primary use in Maude | Typical models |
 |------|--------|----------------------|----------------|
@@ -21,9 +21,11 @@ maintained **right below Gemini** in both the bootstrap and update pipelines:
 
 **Also TUI agents (added later).** Codex (`codex`) and Grok (`grok`) are also selectable
 agents in the TUI, so these two libs double as their installers: `update_codex` and
-`update_grok` run at bootstrap and on every `maude update` and install the binary into
-`~/.local/bin` when it is missing (`maude update` re-runs them, which also upgrades).
-Nothing else is needed for them. The two other new agents have no reviewer skill and live in
+`update_grok` run at bootstrap and install the binary into `~/.local/bin`. After that,
+`maude update` only refreshes their skill and config (`MAUDE_NO_CLI=1`). The binaries of
+all reviewer CLIs (Codex, OpenCode, Grok) are installed and updated when the agent is
+opened from Maude (the TUI asks once per 7 days, see `light/CLAUDE.md`); there is no
+update logic in the skills. The two other new agents have no reviewer skill and live in
 `lib/cli-tools.sh` as install-if-missing, like Kiro CLI and Crush:
 
 | Agent | Binary | Sandbox install (`lib/cli-tools.sh`) | Source |
@@ -31,14 +33,15 @@ Nothing else is needed for them. The two other new agents have no reviewer skill
 | Antigravity | `agy` | `update_antigravity`: Google's per-platform manifest, https `storage.googleapis.com` archive only, SHA-512 checked, `antigravity` extracted to `~/.local/bin/agy`. The vendor script is not run because its final `agy install` step sets up shell environment files that Maude manages itself. `agy` updates itself afterwards | antigravity.google/cli/install.sh |
 | GitHub Copilot CLI | `copilot` | `update_copilot`: downloads `https://gh.io/copilot-install` to a temp dir, runs it with `PREFIX=~/.local` (the script verifies the release `SHA256SUMS.txt`). No Node.js needed (the npm package `@github/copilot` requires Node 22+) | docs.github.com "Install Copilot CLI" |
 
-Both are wired into `maude-bootstrap.sh` and `maude update` next to Kiro CLI and Crush and
+Both are wired into `maude-bootstrap.sh` next to Kiro CLI and Crush and
 are covered by `tests/test-cli-tools.sh` (fake `curl`, scratch HOME). Windows and macOS
 installers for all four are in `windows-exe.md`.
 
 Requirements:
 
-1. **Fully functional at initial deployment** (`maude-bootstrap.sh`) **and after every
-   `maude update`** — installs, upgrades, config, and skills all refresh on both paths.
+1. **Fully functional at initial deployment** (`maude-bootstrap.sh`). After that
+   `maude update` refreshes skills and config; the CLI binaries are installed and
+   updated when the agent is opened from Maude (weekly question).
 2. **Mode-aware model names.** Maude runs in one of three credential modes (Azure AI
    Foundry, AWS Bedrock, direct API). The same tool needs *different* model identifiers
    and endpoints per mode — this doc pins the matrix (§5).
@@ -47,13 +50,13 @@ Requirements:
 
 ---
 
-## 2. The pattern we replicate: `lib/gemini.sh`
+## 2. The pattern: one lib per tool
 
-Everything below clones the proven Gemini integration shape:
+Every reviewer lib has this shape:
 
 ```
 light/lib/<tool>.sh          one lib per tool, defines update_<tool>()
-  ├─ installs/updates the CLI (idempotent, reports version delta)
+  ├─ installs/updates the CLI (idempotent, reports version delta; skipped with MAUDE_NO_CLI=1)
   ├─ symlinks the binary into ~/.local/bin  (child processes of Claude Code's
   │    Bash tool don't get bun/installer PATH injection)
   ├─ fetches .claude/skills/<tool>/SKILL.md from the repo root → ~/.claude/skills/<tool>/
@@ -68,10 +71,10 @@ light/maude  update_all()    re-downloads the lib, re-sources it, runs update_<t
 
 Key invariants carried over:
 - **Best-effort, isolated failure**: a tool failing to install/update warns but never
-  aborts bootstrap or `maude update` (same as `update_gemini`).
+  aborts bootstrap or `maude update` (same as every `update_<tool>`).
 - **Skills fetched from repo root** `.claude/skills/` (committed; `.gitignore` has the
   `!.claude/skills/` exception for exactly this reason).
-- **The conduit rule** from the Gemini skill applies to all new skills: large content is
+- **The conduit rule** applies to all skills: large content is
   passed via a `/tmp` file through **stdin**, never `$(cat …)` command substitution.
 
 ---
@@ -144,7 +147,7 @@ region = "us-east-2"             # only region with openai.gpt-5.5 today
 
 ### 3.3 `light/lib/opencode.sh` — `update_opencode()`
 
-- **Install/update:** via Bun, matching Gemini/kanna exactly:
+- **Install/update:** via Bun, like kanna:
   `bun install -g opencode-ai` (package is `opencode-ai`, *not* `opencode`), then
   symlink `~/.bun/bin/opencode` → `~/.local/bin/opencode`. (The curl installer works too
   but appends PATH lines to `.bashrc`, which Maude manages itself — Bun avoids that.)
@@ -184,8 +187,8 @@ region = "us-east-2"             # only region with openai.gpt-5.5 today
 - **Which CLI:** the **official xAI "Grok Build"** (Rust binary, command `grok`) — not
   the community superagent-ai/grok-cli. Install:
   `curl -fsSL https://x.ai/cli/install.sh | bash` (re-run to upgrade), symlink into
-  `~/.local/bin`. Set `auto_update = false` in config — updates flow through
-  `maude update` like everything else.
+  `~/.local/bin`. Set `auto_update = false` in config — updates flow through the
+  weekly question when the agent is opened in the TUI.
 - **Config:** `~/.grok/config.toml` when absent / maude-marked. Grok Build supports
   per-model-alias `base_url` + `env_key` + `api_backend`, so all three modes are
   pre-declared as aliases and the skill selects with `-m`:
@@ -224,7 +227,7 @@ api_backend = "chat_completions"
 ### 3.5 Three new skills (repo root, committed)
 
 `.claude/skills/codex/SKILL.md`, `.claude/skills/opencode/SKILL.md`,
-`.claude/skills/grok/SKILL.md` — each following the Gemini skill's structure:
+`.claude/skills/grok/SKILL.md` — each with this structure:
 
 1. **Step 0 credential probe**: `set -a; [ -f ~/.azure/clauderc ] && . ~/.azure/clauderc; set +a`
    (one shared credential file for all reviewers — see §7), check the tool's env var for
@@ -237,20 +240,18 @@ api_backend = "chat_completions"
 
 ## 4. Pipeline wiring (initial deploy + every update)
 
-Ordering requirement: the three tools install/update **immediately below Gemini** in
-both pipelines.
+The three tools are wired into both pipelines.
 
 **`light/maude-bootstrap.sh`** (initial deployment):
 - line ~33: extend the lib-download loop:
-  `for _lib in ensure-tools.sh refresh-md.sh update-skills.sh gemini.sh llm-mode.sh codex.sh opencode.sh grok.sh`
-- after the existing `update_gemini` block: three parallel blocks calling
-  `update_codex`, `update_opencode`, `update_grok` (warn-and-continue, like Gemini).
+  `for _lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh`
+- three blocks calling `update_codex`, `update_opencode`, `update_grok` (warn-and-continue).
 
 **`light/maude` → `update_all()`** (every `maude update`):
 - lib list at the "Refreshing maude libraries" step gains the four new files, and each is
   re-sourced immediately after download (same as today's four).
-- directly below the "Updating Gemini CLI + skill..." step: three new steps consuming
-  the same `cli:`/`skill:` status-line protocol.
+- three steps consuming the `cli:`/`skill:`/`config:` status-line protocol (with
+  `MAUDE_NO_CLI=1`: skill and config only).
 - `maude-welcome`/TUI tips can mention the tools later — not part of this phase.
 
 **Model-name churn strategy** (this is what keeps it "fully functional after each
@@ -295,8 +296,8 @@ if its key is present; otherwise report clearly which credential is missing.*
 | `.claude/skills/codex/SKILL.md` | NEW — skill (conduit pattern) |
 | `.claude/skills/opencode/SKILL.md` | NEW — skill |
 | `.claude/skills/grok/SKILL.md` | NEW — skill |
-| `light/maude-bootstrap.sh` | lib loop + 3 update blocks below Gemini |
-| `light/maude` (`update_all`) | lib list/re-source + 3 update steps below Gemini |
+| `light/maude-bootstrap.sh` | lib loop + 3 update blocks |
+| `light/maude` (`update_all`) | lib list/re-source + 3 update steps |
 | `light/lib/ensure-tools.sh` | add `codex`, `opencode`, `grok` to symlink set |
 | `tests/test-reviewer-libs.sh` | NEW — lint + function-presence + config-marker tests |
 | `light/CLAUDE.md`, `CLAUDE.md` | document the new pipeline entries |
@@ -310,8 +311,7 @@ if its key is present; otherwise report clearly which credential is missing.*
   recognized vars: `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY`, `AZURE_AI_API_KEY`,
   `XAI_API_KEY`, `ZHIPU_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK` (AWS classic creds keep
   living in `~/.aws/credentials`).
-- Every reviewer skill sources that file at Step 0 (exactly like the Gemini skill
-  sources `~/.gemini/.env`), so non-interactive Bash-tool spawns always see the keys.
+- Every reviewer skill sources that file at Step 0 (so non-interactive spawns see the keys), so non-interactive Bash-tool spawns always see the keys.
 - The generators in §3 reference credentials **only** via `env_key` / `{env:VAR}`
   indirection — no key material is ever written into tool configs. That is why the
   credential phase can land later without touching anything in this document.

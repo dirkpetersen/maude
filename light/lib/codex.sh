@@ -26,6 +26,10 @@ update_codex() {
     # (already on Maude's PATH). npm (@openai/codex) wraps the same binary.
     # Resolve the binary by path, not bare name — the caller's PATH may not
     # include a freshly-created ~/.local/bin yet.
+    if [[ -n "${MAUDE_NO_CLI:-}" ]]; then
+        # maude update: the agent binary is installed/updated when the user opens it, not here
+        cli_status="not touched (updated when you open Codex)"
+    else
     local codex_bin="$HOME/.local/bin/codex"
     _codex_resolve() {
         [[ -x "$codex_bin" ]] || codex_bin=$(command -v codex 2>/dev/null)
@@ -131,6 +135,8 @@ update_codex() {
     # (or a later run) can proceed.
     flock -u 200 2>/dev/null || true
     exec 200>&- 2>/dev/null || true
+    fi
+
 
     # ── Codex skill (our own SKILL.md, fetched from the repo root) ──
     if declare -F maude_fetch_skill >/dev/null; then
