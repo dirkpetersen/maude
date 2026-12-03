@@ -405,6 +405,7 @@ _wait_jobs() {
         for n in "${pending[@]}"; do line+="${line:+, }$n $(_fmt_secs "${_el[$n]:-0}")"; done
         line="  still running ($(_fmt_secs $(( SECONDS - t0 )))): $line"
         if (( tty )); then
+            line=${line:0:$(( $(tput cols 2>/dev/null || echo 80) - 1 ))}   # one row: \r can only redraw the last row
             printf '\r\033[K%s' "$line"
         elif (( SECONDS - lastp >= every )); then
             echo "$line"; lastp=$SECONDS
@@ -424,6 +425,8 @@ _wait_jobs() {
 _update_unlock() { exec 8>&-; }
 _update_lock() {
     local f="$HOME/.maude-update.lock" pid when
+    # Self-update re-exec: fd 8 and its lock were inherited across exec (same PID), so no gap.
+    [[ "${_MAUDE_UPDATE_STAGE2:-0}" == 1 ]] && flock -n 8 2>/dev/null && return 0
     exec 8>>"$f" || return 0
     if ! flock -n 8; then
         exec 8>&-
@@ -467,9 +470,7 @@ update_all() {
                 elif mv "$tmp_path" "$self_path"; then
                     echo -e "${GREEN}  ✓ maude wrapper updated — continuing this update with the new version...${NC}"
                     echo ""
-                    _update_unlock
-                    _MAUDE_UPDATE_STAGE2=1 exec "$self_path" update
-                    _update_lock quiet || return 0   # exec failed: take the lock back
+                    _MAUDE_UPDATE_STAGE2=1 exec "$self_path" update   # keeps fd 8 and the lock
                     # Only reached if exec itself failed to launch the new
                     # binary (e.g. permissions) — fall back to finishing this
                     # run with the OLD code, same as before this change.
