@@ -419,7 +419,7 @@ _wait_jobs() {
 
 # ── Update everything: maude CLI, Claude Code, the maude TUI, kanna ───
 # Only one 'maude update' at a time (lock fd 8, non-blocking). The lock is
-# dropped before the self-update re-exec (the new process takes it again) and
+# kept across the self-update re-exec (fd 8 is inherited, same PID) and
 # is closed (8>&-) in every background job, so nothing that outlives
 # update_all can keep it. $1 = quiet: skip silently when it is held.
 _update_unlock() { exec 8>&-; }
