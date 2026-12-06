@@ -7647,6 +7647,19 @@ class MaudeApp(App):
         color: #d4a0a0;
     }
 
+    /* An unticked checkbox is an empty box (its X in the box colour), never a light X that reads as ticked. */
+    Checkbox > .toggle--button {
+        color: #3a3030;
+    }
+
+    /* Focus: brighter, bold label; no blue block (Textual's block cursor) beside the box. */
+    Checkbox:focus > .toggle--label,
+    RadioButton:focus > .toggle--label {
+        background: transparent;
+        color: #f0d0d0;
+        text-style: bold;
+    }
+
     Checkbox.-on > .toggle--button {
         color: #72c09a;
     }
@@ -7937,12 +7950,27 @@ class MaudeApp(App):
     }
 
     /* A table of boxes: an unticked one is empty, not an X in another colour. */
+    #creds-box Checkbox.use-col {
+        background: #242424;
+    }
+
+    /* Table cells: no box background, so stacked rows do not draw grey columns; an unticked cell is empty. */
     #creds-box Checkbox.use-col > .toggle--button {
-        color: #3a3030;
+        background: #242424;
+        color: #242424;
     }
 
     #creds-box Checkbox.use-col.-on > .toggle--button {
         color: #72c09a;
+    }
+
+    /* The focused cell gets a small box, the only cursor in the table. */
+    #creds-box Checkbox.use-col:focus > .toggle--button {
+        background: #5a4545;
+    }
+
+    #creds-box Checkbox.use-col:focus {
+        background-tint: transparent;
     }
 
     #creds-platform, #creds-custom-type {
