@@ -162,7 +162,7 @@ import sys, asyncio; sys.path.insert(0, sys.argv[1]); import maude
 async def go():
     async with maude.MaudeApp().run_test(size=(140, 40)) as p:
         await p.pause(); t = p.app.query_one('#projects-table')
-        print(str(t.columns[list(t.columns)[2]].label), maude.WIN_CAPTION in maude.make_gradient_logo().plain, any(k.value == '__sep__' for k in t.rows))
+        print(str(t.columns[list(t.columns)[3]].label), maude.WIN_CAPTION in maude.make_gradient_logo().plain, any(k.value == '__sep__' for k in t.rows))
 asyncio.run(go())" "${SCRIPT_DIR}/../light" 2>&1 | tail -1)"
   rm -rf "$td"
 fi

@@ -338,6 +338,33 @@ check("H: a record with an agent keeps it", maude.load_projects()[maude._project
 maude.save_tool("Claude Code")
 
 
+# H2: global maude-tool = Kiro, Foundry in clauderc, a new Work project without a saved agent: the TUI shows Claude Code
+# with provider foundry (the detected backend), not "login" snapped to bedrock.
+import asyncio
+rc.write_text("export CLAUDE_CODE_USE_FOUNDRY='1'\nexport ANTHROPIC_FOUNDRY_BASE_URL='https://f.example/anthropic'\n"
+              "export ANTHROPIC_FOUNDRY_API_KEY='fk'\n")
+for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
+    if f.exists():
+        f.unlink()
+maude.save_tool("Kiro CLI")
+pw = home / "Maude" / "Projects" / "newwork"
+pw.mkdir(parents=True, exist_ok=True)
+maude.save_project(str(pw), tag="work")
+
+
+async def _h2():
+    async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+        await pilot.pause()
+        app = pilot.app
+        snapped = app._apply_project(str(pw))
+        return app._tool, app._provider, snapped
+
+
+got_h2 = asyncio.run(_h2())
+check("H2: new Work project with global Kiro shows Claude Code with foundry, not snapped", got_h2 == ("Claude Code", "foundry", False), got_h2)
+check("H2: nothing wrong was stored for it", maude.load_projects()[maude._project_key(pw)].get("provider") in (None, "foundry"))
+maude.save_tool("Claude Code")
+
 # I: Google. The key goes to OpenCode/Crush only as the selected provider; Antigravity's login never gets it.
 os.environ.update(GEMINI_API_KEY="amb", GOOGLE_API_KEY="amb", GOOGLE_GENERATIVE_AI_API_KEY="amb")
 cg = dict(ctx0(), keys=dict(ctx0()["keys"], google="gk"))

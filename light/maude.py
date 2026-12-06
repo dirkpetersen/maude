@@ -7936,6 +7936,7 @@ class MaudeApp(App):
             hint = detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], cs["parked"], bool(cs["key"]), cs["aws"]) or "login"
         except Exception:
             pass
+        self._hint = hint  # the Claude backend in use: the provider of Claude Code for a project without a record
         self._tool, self._provider = valid_choice(None, self._tool, hint if self._tool == DEFAULT_TOOL else "login",
                                                   self._usage, self._custom)
         self._migration = migrate_workhome(lambda: [p["path"] for p in list_projects(self._extra)] + [f for f in plat_outside_projects() if os.path.isdir(f)])
@@ -8533,14 +8534,15 @@ class MaudeApp(App):
     def _apply_project(self, key: str, notify_snap: bool = False) -> bool:
         """The highlighted project sets the tag and, when it has one, its saved agent, provider and model (a choice
         that Home/Work no longer allow is shown as the nearest allowed one, never written back). An untagged project
-        keeps the current choice and shows what either mode allows. True when the shown choice differs from the
+        shows Claude Code with the detected backend (not the last global agent) and what either mode allows. True when the shown choice differs from the
         project's stored one (so the caller must not launch without telling the user)."""
         if not self.query("#agent-select"):  # a late row event while the app is closing: nothing to show
             return False
         rec = load_projects().get(_project_key(key), {})
         self._tag = rec.get("tag") if rec.get("tag") in USAGE_MODES else None
         agent = rec.get("agent") if rec.get("agent") in AGENTS else DEFAULT_TOOL  # no record: Claude Code, not the last global agent
-        provider = rec.get("provider") or (self._provider if agent == self._tool else "login")
+        provider = rec.get("provider") or (self._provider if agent == self._tool
+                                           else (self._hint if agent == DEFAULT_TOOL else "login"))
         model = rec.get("model") or (self._model if agent == self._tool else recall_model(agent))
         a, p = valid_choice(self._tag, agent, provider, self._usage, self._custom)
         snapped = (a, p) != (agent, provider) and bool(rec.get("agent") or rec.get("provider"))

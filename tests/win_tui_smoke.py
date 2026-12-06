@@ -853,7 +853,7 @@ try:
             assert "even if you are logged in" in str(scr.query_one("#creds-pane-anthropic").query("Label").last().render())
             await press_mode(pilot, scr, "custom")
             for i in ("#creds-custom-type", "#creds-oc-url", "#creds-oc-model", "#creds-oc-key"):
-                assert scr.query_one(i).region.height > 0, i
+                assert await wait_until(pilot, lambda: scr.query_one(i).region.height > 0), i
             assert scr.query_one("#creds-oc-key").password is True
             # M3: Save with nothing changed in the Anthropic pane touches no key file
             await press_mode(pilot, scr, "anthropic")
