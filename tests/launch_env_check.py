@@ -265,4 +265,35 @@ check("Model column: custom shows the custom model", ids("Crush", "custom") == [
 check("Model column: login and other agents unchanged", ids("Codex", "login") == [i for _, i in maude.agent_models("Codex")] and ids("Kiro CLI", "login") == [i for _, i in maude.agent_models("Kiro CLI")])
 check("resolve_model snaps a foreign model to auto", maude.resolve_model("Crush", "gpt-6.2-sol", provider="xai") == "auto")
 
+# F: open_project end to end in the sandbox (regression: _timed used the Windows-only mx). Only the child is stubbed.
+proj = home / "Maude" / "Projects" / "e2e"
+proj.mkdir(parents=True, exist_ok=True)
+fake = home / ".local" / "bin" / "claude"
+fake.parent.mkdir(parents=True, exist_ok=True)
+fake.write_text("#!/bin/sh\nexit 0\n")
+fake.chmod(0o755)
+spawned, real_spawn, real_run = [], maude._spawn, maude.subprocess.run
+maude._spawn = lambda argv, env, cwd: spawned.append(argv) or 0
+maude.subprocess.run = lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+try:
+    os.environ["MAUDE_STEP_TIMING"] = "1"
+    page = maude.open_project(proj, "opus", tool="Claude Code", provider="login", tag="home")
+    check("open_project runs in the sandbox (Claude Code, login, step timing on)", page == "" and len(spawned) == 1, (page, spawned))
+except Exception as e:
+    check("open_project runs in the sandbox (Claude Code, login, step timing on)", False, repr(e))
+finally:
+    maude._spawn, maude.subprocess.run = real_spawn, real_run
+    os.environ.pop("MAUDE_STEP_TIMING", None)
+
+
+# G: the crash screen never prints local variables (they hold API keys and the agent's environment).
+import subprocess as _sp
+crash = ("import sys; sys.path.insert(0, sys.argv[1]); import maude\n"
+         "class A(maude.MaudeApp):\n    CSS = ''\n    def compose(self): return []\n"
+         "    def on_mount(self):\n        leak = 'sk-' + 'LEAKCHECK'\n        raise RuntimeError('boom')\n"
+         "A().run(headless=True)\n")
+r = _sp.run([sys.executable, "-c", crash, sys.argv[1]], capture_output=True, text=True, timeout=120)
+outp = r.stdout + r.stderr
+check("crash screen shows the error but no local values", "boom" in outp and "sk-LEAKCHECK" not in outp, outp[-400:])
+
 sys.exit(1 if fails else 0)

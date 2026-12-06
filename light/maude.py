@@ -2736,7 +2736,7 @@ def _spawn(argv: list, env: dict, cwd) -> int:
 
 def _timed(label: str):
     """MAUDE_STEP_TIMING=1 step timer; maude.exe's mx.timed when it has one (an older maude.exe does not)."""
-    f = getattr(mx, "timed", None)
+    f = getattr(mx, "timed", None) if IS_WIN else None  # mx exists only on Windows
     return f(label) if f else contextlib.nullcontext()
 
 
@@ -7182,6 +7182,16 @@ class UpdateMaudeScreen(ModalScreen[None]):
 
 class MaudeApp(App):
     """Maude TUI — project launcher for Claude Code."""
+
+    def _fatal_error(self) -> None:
+        """Textual's crash screen with show_locals=False: its locals hold API keys and the agent's environment."""
+        import rich
+        from rich.segment import Segments
+        from rich.traceback import Traceback
+        self.bell()
+        tb = Traceback(show_locals=False, width=None, suppress=[rich])
+        self._exit_renderables.append(Segments(self.console.render(tb, self.console.options)))
+        self._close_messages_no_wait()
 
     CSS = """
     /* ── Claude Code style: light gray base, dusty rose accents ── */
