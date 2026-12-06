@@ -8233,6 +8233,7 @@ class MaudeApp(App):
         if self._apply_project(str(path)):  # the stored choice is not allowed (any more): never launch another one silently
             self.notify("The saved choice is not allowed for %s any more. Check the agent and provider and press Open."
                         % tag.capitalize(), severity="warning", timeout=10)
+            self._save_snapped(path)  # so the next Open launches the shown choice, as the message says
             return
         ctx = launch_context()
         msg, page = launch_block(self._tool, self._provider, tag, ctx)

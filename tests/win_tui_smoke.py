@@ -1825,6 +1825,40 @@ try:
         del maude.creds_gate_precheck
         maude.save_settings(dict(MARK))
         rc_file.unlink(missing_ok=True)
+    # Review: a project that was NOT highlighted when the ticks changed: the first Open snaps and says so, the second launches.
+    proj2 = proj.parent / "second"; proj2.mkdir(exist_ok=True)
+    maude.save_settings({**MARK, "usage": {"agents": {"Claude Code": {"home": True, "work": True}}}})
+    maude.write_clauderc({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
+                          "ANTHROPIC_FOUNDRY_API_KEY": "kk", "CLAUDE_CODE_USE_BEDROCK": "1"})
+    for pp in (proj, proj2):
+        maude.save_project(pp, tag="work", agent="Claude Code", provider="foundry", model="opus")
+    maude.creds_gate_precheck = lambda: False
+    async def check_open_loop():
+        opened = []
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            app = pilot.app
+            await wait_table(pilot, 2)
+            app._launch_project_now = lambda path, fresh=None: opened.append(path)
+            app._select_project(proj)
+            await wait_until(pilot, lambda: app._selected_project() == proj and app._provider == "foundry")
+            maude.save_settings({**maude.load_settings(), "usage": {"agents": {"Claude Code": {"home": True, "work": True}},
+                                                                      "platforms": {"foundry": {"home": False, "work": False}}}})
+            app.apply_policy()
+            await pilot.pause()
+            app._select_project(proj2)
+            await wait_until(pilot, lambda: app._selected_project() == proj2)
+            app._launch_project(proj2)
+            await pilot.pause()
+            assert not opened and any("not allowed for Work any more" in n.message for n in app._notifications), (opened, list(app._notifications))
+            app._launch_project(proj2)
+            await wait_until(pilot, lambda: opened)
+            assert opened == [proj2], opened
+    try:
+        asyncio.run(check_open_loop())
+    finally:
+        del maude.creds_gate_precheck
+        maude.save_settings(dict(MARK))
+        rc_file.unlink(missing_ok=True)
     # Kiro box with a permissions.yaml of the user: nothing is written, the tick is not stored.
     async def check_kiro_user_file():
         kf = home / ".kiro" / "settings" / "permissions.yaml"
