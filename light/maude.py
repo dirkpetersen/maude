@@ -7186,12 +7186,9 @@ class MaudeApp(App):
     def _fatal_error(self) -> None:
         """Textual's crash screen with show_locals=False: its locals hold API keys and the agent's environment."""
         import rich
-        from rich.segment import Segments
         from rich.traceback import Traceback
         self.bell()
-        tb = Traceback(show_locals=False, width=None, suppress=[rich])
-        self._exit_renderables.append(Segments(self.console.render(tb, self.console.options)))
-        self._close_messages_no_wait()
+        self.panic(Traceback(show_locals=False, width=None, suppress=[rich]))
 
     CSS = """
     /* ── Claude Code style: light gray base, dusty rose accents ── */
