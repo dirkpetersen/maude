@@ -756,7 +756,7 @@ update_all() {
     mkdir -p "$MAUDE_LIB_DIR"
     _alloc_job libs
     ( lib_rc=0
-      for lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh pplx.sh; do
+      for lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh pplx.sh kiro-gateway.sh; do
           lib_tmp=$(mktemp)
           if curl -fsSL --max-time 10 "$GH_RAW/lib/$lib?cache=${ts}" -o "$lib_tmp" \
              && [[ -s "$lib_tmp" ]] && grep -q '^[a-z_]*()' "$lib_tmp"; then

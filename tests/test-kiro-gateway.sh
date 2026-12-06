@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# tests/test-kiro-gateway.sh - light/lib/kiro-gateway.sh (installer). The launch code is tested by tests/launch_env_check.py.
+# NO network, no kiro-cli, no login: the repo is a local one, uv and curl are fakes on PATH. Scratch dir = mktemp, removed by path.
+set -u
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LIB="$REPO_ROOT/light/lib/kiro-gateway.sh"
+suite_header "kiro-gateway.sh: pinned install"
+
+assert_exit_zero "bash -n kiro-gateway.sh" bash -n "$LIB"
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+mkdir -p "$d/bin" "$d/src"
+
+# local stand-in for the gateway repo
+( cd "$d/src" && git init -q . && git config user.email t@t && git config user.name t \
+  && echo "print('gw')" > main.py && git add main.py && git commit -q -m one )
+good=$(git -C "$d/src" rev-parse HEAD)
+
+cat > "$d/bin/uv" <<'EOS'
+#!/usr/bin/env bash
+echo "UV $*" >> "$FAKE_LOG"
+case "$1 $2" in
+  "python find") [[ "${FAKE_MODE:-}" == nopython ]] && exit 1; exit 0 ;;
+  "python install") exit 0 ;;
+esac
+[[ "$1" == sync ]] && { [[ "${FAKE_MODE:-}" == syncfail ]] && exit 1; mkdir -p .venv/bin; exit 0; }
+exit 0
+EOS
+cat > "$d/bin/curl" <<'EOS'
+#!/usr/bin/env bash
+out="" url=""
+while [[ $# -gt 0 ]]; do case "$1" in -o) out="$2"; shift 2 ;; --max-time|--proto|--proto-redir) shift 2 ;; -*) shift ;; *) url="$1"; shift ;; esac; done
+echo "CURL $url" >> "$FAKE_LOG"
+[[ "${FAKE_MODE:-}" == badvocab ]] && { echo "tampered" > "$out"; exit 0; }
+echo "vocab-bytes" > "$out"
+EOS
+chmod +x "$d/bin/uv" "$d/bin/curl"
+
+run() {  # run <home> <mode> [commit]; RUN_OUT, RUN_RC
+    : > "$d/log"
+    RUN_OUT=$(HOME="$1" PATH="$d/bin:$PATH" FAKE_LOG="$d/log" FAKE_MODE="$2" MAUDE_KG_REPO="$d/src" MAUDE_PKG_TIMEOUT=20 \
+        bash -c ". '$LIB'; KG_COMMIT='${3:-$good}'; KG_VOCAB_SHA256=\$(printf 'vocab-bytes\n' | sha256sum | cut -d' ' -f1); update_kiro_gateway" 2>&1)
+    RUN_RC=$?
+}
+name=$(printf '%s' https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken | sha1sum | cut -d' ' -f1)
+assert_eq "tiktoken cache file name is the SHA-1 of the URL" "9b5ad71b2ce5302211f9c61530b329a4922fc6a4" "$name"
+
+h="$d/h1"; mkdir -p "$h"
+run "$h" ok
+kg="$h/.local/share/maude/kiro-gateway"
+assert_eq "install: exit 0" "0" "$RUN_RC"
+assert_contains "install: status line" "cli: installed" "$RUN_OUT"
+assert_eq "install: pinned commit checked out" "$good" "$(git -C "$kg" rev-parse HEAD)"
+assert_file_exists "install: vocabulary seeded under the tiktoken name" "$kg/tiktoken-cache/$name"
+assert_file_exists "install: ok marker" "$kg/.maude-ok"
+assert_contains "install: uv sync frozen, no dev, no project build" "sync --frozen --no-dev --no-install-project --python 3.14" "$(cat "$d/log")"
+assert_eq "install: python 3.14 found, not installed" "0" "$(grep -c 'python install' "$d/log")"
+assert_eq "install: only the vocabulary was downloaded" "1" "$(grep -c '^CURL' "$d/log")"
+
+run "$h" ok
+assert_eq "second run: exit 0" "0" "$RUN_RC"
+assert_eq "second run: vocabulary not downloaded again" "0" "$(grep -c '^CURL' "$d/log")"
+
+mkdir -p "$d/h2"
+run "$d/h2" nopython
+assert_contains "no python 3.14: uv installs it" "UV python install 3.14" "$(cat "$d/log")"
+
+h="$d/h3"; mkdir -p "$h"
+run "$h" ok "0000000000000000000000000000000000000000"
+assert_eq "wrong pin: exit 1" "1" "$RUN_RC"
+assert_contains "wrong pin: status" "cli: failed" "$RUN_OUT"
+
+h="$d/h4"; mkdir -p "$h"
+run "$h" badvocab
+assert_eq "bad vocabulary hash: exit 1" "1" "$RUN_RC"
+assert_contains "bad vocabulary hash: status" "cli: failed (vocabulary file)" "$RUN_OUT"
+assert_eq "bad vocabulary hash: no cache file left" "no" "$([[ -e "$h/.local/share/maude/kiro-gateway/tiktoken-cache/$name" ]] && echo yes || echo no)"
+assert_eq "bad vocabulary hash: no ok marker" "no" "$([[ -e "$h/.local/share/maude/kiro-gateway/.maude-ok" ]] && echo yes || echo no)"
+
+h="$d/h5"; mkdir -p "$h"
+run "$h" syncfail
+assert_eq "uv sync fails: exit 1" "1" "$RUN_RC"
+assert_contains "uv sync fails: status" "cli: failed (uv sync)" "$RUN_OUT"
+
+# the download check itself
+echo "x" > "$d/f"
+assert_exit_nonzero "_kg_download: wrong hash fails" env PATH="$d/bin:$PATH" FAKE_LOG="$d/log" bash -c ". '$LIB'; _kg_download https://x/y '$d/f' deadbeef"
+assert_eq "_kg_download: bad file removed" "no" "$([[ -e "$d/f" ]] && echo yes || echo no)"
+assert_eq "uv pin has two 64-hex checksums" "2" "$(grep -cE '^KG_UV_SHA256_[A-Z0-9_]+=[0-9a-f]{64}$' "$LIB")"
+assert_eq "commit pin is 40 hex" "1" "$(grep -cE '^KG_COMMIT=[0-9a-f]{40}$' "$LIB")"
+assert_eq "bootstrap fetches the lib" "1" "$(grep -c 'pplx.sh kiro-gateway.sh; do' "$REPO_ROOT/light/maude-bootstrap.sh")"
+
+suite_summary

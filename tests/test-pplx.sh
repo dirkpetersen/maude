@@ -96,9 +96,9 @@ assert_eq "installer hangs: exit 1" "1" "$RUN_RC"
 assert_contains "installer hangs: message" "install timed out after 2 s" "$RUN_OUT"
 
 # wiring
-assert_eq "bootstrap fetches pplx.sh" "1" "$(grep -c 'cli-tools.sh pplx.sh; do' "$REPO_ROOT/light/maude-bootstrap.sh")"
+assert_eq "bootstrap fetches pplx.sh" "1" "$(grep -c 'cli-tools.sh pplx.sh kiro-gateway.sh; do' "$REPO_ROOT/light/maude-bootstrap.sh")"
 assert_eq "bootstrap installs pplx" "1" "$(grep -c '^if update_pplx' "$REPO_ROOT/light/maude-bootstrap.sh")"
-assert_eq "maude fetches pplx.sh" "1" "$(grep -c 'cli-tools.sh pplx.sh; do' "$REPO_ROOT/light/maude")"
+assert_eq "maude fetches pplx.sh" "1" "$(grep -c 'cli-tools.sh pplx.sh kiro-gateway.sh; do' "$REPO_ROOT/light/maude")"
 assert_eq "maude sources pplx.sh" "1" "$(grep -c 'pplx.sh" 2>/dev/null' "$REPO_ROOT/light/maude")"
 assert_eq "maude job closes fd 8" "1" "$(grep -c '( update_pplx ) .* 8>&- &' "$REPO_ROOT/light/maude")"
 assert_exit_zero "bash -n maude" bash -n "$REPO_ROOT/light/maude"
