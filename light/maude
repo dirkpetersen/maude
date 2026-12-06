@@ -656,7 +656,7 @@ update_all() {
     }
 
     _remove_gemini_once
-    echo -e "${BOLD}Starting parallel updates (Claude Code, statusline, maude TUI, kanna, libraries)...${NC}"
+    echo -e "${BOLD}Starting parallel updates (Claude Code, statusline, maude TUI, kanna, pplx, libraries)...${NC}"
     echo ""
 
     _alloc_job claude
@@ -762,6 +762,7 @@ update_all() {
     . "$MAUDE_LIB_DIR/grok.sh" 2>/dev/null || true
     # shellcheck source=/dev/null
     . "$MAUDE_LIB_DIR/cli-tools.sh" 2>/dev/null || true
+    # shellcheck source=/dev/null
     . "$MAUDE_LIB_DIR/pplx.sh" 2>/dev/null || true
 
     if declare -F update_skills >/dev/null; then

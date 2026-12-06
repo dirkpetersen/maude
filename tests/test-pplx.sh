@@ -21,10 +21,11 @@ mkdir -p "$d/bin" "$d/serve"
 cat > "$d/serve/install.sh" <<'EOS'
 #!/bin/sh
 echo "INSTALLER-RAN" >> "$FAKE_LOG"
-[ "${FAKE_MODE:-}" = "installfail" ] && exit 1
+echo "ENV path=${PPLX_INSTALL_PATH:-} base=${PPLX_INSTALL_BASE_URL:-}" >> "$FAKE_LOG"
+[ "${FAKE_MODE:-}" = "installfail" ] && { echo "noise" >&2; echo "boom: no release for this CPU" >&2; exit 1; }
 [ "${FAKE_MODE:-}" = "installhang" ] && sleep 30
 mkdir -p "$HOME/.local/bin"
-printf '#!/bin/sh\necho "PPLX $*" >> "$FAKE_LOG"\n[ "${FAKE_MODE:-}" = "updatefail" ] && exit 1\n[ "${FAKE_MODE:-}" = "updatehang" ] && sleep 30\nexit 0\n' > "$HOME/.local/bin/pplx"
+printf '#!/bin/sh\necho "PPLX $*" >> "$FAKE_LOG"\n[ "${FAKE_MODE:-}" = "updatefail" ] && { echo "update boom: no receipt" >&2; exit 1; }\n[ "${FAKE_MODE:-}" = "updatehang" ] && sleep 30\nexit 0\n' > "$HOME/.local/bin/pplx"
 chmod +x "$HOME/.local/bin/pplx"
 EOS
 cat > "$d/bin/curl" <<'EOS'
@@ -53,11 +54,13 @@ run() {  # run <home-dir> <mode>; output in $RUN_OUT, status in $RUN_RC
 }
 
 h="$d/h1"; mkdir -p "$h"
-run "$h" ok
+PPLX_INSTALL_PATH=/tmp/elsewhere PPLX_INSTALL_BASE_URL=https://evil.example run "$h" ok
 assert_eq "install: exit 0" "0" "$RUN_RC"
 assert_contains "install: status line" "cli: installed" "$RUN_OUT"
 assert_executable "install: binary in ~/.local/bin" "$h/.local/bin/pplx"
 assert_contains "install: official URL" "https://github.com/perplexityai/perplexity-cli/releases/latest/download/install.sh" "$(cat "$d/log")"
+assert_contains "install: path pinned" "path=$h/.local/bin/pplx" "$(cat "$d/log")"
+assert_contains "install: base URL pinned" "base=https://github.com/perplexityai/perplexity-cli" "$(cat "$d/log")"
 assert_contains "install: https only" "FLAG --proto =https" "$(cat "$d/log")"
 
 run "$h" ok
@@ -69,6 +72,7 @@ assert_eq "update: installer not run again" "0" "$(grep -c INSTALLER-RAN "$d/log
 run "$h" updatefail
 assert_eq "update failure: exit 1" "1" "$RUN_RC"
 assert_contains "update failure: status" "cli: update failed" "$RUN_OUT"
+assert_contains "update failure: shows the error" "update boom: no receipt" "$RUN_OUT"
 
 SECONDS=0
 run "$h" updatehang
@@ -84,6 +88,8 @@ assert_contains "offline: status" "cli: failed" "$RUN_OUT"
 run "$h" installfail
 assert_eq "installer fails: exit 1" "1" "$RUN_RC"
 assert_contains "installer fails: status" "cli: failed" "$RUN_OUT"
+assert_contains "installer fails: shows last error line" "boom: no release for this CPU" "$RUN_OUT"
+assert_eq "installer fails: only the last line" "0" "$(printf %s "$RUN_OUT" | grep -c noise)"
 
 run "$h" installhang
 assert_eq "installer hangs: exit 1" "1" "$RUN_RC"
