@@ -1098,8 +1098,13 @@ update_all() {
     cur_ver=$(git -C "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" \
         describe --tags --always 2>/dev/null || true)
     if [[ -z "$cur_ver" ]]; then
+        # The ref the files came from: .../<owner>/<repo>/<ref>/light in GH_RAW (MAUDE_RAW may name a test branch).
+        local ver_ref="main"
+        if [[ "$GH_RAW" =~ ^https://raw\.githubusercontent\.com/dirkpetersen/maude/([A-Za-z0-9._-]+)/light/?$ ]]; then
+            ver_ref="${BASH_REMATCH[1]}"
+        fi
         cur_ver=$(curl -fsSL --max-time 5 \
-            "https://api.github.com/repos/dirkpetersen/maude/commits/main" \
+            "https://api.github.com/repos/dirkpetersen/maude/commits/${ver_ref}" \
             2>/dev/null | python3 -c \
             "import sys,json; d=json.load(sys.stdin); print(d['sha'][:7])" \
             2>/dev/null || true)
