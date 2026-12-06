@@ -3737,6 +3737,13 @@ def save_tool(name: str) -> None:
         _write_state(TOOL_FILE, name)
 
 
+def feature_cell(feats: str, tag: str | None) -> str:
+    """Features column text: the project's features plus its tag as one more feature (Work shows nothing, Home shows
+    Home, no tag shows Untagged so the user sees it still needs a choice), joined with ", "."""
+    extra = {"home": "Home", "work": ""}.get(tag, "Untagged")
+    return ", ".join(x for x in (feats, extra) if x)
+
+
 def features(github: bool, outside: bool) -> str:
     return mx.features(github, outside and HAS_SANDBOX) if IS_WIN else "GitHub" if github else ""
 
@@ -8720,19 +8727,19 @@ class MaudeApp(App):
     def _refresh_table(self) -> None:
         table = self.query_one("#projects-table", DataTable)
         table.clear(columns=True)
-        table.add_columns("  Project", "Last modified", "Home/Work", "Features")
+        table.add_columns("  Project", "Last modified", "Features")
         now = time.time()
         projs = list_projects(self._extra)
         tags = load_projects()
-        word = lambda q: {"home": "Home", "work": "Work"}.get(tags.get(_project_key(q["path"]), {}).get("tag"), "?")
+        feat = lambda q: feature_cell(features(q["github"], q["outside"]), tags.get(_project_key(q["path"]), {}).get("tag"))
         # Windows: one rule row between the no-sandbox and the share group.
         sep_at = next((i for i in range(1, len(projs))
                        if projs[i - 1]["outside"] and not projs[i]["outside"]), None)
         for n, proj in enumerate(projs):
             if n == sep_at:
                 w = [max(len(c) for c in col) for col in zip(
-                    ("  Project", "Last modified", "Home/Work", "Features"),
-                    *((f"  {q['label']}", q["modified"], word(q), features(q["github"], q["outside"]) or "·") for q in projs))]
+                    ("  Project", "Last modified", "Features"),
+                    *((f"  {q['label']}", q["modified"], feat(q) or "·") for q in projs))]
                 table.add_row(*(Text("─" * x, style="dim") for x in w), key=SEP_KEY)
             age = now - proj["mtime"] if proj["mtime"] else float("inf")
             if age < 86400:            # today
@@ -8747,12 +8754,11 @@ class MaudeApp(App):
             else:                      # older — use dim+italic so text stays readable
                 name_style  = "dim #a09090"
                 time_style  = "italic #888080"
-            feats = features(proj["github"], proj["outside"])
+            feats = feat(proj)
             table.add_row(
                 Text(f"  {proj['label']}", style=name_style),
                 Text(proj["modified"],    style=time_style),
-                Text(word(proj), style="#d4a0a0" if word(proj) != "?" else "#c0a060"),
-                Text(feats or "·", style="#72c09a" if feats else "#504040"),
+                Text(feats or "·", style="#c0a060" if "Untagged" in feats else "#72c09a" if feats else "#504040"),
                 key=str(proj["path"]),
             )
 

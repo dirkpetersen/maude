@@ -106,12 +106,12 @@ try:
             app = pilot.app
             await pilot.pause()
             table = await wait_table(pilot, 4)
-            assert [str(table.columns[c].label) for c in list(table.columns)] == ["  Project", "Last modified", "Home/Work", "Features"]
+            assert [str(table.columns[c].label) for c in list(table.columns)] == ["  Project", "Last modified", "Features"]
             cells = [[str(c) for c in table.get_row_at(i)] for i in range(table.row_count)]
             # outside first (newest content first), then share; missing folder hidden; same names get a parent
             assert [c[0].strip() for c in cells][:2] == ["demo (out2)", "alpha"] and cells[3][0].strip() == "demo (Projects)", cells
             assert set(cells[2][0].strip()) == {"─"} and list(table.rows)[2].value == "__sep__", cells
-            assert [c[3] for c in cells] == ["No Sandbox"] * 2 + [cells[2][3], "·"] and [c[2] for c in cells[:2] + cells[3:]] == ["?"] * 3, cells
+            assert [c[2] for c in cells] == ["No Sandbox, Untagged"] * 2 + [cells[2][2], "Untagged"], cells  # the tag is a feature
             table.move_cursor(row=1); await pilot.pause()
             await wait_until(pilot, lambda: table.cursor_row == 1)
             await pilot.press("down"); await pilot.pause()
@@ -539,8 +539,8 @@ try:
                 assert "full Windows user rights" in warn and str(fresh.name) in warn, warn
                 assert ("OUTSIDE the sandbox" in warn) == has_sb, warn
                 table = app.query_one("#projects-table")
-                feats = [str(table.get_row_at(i)[3]) for i in range(table.row_count)]
-                assert ("No Sandbox" in feats) == has_sb, feats
+                feats = [str(table.get_row_at(i)[2]) for i in range(table.row_count)]
+                assert any("No Sandbox" in f for f in feats) == has_sb, feats
         finally:
             maude.HAS_SANDBOX = True
     asyncio.run(check_caption(True))
@@ -1746,7 +1746,7 @@ try:
     finally:
         mx.find_tool, maude.open_project = real_find, real_open
         maude.AGENT_UPDATES_FILE.unlink(missing_ok=True)
-    # Home/Work flow: one-time notice, New project dialog, change tag with t, the Home/Work column.
+    # Home/Work flow: one-time notice, New project dialog, change tag with t, the tag in the Features column.
     from textual.widgets import RadioSet, Input
     maude.save_settings({}); maude.save_tool("Claude Code")          # no markers: the migration and the notice run once
     real_login, maude.have_claude_login = maude.have_claude_login, lambda: True   # backend = claude.ai login -> Home
@@ -1760,8 +1760,8 @@ try:
             table = await wait_table(pilot, 3)
             assert maude.load_settings().get("workhome_notice") == 1 and maude.load_settings().get("projects_migrated") == 1
             tags = lambda: [str(table.get_row_at(i)[2]) for i in range(table.row_count) if list(table.rows)[i].value != "__sep__"]
-            await wait_until(pilot, lambda: "?" not in tags())
-            assert set(tags()) == {"Home"}, tags()                     # existing projects were tagged, nobody asked
+            await wait_until(pilot, lambda: not any("Untagged" in t for t in tags()))
+            assert all(t.endswith("Home") for t in tags()), tags()                     # existing projects were tagged, nobody asked
             # New project: Create stays disabled until Home or Work is chosen
             app.query_one("#btn-new").press()
             await wait_until(pilot, lambda: isinstance(app.screen, maude.NewProjectScreen))

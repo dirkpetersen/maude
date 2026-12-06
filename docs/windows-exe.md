@@ -106,7 +106,7 @@ The Windows TUI shows two groups of projects. The red logo tells you that you ar
 
 Each group is sorted by last change, newest first. Last change = the newest modification time of the folder and its direct children (no deep scan, `.git` is skipped). A folder that no longer exists is hidden, but its registry value stays. If two projects have the same folder name, the list shows `name (parent folder)`.
 
-The third column is "Features". It lists `GitHub` (the project has a GitHub remote) and `No Sandbox` (outside-sandbox project), joined with `, `. In the sandbox only `GitHub` can appear.
+The third column is "Features". It lists `GitHub` (the project has a GitHub remote), `No Sandbox` (outside-sandbox project) and the Home/Work tag (`Home` for Home, nothing for Work, `Untagged` when not chosen yet), joined with `, `. In the sandbox only `GitHub` can appear.
 
 Registry (current user, REG_SZ values):
 
