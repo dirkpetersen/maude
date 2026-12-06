@@ -219,4 +219,17 @@ assert_eq "Perplexity CLI: block reason names the platform" "perplexity is not a
 U2 = usage_defaults(); U2['platforms']['perplexity']['work'] = False
 provider_block('Perplexity CLI', 'perplexity', 'work', U2, CA)")"
 
+# ── tick warnings (Settings Save, agent tooltip) ──
+assert_eq "default ticks give no tick warning" "0" "$(py "$PRE
+len(tick_warnings(U, CA)) + len(tick_warnings(U, CO)) + len(tick_warnings(U, None))")"
+assert_eq "Codex Work on, OpenAI Work off: one warning" "Codex is ticked for Work, but none of its platforms are: tick OpenAI or Custom for Work." "$(py "$PRE
+U2 = usage_defaults(); U2['agents']['Codex']['work'] = True
+'|'.join(tick_warnings(U2, CO))")"
+assert_eq "Codex warning leaves out Custom of the wrong type" "Codex is ticked for Work, but none of its platforms are: tick OpenAI for Work." "$(py "$PRE
+U2 = usage_defaults(); U2['agents']['Codex']['work'] = True
+'|'.join(tick_warnings(U2, CA))")"
+assert_eq "OpenAI Work on: no warning" "0" "$(py "$PRE
+U2 = usage_defaults(); U2['agents']['Codex']['work'] = True; U2['platforms']['openai']['work'] = True
+len(tick_warnings(U2, CA))")"
+
 suite_summary

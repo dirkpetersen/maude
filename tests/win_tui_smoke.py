@@ -850,6 +850,15 @@ try:
             # Save with nothing changed writes no "usage"
             await save_and_close(pilot, scr)
             assert "usage" not in maude.load_settings()
+            # Codex ticked for Work, OpenAI not: Save still saves and warns
+            scr = await open_settings(pilot)
+            tick("agents", "Codex", "work").value = True
+            await save_and_close(pilot, scr)
+            want = "Codex is ticked for Work, but none of its platforms are: tick OpenAI or Custom for Work."
+            await wait_until(pilot, lambda: any(want in n.message for n in app._notifications))
+            assert any(want in n.message and n.severity == "warning" for n in app._notifications), list(app._notifications)
+            assert maude.load_usage()["agents"]["Codex"]["work"] is True
+            maude.save_settings(dict(MARK))
             scr = await open_settings(pilot)
             # Anthropic: Claude Login button, masked key field, "Use this API key" unchecked
             await press_mode(pilot, scr, "anthropic")

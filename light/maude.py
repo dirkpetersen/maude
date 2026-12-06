@@ -2419,6 +2419,28 @@ def allowed_providers(agent: str, tag: str | None, usage: dict, custom: dict | N
     return tuple(p for p in AGENT_PROVIDERS.get(agent, ()) if not provider_block(agent, p, tag, usage, custom))
 
 
+def tick_warning(agent: str, mode: str, usage: dict, custom: dict | None) -> str:
+    """One line when the agent is ticked for mode but none of its providers is allowed there, else "". Names the
+    platforms (Settings labels) the agent can use; Own login follows LOGIN_PLATFORM, so it adds no name of its own."""
+    if not agent_allowed_in(mode, agent, usage) or allowed_providers(agent, mode, usage, custom):
+        return ""
+    labels, names = dict(USAGE_PLATFORMS), []
+    for p in AGENT_PROVIDERS.get(agent, ()):
+        plat = LOGIN_PLATFORM.get(agent) if p == "login" else p
+        fit = CUSTOM_FIT.get(agent)
+        if plat and labels.get(plat, plat) not in names and not (p == "custom" and fit and (custom or {}).get("type") != fit):
+            names.append(labels.get(plat, plat))
+    if not names:
+        return ""
+    return "%s is ticked for %s, but none of its platforms are: tick %s for %s." % (
+        dict(USAGE_AGENTS).get(agent, agent), mode.capitalize(),
+        " or ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names), mode.capitalize())
+
+
+def tick_warnings(usage: dict, custom: dict | None) -> list:
+    return [w for a in AGENTS for m in USAGE_MODES for w in [tick_warning(a, m, usage, custom)] if w]
+
+
 def allowed_agents(tag: str | None, usage: dict, custom: dict | None = None) -> tuple:
     """Agents (in AGENTS order) with at least one allowed provider."""
     return tuple(a for a in AGENTS if allowed_providers(a, tag, usage, custom))
@@ -5854,6 +5876,9 @@ class CredsEntryScreen(ModalScreen[bool]):
             return
         if note:
             self.app.notify(note, timeout=8)  # the modal closes right away: the status line would not be seen
+        warns = tick_warnings(load_usage(), load_custom())  # never blocks the save
+        if warns:
+            self.app.notify("\n".join(warns), severity="warning", timeout=15)
         self.dismiss(True)
 
     def _save_platform_keys(self) -> None:
@@ -9225,7 +9250,9 @@ class MaudeApp(App):
         ok = allowed_agents(self._tag, self._usage, self._custom)
         for a, b in zip(AGENTS, self.query_one("#agent-select", RadioSet).query(RadioButton)):
             b.disabled = a not in ok
-            b.tooltip = None if a in ok else (provider_block(a, AGENT_PROVIDERS[a][0], self._tag, self._usage, self._custom) or None)
+            why = "" if a in ok else next((w for m in ((self._tag,) if self._tag in USAGE_MODES else USAGE_MODES)
+                                          if (w := tick_warning(a, m, self._usage, self._custom))), "")
+            b.tooltip = None if a in ok else (why or provider_block(a, AGENT_PROVIDERS[a][0], self._tag, self._usage, self._custom) or None)
 
     def _show_selection(self, agent: str, provider: str, model: str) -> None:
         """Show (agent, provider, model) in the three columns. Nothing is saved."""
