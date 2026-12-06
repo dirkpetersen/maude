@@ -488,9 +488,10 @@ def claude_backend(rc: dict, environ, logged_in: bool, aws_config: str, parked_b
     sandbox=True is the wrapper's own world: it applies without any clauderc, sets the 0 flags always, and an
     ambient [bedrock] profile in ~/.aws/config selects Bedrock even without the flag (so an existing sandbox user
     of any backend keeps it). Windows/macOS (sandbox=False): applies only to a Maude-saved state, ambient files
-    alone never select a backend; with no clauderc a login is reported (model ids) but changes no variable."""
+    alone never select a backend; with no clauderc, nothing parked and no active key the result is ("", {}), so a
+    login-only user keeps Claude Code's own model ids."""
     if not rc and not parked_bedrock and not sandbox:
-        return ("login" if logged_in else ""), {}
+        return "", {}  # Windows/macOS without anything Maude saved: Claude Code's own defaults, nothing pinned
     env: dict = dict(rc)
     merged = {**environ, **rc}  # the wrapper sources clauderc over the environment
 
@@ -556,9 +557,10 @@ BYPASS_ENV = {"IS_SANDBOX": "1", "CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT": "
 
 def claude_model_ids(backend: str, merged: dict) -> dict:
     """Pure. The ANTHROPIC_DEFAULT_*_MODEL and ANTHROPIC_SMALL_FAST_MODEL values the wrapper exports for a backend
-    ({} for an unknown one). Opus and fable get the 1M "[1m]" suffix (once), sonnet too except with a login or the
-    Anthropic key (1M is not in the plan), none for a custom endpoint."""
-    if not backend:
+    ({} for an unknown one and for the Anthropic key: the wrapper never had that branch, Claude's defaults apply).
+    Opus and fable get the 1M "[1m]" suffix (once), sonnet too except with a login (1M is not in the plan), none
+    for a custom endpoint."""
+    if not backend or backend == "anthropic":
         return {}
     prefix = BEDROCK_ID_PREFIX if backend in CLAUDE_PREFIXED_BACKENDS else ""
     ids = {}
@@ -566,7 +568,7 @@ def claude_model_ids(backend: str, merged: dict) -> dict:
         k = f"ANTHROPIC_DEFAULT_{name}_MODEL"
         v = merged.get(k) or prefix + base
         one_m = (backend != "custom" and name != "HAIKU"
-                 and not (name == "SONNET" and backend in ("login", "anthropic")))
+                 and not (name == "SONNET" and backend == "login"))
         if one_m and not v.endswith("[1m]"):
             v += "[1m]"
         ids[k] = v
@@ -650,6 +652,13 @@ def claude_bypass_on(settings: dict | None = None, platform: str | None = None) 
     if (platform or current_platform()) != "linux-sandbox":
         return False
     return (load_settings() if settings is None else settings).get("claude_bypass") is True
+
+
+def own_key_env(extra: dict, active_key: str = "") -> dict:
+    """Pure. Of what Maude adds to the environment (`extra`), only the keys Maude itself invented or stores: the
+    dummy key or the active Anthropic key. A key from the user's shell or clauderc is never pre-approved."""
+    v = extra.get("ANTHROPIC_API_KEY")
+    return {"ANTHROPIC_API_KEY": v} if v and (v == _DUMMY_API_KEY or (active_key and v == active_key)) else {}
 
 
 def seed_claude_json(env: dict) -> None:
@@ -758,7 +767,7 @@ def _child_env(tools: bool = False, tool: str | None = None) -> dict | None:
         return None
     env = apply_env(os.environ, extra)
     if not tools:
-        seed_claude_json(env)
+        seed_claude_json(own_key_env(extra, active_anthropic_key()))
     return env
 
 if IS_WIN:
@@ -2320,10 +2329,10 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False,
             return
         st = claude_state()
     sync_perplexity()
+    seed_claude_json(own_key_env(claude_env_extra(st)[1], st["key"]))  # only what Maude adds, not the user's shell key
 
     def run(mode: str) -> int:
         argv, env = claude_launch(st, model, effort, mode)
-        seed_claude_json(env)
         return subprocess.run(argv, check=False, env=env).returncode
 
     if fresh or (IS_MAC and not _mac_has_claude_sessions(project_path, claude_launch(st, model, effort)[1])):
@@ -2359,6 +2368,34 @@ def ensure_claude(exe: str, ask=input, say=print, run=subprocess.run) -> bool:
         say(f"The Claude Code install failed (exit code {rc}).")
         return False
     return True
+
+
+def migrate_default_mode(home: Path | None = None, settings: dict | None = None, platform: str | None = None) -> bool:
+    """Sandbox only, once (marker "default_mode_migrated" in ~/.maude/settings.json). Old bootstraps wrote
+    permissions.defaultMode "bypassPermissions" into ~/.claude/settings.json, which the Web UI would keep following
+    while the Settings box shows unticked. When claude_bypass is not on and defaultMode is exactly that, set it to
+    "auto" (set_claude_default_mode touches only that key). Never touches ~/.claude/yolo-mode or the wrapper env.
+    True = the marker was written. Never raises; a failure leaves the marker unset (retried next start)."""
+    try:
+        if (platform or current_platform()) != "linux-sandbox":
+            return False
+        st = load_settings() if settings is None else settings
+        if st.get("default_mode_migrated") == 1:
+            return False
+        if st.get("claude_bypass") is not True:
+            path = (home or Path.home()) / ".claude" / "settings.json"
+            try:
+                data = json.loads(_decode_state(path.read_bytes()))
+            except (OSError, ValueError):
+                data = None
+            perms = data.get("permissions") if isinstance(data, dict) else None
+            if isinstance(perms, dict) and perms.get("defaultMode") == "bypassPermissions":
+                set_claude_default_mode("auto", home)
+        st = dict(st)
+        st["default_mode_migrated"] = 1
+        return save_settings(st)
+    except Exception:
+        return False
 
 
 def set_claude_default_mode(mode: str, home: Path | None = None) -> None:
@@ -7210,6 +7247,7 @@ class MaudeApp(App):
 
     def on_mount(self) -> None:
         self._kanna_proc: subprocess.Popen | None = None
+        migrate_default_mode()  # sandbox only, once
         for i in hidden_widgets():  # per-platform feature map (FEATURES)
             self.query_one(i).display = False
         if IS_WIN:
@@ -7916,6 +7954,7 @@ def headless_open(args: list[str]) -> int:
     if not path or not os.path.isdir(path):
         print(f"maude: not a folder: {path or ''}", file=sys.stderr)
         return 2
+    migrate_default_mode()
     tool, saved = initial_selection(read_tool(), read_model(), read_agent_models())
     open_project(Path(os.path.realpath(path)), model if (model and model_ok(tool, model)) else saved,
                  fresh=fresh, tool=tool, effort=read_effort())
@@ -7924,9 +7963,7 @@ def headless_open(args: list[str]) -> int:
 
 def print_claude_env() -> int:
     """`maude.py --claude-env`: shell lines (export / unset) of the Claude Code environment, for `maude web`."""
-    env = _child_env()
-    if env:
-        seed_claude_json(env)
+    _child_env()  # also seeds ~/.claude.json for Maude's own keys
     for k, v in sorted(plat_claude_env().items()):
         print(f"unset {k}" if v is None else f"export {k}={shlex.quote(v)}")
     return 0

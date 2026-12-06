@@ -31,7 +31,7 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "ANTHROPIC_ACTIVE_SETTING", "load_settings", "_parse_settings", "_decode_state", "SETTINGS_FILE",
         "SETTINGS_DEFAULTS", "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "KEY_AGENTS", "bedrock_parked_state",
         "has_backend_selector", "claude_backend", "claude_env_extra", "claude_state", "claude_model_ids", "apply_env",
-        "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV", "claude_bypass_on", "seed_claude_json",
+        "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV", "claude_bypass_on", "seed_claude_json", "own_key_env",
         "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok", "effort_args", "effort_for",
         "EFFORTS", "EFFORT_AGENTS", "DEFAULT_TOOL",
         "replace_retry"}
@@ -428,9 +428,7 @@ for t in mac win; do
     assert_contains "$t: foundry: bedrock off" "('CLAUDE_CODE_USE_BEDROCK', '0')" "$f"
     assert_contains "$t: foundry: clauderc exports" "('ANTHROPIC_FOUNDRY_API_KEY', 'fk')" "$f"
     assert_eq "$t: _child_env merges into a copy of os.environ" "https://f,sk-ant-dummy,0,True" "$(val $t.childenv.foundry)"
-    assert_contains "$t: no clauderc, login: only model ids, no variable removed or added" "{'ANTHROPIC_DEFAULT_FABLE_MODEL': 'claude-fable-5-1[1m]', 'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-5[1m]', 'ANTHROPIC_DEFAULT_SONNET_MODEL': 'claude-sonnet-5-5', 'ANTHROPIC_DEFAULT_HAIKU_MODEL': 'claude-haiku-5-5', 'ANTHROPIC_SMALL_FAST_MODEL': 'claude-haiku-5-5'} {" "$(val $t.env.ambient)"
-    assert_contains "$t: ambient API key kept, tools untouched" "'ANTHROPIC_API_KEY': 'sk-ant-ambient'" "$(val $t.env.ambient)"
-    assert_eq "$t: tools env untouched by login" "None" "$(val $t.env.ambient | awk '{print $NF}')"
+    assert_eq "$t: no clauderc: ambient aws config / login / API key change nothing, nothing pinned" "{} None None" "$(val $t.env.ambient)"
     assert_eq "$t: tools get the raw exports only (no dummy key, no base url)" "fk,False,False" "$(val $t.toolenv)"
     assert_eq "$t: login does not strip the key for tools" "sk-ant-ambient,1" "$(val $t.toolenv.login)"
     assert_eq "$t: .inactive (parked) clauderc without Bedrock flag is not read" "{}" "$(val $t.env.parked)"
@@ -448,8 +446,7 @@ for t in mac win; do
     assert_contains "$t: login wins: api key removed" "('ANTHROPIC_API_KEY', None)" "$l"
     assert_contains "$t: login wins: foundry off" "('CLAUDE_CODE_USE_FOUNDRY', '0')" "$l"
     assert_eq "$t: login wins: _child_env drops the key" "False,0" "$(val $t.childenv.login)"
-    assert_contains "$t: login only -> model ids only" "'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-5[1m]'" "$(val $t.env.login.only)"
-    assert_eq "$t: login only -> no backend variable" "0" "$(val $t.env.login.only | grep -c 'USE_\|BASE_URL\|API_KEY')"
+    assert_eq "$t: login only -> {} (no pinned model ids)" "{}" "$(val $t.env.login.only)"
     u="$(val $t.env.baseurl)"
     assert_contains "$t: custom base url gets a dummy key" "('ANTHROPIC_API_KEY', 'sk-ant-dummy')" "$u"
     assert_eq "$t: incomplete foundry adds nothing but the rc" "[('CLAUDE_CODE_USE_FOUNDRY', '1')]" "$(val $t.env.incomplete)"

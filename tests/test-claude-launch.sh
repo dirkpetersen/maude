@@ -25,10 +25,10 @@ tree = ast.parse(src, feature_version=(3, 9))
 want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform", "is_native", "STATE_DIR",
         "maude_dir", "_BEDROCK_PROFILE_RE", "_DUMMY_API_KEY", "claude_backend", "claude_env_extra", "claude_model_ids",
         "apply_env", "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV", "claude_bypass_on",
-        "seed_claude_json", "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok",
+        "seed_claude_json", "own_key_env", "migrate_default_mode", "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok",
         "effort_args", "effort_for", "EFFORTS", "EFFORT_AGENTS", "DEFAULT_TOOL", "with_active_anthropic_key",
         "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "load_settings", "_parse_settings", "_decode_state", "SETTINGS_FILE",
-        "SETTINGS_DEFAULTS", "replace_retry", "set_claude_default_mode", "tool_command", "AGENT_BIN", "AGENT_BINARIES",
+        "SETTINGS_DEFAULTS", "replace_retry", "save_settings", "set_claude_default_mode", "tool_command", "AGENT_BIN", "AGENT_BINARIES",
         "MODEL_ID_RE", "model_ok", "valid_model_id"}
 ns = {"os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time, "tempfile": tempfile,
       "Path": Path, "sys": types.SimpleNamespace(platform="linux")}
@@ -119,7 +119,41 @@ out("c.token", f'{"ANTHROPIC_API_KEY" in env} {env["ANTHROPIC_AUTH_TOKEN"]}')
 # ── Anthropic key (all platforms): wins over a login; key in env, flags off, plain ids ──
 for plat in ("linux-sandbox", "windows", "macos"):
     argv, env = L(st(platform=plat, logged_in=True, key="sk-ant-api03-abc", rc=FOUNDRY), "opus", "", "")
-    out(f"k.{plat}", f'{env["ANTHROPIC_API_KEY"]} {"ANTHROPIC_BASE_URL" in env} {env["CLAUDE_CODE_USE_FOUNDRY"]} {env["ANTHROPIC_DEFAULT_OPUS_MODEL"]} {env["ANTHROPIC_DEFAULT_SONNET_MODEL"]}')
+    out(f"k.{plat}", f'{env["ANTHROPIC_API_KEY"]} {"ANTHROPIC_BASE_URL" in env} {env["CLAUDE_CODE_USE_FOUNDRY"]} {env.get("ANTHROPIC_DEFAULT_OPUS_MODEL", "-")} {argv[1:3]}')
+
+# ── Windows/macOS login-only (no clauderc, nothing parked, no key): nothing pinned, alias kept ──
+for plat in ("windows", "macos"):
+    argv, env = L(st(platform=plat, logged_in=True), "opus", "", "")
+    out(f"n.login.{plat}", f'{argv[1:3]} {models(env)} {"ANTHROPIC_MODEL" in env}')
+# with a Maude-saved clauderc a login still gets the ids (existing behaviour of that state)
+argv, env = L(st(platform="windows", logged_in=True, rc={"AWS_REGION": "x"}), "opus", "", "")
+out("n.login.rc", argv[1:3])
+
+# ── seed only Maude's own keys ──
+OC = ns["own_key_env"]
+out("own", f'{OC({"ANTHROPIC_API_KEY": "sk-ant-dummy"})} {OC({"ANTHROPIC_API_KEY": "sk-ant-shell"})} '
+           f'{OC({"ANTHROPIC_API_KEY": "sk-ant-mine"}, "sk-ant-mine")} {OC({})}')
+
+# ── one-time defaultMode migration (sandbox only) ──
+mh = home / "mig"; (mh / ".claude").mkdir(parents=True)
+ms = mh / ".claude" / "settings.json"
+M = ns["migrate_default_mode"]
+ms.write_text(json.dumps({"statusLine": {"x": 1}, "permissions": {"allow": ["a"], "defaultMode": "bypassPermissions"}}))
+r1 = M(mh, {}, "linux-sandbox")
+out("mig.done", f'{r1} {json.loads(ms.read_text())["permissions"]} {ns["load_settings"]().get("default_mode_migrated")}')
+ms.write_text(json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}))
+out("mig.once", f'{M(mh, ns["load_settings"](), "linux-sandbox")} {json.loads(ms.read_text())["permissions"]}')  # marker set: untouched
+ns["SETTINGS_FILE"].unlink()
+out("mig.bypass_on", f'{M(mh, {"claude_bypass": True}, "linux-sandbox")} {json.loads(ms.read_text())["permissions"]}')
+ns["SETTINGS_FILE"].unlink()
+ms.write_text(json.dumps({"permissions": {"defaultMode": "plan"}}))
+out("mig.other", f'{M(mh, {}, "linux-sandbox")} {json.loads(ms.read_text())["permissions"]}')
+ns["SETTINGS_FILE"].unlink()
+ms.write_text(json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}))
+out("mig.native", f'{M(mh, {}, "windows")} {json.loads(ms.read_text())["permissions"]}')
+ms.write_text("{broken")
+ns["SETTINGS_FILE"].unlink() if ns["SETTINGS_FILE"].exists() else None
+out("mig.corrupt", f'{M(mh, {}, "linux-sandbox")} {ms.read_text()}')
 
 # ── model flag: auto = none, alias without a backend stays an alias, claude-* id as is, junk dropped ──
 a1 = L(st(platform="windows"), "auto", "", "continue")[0]
@@ -209,9 +243,19 @@ assert_eq "custom url: dummy key, prefixed ids, no [1m]" \
     "sk-ant-dummy global.anthropic.claude-fable-5-1,global.anthropic.claude-opus-5-5,global.anthropic.claude-sonnet-5-5,global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val c)"
 assert_eq "custom url with a Bearer token: no dummy key" "False tok" "$(val c.token)"
 for p in linux-sandbox windows macos; do
-    assert_eq "anthropic key ($p): key wins over a login and Foundry, plain ids" \
-        "sk-ant-api03-abc False 0 $OPUS_F claude-sonnet-5-5" "$(val k.$p)"
+    assert_eq "anthropic key ($p): key wins over a login and Foundry, no pinned ids" \
+        "sk-ant-api03-abc False 0 - ['--model', 'opus']" "$(val k.$p)"
 done
+assert_eq "windows/macos login-only: no pinned ids, alias kept, no ANTHROPIC_MODEL" "['--model', 'opus'] -,-,-,-,- False" "$(val n.login.windows)"
+assert_eq "macos login-only: same" "['--model', 'opus'] -,-,-,-,- False" "$(val n.login.macos)"
+assert_eq "native with a Maude clauderc and a login: ids pinned" "['--model', 'claude-opus-5-5[1m]']" "$(val n.login.rc)"
+assert_eq "seed: only the dummy key and the active key, never a shell key" "{'ANTHROPIC_API_KEY': 'sk-ant-dummy'} {} {'ANTHROPIC_API_KEY': 'sk-ant-mine'} {}" "$(val own)"
+assert_eq "migration: bypassPermissions -> auto, other keys kept, marker set" "True {'allow': ['a'], 'defaultMode': 'auto'} 1" "$(val mig.done)"
+assert_eq "migration: runs once" "False {'defaultMode': 'bypassPermissions'}" "$(val mig.once)"
+assert_eq "migration: claude_bypass on -> left alone (marker set)" "True {'defaultMode': 'bypassPermissions'}" "$(val mig.bypass_on)"
+assert_eq "migration: another mode left alone" "True {'defaultMode': 'plan'}" "$(val mig.other)"
+assert_eq "migration: never on Windows/macOS" "False {'defaultMode': 'bypassPermissions'}" "$(val mig.native)"
+assert_eq "migration: corrupt settings.json untouched" "True {broken" "$(val mig.corrupt)"
 assert_eq "model flag: auto none, alias kept without backend, id kept, junk dropped" \
     "['/h/.local/bin/claude', '--permission-mode', 'auto', '--continue']|['/h/.local/bin/claude', '--model', 'opus', '--permission-mode', 'auto', '--effort', 'high', '--continue']|['/h/.local/bin/claude', '--model', 'claude-sonnet-5-5', '--permission-mode', 'auto', '--resume']|['/h/.local/bin/claude', '--permission-mode', 'auto']" "$(val m)"
 

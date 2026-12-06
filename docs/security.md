@@ -27,7 +27,7 @@ The commands are in the [Maude Light README](https://github.com/dirkpetersen/mau
 `maude.exe` can open a folder outside the sandbox. This is different in these ways:
 
 - The AI tool runs natively on Windows with your full user rights. It can reach all your files, SSH keys and browser data.
-- Maude passes `--permission-mode auto` and never a bypass flag outside the sandbox, whatever settings.json says. It never passes `--dangerously-skip-permissions`.
+- Maude passes `--permission-mode auto` (needs Claude Code 2.1.77 or newer; `maude update` keeps it current) and never a bypass flag outside the sandbox, whatever settings.json says. It never passes `--dangerously-skip-permissions`.
 - A folder outside the shared folder never opens in the sandbox. With the Explorer menu (or `maude.exe <folder>`) it opens the red Windows TUI with that folder preselected and a red warning that the AI agents have your full Windows user rights; you start it with Enter. `--windows` starts Claude Code there directly.
 - A folder inside the shared folder opens in the sandbox, unless you use `--windows`. If no Maude sandbox is installed, it does not start (exit code 2) unless you use `--windows`.
 - Web UI, Git setup, credentials and update are hidden. They need the sandbox.
