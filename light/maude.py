@@ -6406,6 +6406,11 @@ class ProjectMenuScreen(ModalScreen[Optional[str]]):
     def chosen(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(event.option.id)
 
+    def on_click(self, event: events.Click) -> None:
+        """A click outside the menu closes it, like any context menu."""
+        if event.widget is self:
+            self.dismiss(None)
+
 
 class RenameProjectScreen(ModalScreen[Optional[str]]):
     """Ask for the new name of a share project. Checks it with valid_project_name and stays open with the reason
@@ -8125,6 +8130,7 @@ class MaudeApp(App):
 
     ProjectMenuScreen {
         align: left top;
+        background: #1e1e1e 30%;  /* a context menu: the TUI stays visible behind it */
     }
 
     #pmenu {
