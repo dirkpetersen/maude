@@ -306,6 +306,36 @@ finally:
     maude._spawn = real_spawn
 
 
+# F3: a project without a stored agent gets the first viable choice (default_choice), never the global last agent;
+# a detected Foundry or Bedrock backend stays first, whatever the alphabetical provider order says.
+maude.save_tool("Kiro CLI")  # the global last agent must not leak
+us, cu = maude.load_usage(), maude.load_custom()
+def dctx(rc=None, keys=None):
+    c = maude.launch_context()
+    c["claude"] = {**c["claude"], "rc": rc or {}, "aws": "", "parked": False, "logged_in": False}
+    c["keys"] = keys or {}
+    return c
+FRC = {"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic", "ANTHROPIC_FOUNDRY_API_KEY": "k"}
+BRC = {"CLAUDE_CODE_USE_BEDROCK": "1"}
+for be, brc in (("foundry", FRC), ("bedrock", BRC)):
+    for tg in (None, "work"):
+        check("%s hint, tag %s, Kiro CLI was the last agent: Claude Code + %s" % (be, tg, be),
+              maude.default_choice(tg, us, cu, dctx(brc), prefer=be) == ("Claude Code", be))
+    rp = home / "Maude" / "Projects" / ("rec-" + be)
+    rp.mkdir(parents=True, exist_ok=True)
+    maude.save_project(rp, tag="work", agent="Claude Code", provider=be, model="opus")
+    check("%s: a stored Claude Code record stays" % be,
+          maude.valid_choice("work", "Claude Code", be, us, cu, prefer=be) == ("Claude Code", be)
+          and maude.load_projects()[maude._project_key(rp)]["provider"] == be)
+check("Work with only a Bedrock credential (no hint): Claude Code + Bedrock, before AWS Kiro",
+      maude.default_choice("work", us, cu, dctx(BRC)) == ("Claude Code", "bedrock"))
+check("Home with an Anthropic key: Claude Code + Anthropic",
+      maude.default_choice("home", us, cu, dctx(None, {"anthropic": "sk-x"})) == ("Claude Code", "anthropic"))
+check("Home with nothing saved: Claude Code + Own login", maude.default_choice("home", us, cu, dctx()) == ("Claude Code", "login"))
+check("Work with nothing saved: AWS Kiro (nothing else is viable)", maude.default_choice("work", us, cu, dctx()) == ("Claude Code", "kiro"))
+check("a hint the tag does not allow is skipped (Foundry hint in Home)", maude.default_choice("home", us, cu, dctx(FRC), prefer="foundry") == ("Claude Code", "login"))
+maude.save_tool("Claude Code")
+
 # G: the crash screen never prints local variables (they hold API keys and the agent's environment).
 import subprocess as _sp
 crash = ("import sys; sys.path.insert(0, sys.argv[1]); import maude\n"

@@ -2129,12 +2129,13 @@ PROJECT_FIELDS = ("tag", "agent", "provider", "model")
 WORK_ONLY_AGENTS = ("Kiro CLI", "GitHub Copilot CLI")  # the migration never ticks them for Home
 # Provider ids per agent. "login" = the agent's own sign-in. "custom" only fits the endpoint type in CUSTOM_FIT.
 AGENT_PROVIDERS = {
-    "Claude Code": ("kiro", "login", "anthropic", "bedrock", "foundry", "custom"),  # kiro first: valid_choice prefers it
-    "Codex": ("login", "openai", "custom"),
+    # Alphabetical by long name (Anthropic, AWS Bedrock, AWS Kiro, Azure Foundry, ...), Custom, then Own login last.
+    "Claude Code": ("anthropic", "bedrock", "kiro", "foundry", "custom", "login"),
+    "Codex": ("openai", "custom", "login"),
     "Antigravity": ("login",), "Kiro CLI": ("login",), "GitHub Copilot CLI": ("login",),
-    "Grok CLI": ("login", "xai"),
-    "OpenCode": ("anthropic", "openai", "openrouter", "fireworks", "google", "xai", "custom"),
-    "Crush": ("anthropic", "openai", "openrouter", "fireworks", "google", "xai", "custom"),
+    "Grok CLI": ("xai", "login"),
+    "OpenCode": ("anthropic", "fireworks", "google", "openai", "openrouter", "xai", "custom"),
+    "Crush": ("anthropic", "fireworks", "google", "openai", "openrouter", "xai", "custom"),
     "Perplexity CLI": ("perplexity",)}
 LOGIN_PLATFORM = {"Claude Code": "anthropic", "Codex": "openai", "Antigravity": "google", "Grok CLI": "xai"}  # the others: agent tick only
 CUSTOM_FIT = {"Claude Code": "anthropic", "Codex": "openai"}  # the endpoint type these two need
@@ -2480,9 +2481,9 @@ def migrate_tags(projects: dict, backend: str | None) -> dict:
 
 # ── Work/Home: what a launch gets (pure; launch_spec is the one place that builds an agent's argv and env) ──────
 
-PROVIDER_LABELS = {"login": "Own login", "kiro": "AWS Kiro", "anthropic": "Anthropic", "bedrock": "Bedrock", "foundry": "Foundry",
+PROVIDER_LABELS = {"anthropic": "Anthropic", "bedrock": "Bedrock", "kiro": "AWS Kiro", "foundry": "Foundry",
                    "fireworks": "Fireworks", "google": "Google", "openai": "OpenAI", "openrouter": "OpenRouter", "perplexity": "Perplexity",
-                   "xai": "xAI", "custom": "Custom"}
+                   "xai": "xAI", "custom": "Custom", "login": "Own login"}
 PROVIDER_IDS = tuple(PROVIDER_LABELS)  # the fixed pool of the Provider column
 KEY_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY",
            "fireworks": "FIREWORKS_API_KEY", "google": "GEMINI_API_KEY", "xai": "XAI_API_KEY", "perplexity": "PERPLEXITY_API_KEY"}
@@ -2555,6 +2556,21 @@ def launch_block(agent: str, provider: str, tag: str | None, ctx: dict, model: s
     if page:
         return "%s has no saved key or login for %s yet." % (agent, PROVIDER_LABELS.get(provider, provider)), page
     return "", ""
+
+
+def default_choice(tag: str | None, usage: dict, custom: dict | None, ctx: dict, prefer: str = "") -> tuple:
+    """(agent, provider) for a project that has no stored agent. `prefer` (the detected Claude backend) wins when Claude
+    Code may use it: a Foundry or Bedrock user stays on that backend. Else the first agent in AGENTS order, with the
+    first provider in AGENT_PROVIDERS order, that the ticks of the tag allow and that launch_block passes (a saved key
+    or login). Never the global last agent. ctx = launch_context()."""
+    ok = lambda a, p: not launch_block(a, p, tag, ctx)[0]
+    if prefer in allowed_providers(DEFAULT_TOOL, tag, usage, custom) and ok(DEFAULT_TOOL, prefer):
+        return DEFAULT_TOOL, prefer
+    for a in AGENTS:
+        for p in allowed_providers(a, tag, usage, custom):
+            if ok(a, p):
+                return a, p
+    return valid_choice(tag, DEFAULT_TOOL, prefer or "login", usage, custom, prefer=prefer)
 
 
 def claude_provider_state(provider: str, base: dict, keep: set, keys: dict, custom: dict, kiro: dict | None = None) -> dict:
@@ -3024,6 +3040,15 @@ def write_launch_files(agent: str, provider: str, model: str, ctx: dict) -> None
             raise
 
 
+def claude_hint() -> str:
+    """The Claude backend in use today ("foundry", "bedrock", "login" or "anthropic"; "login" when none is found)."""
+    try:
+        cs = claude_state()
+        return detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], cs["parked"], bool(cs["key"]), cs["aws"]) or "login"
+    except Exception:
+        return "login"
+
+
 def launch_context() -> dict:
     """The impure inputs of launch_spec for this machine."""
     return {"environ": dict(os.environ), "usage": load_usage(), "custom": load_custom(), "keys": launch_keys(),
@@ -3059,7 +3084,7 @@ def migrate_workhome(folders, state: dict | None = None) -> dict | None:
         new = {}
         for k, r in tagged.items():
             a = r.get("agent") if r.get("agent") in AGENTS else DEFAULT_TOOL
-            prov = backend if (a == DEFAULT_TOOL and backend in AGENT_PROVIDERS[a]) else AGENT_PROVIDERS[a][0]
+            prov = backend if (a == DEFAULT_TOOL and backend in AGENT_PROVIDERS[a]) else ("login" if "login" in AGENT_PROVIDERS[a] else AGENT_PROVIDERS[a][0])
             new[k] = {**r, "agent": a, "provider": r.get("provider") or prov}
             if a == DEFAULT_TOOL and model and not r.get("model"):
                 new[k]["model"] = model
@@ -8571,12 +8596,7 @@ class MaudeApp(App):
                 save_model(self._model)
         else:
             self._tool, self._model = initial_selection(saved_tool, claude_model, read_agent_models(), cfg=self._cfg)
-        hint = "login"
-        try:  # the Claude backend in use today is the provider to start on
-            cs = claude_state()
-            hint = detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], cs["parked"], bool(cs["key"]), cs["aws"]) or "login"
-        except Exception:
-            pass
+        hint = claude_hint()
         self._hint = hint  # the Claude backend in use: the provider of Claude Code for a project without a record
         self._tool, self._provider = valid_choice(None, self._tool, hint if self._tool == DEFAULT_TOOL else "login",
                                                   self._usage, self._custom, prefer=hint)
@@ -9223,7 +9243,11 @@ class MaudeApp(App):
         self._picked = None
         rec = load_projects().get(_project_key(key), {})
         self._tag = rec.get("tag") if rec.get("tag") in USAGE_MODES else None
-        agent = rec.get("agent") if rec.get("agent") in AGENTS else DEFAULT_TOOL  # no record: Claude Code, not the last global agent
+        if rec.get("agent") not in AGENTS:  # no stored agent: the first viable one, never the global last agent
+            a, p = default_choice(self._tag, self._usage, self._custom, launch_context(), prefer=self._hint)
+            self._show_selection(a, p, recall_model(a))
+            return False
+        agent = rec["agent"]
         provider = rec.get("provider") or (self._provider if agent == self._tool
                                            else (self._hint if agent == DEFAULT_TOOL else "login"))
         model = rec.get("model") or (self._model if agent == self._tool else recall_model(agent))
@@ -9363,7 +9387,11 @@ class MaudeApp(App):
         if tag not in USAGE_MODES:
             return
         cur = (self._tool, self._provider)
-        a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom, prefer=self._hint)
+        if load_projects().get(_project_key(path), {}).get("agent") in AGENTS or getattr(self, "_picked", None) == path:
+            a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom, prefer=self._hint)  # the shown (or stored) choice
+        else:
+            a, p = default_choice(tag, self._usage, self._custom, launch_context(), prefer=self._hint)
+            cur = (a, p)
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
         self._refresh_table()
@@ -9487,17 +9515,12 @@ class MaudeApp(App):
             subprocess.run([git_exe() if IS_MAC else "git", "-C", str(path), "init", "--quiet"], check=False)
         except FileNotFoundError:  # Git for Windows / Command Line Tools missing
             self.notify("git not found: project created without git init", severity="warning")
-        cur = (self._tool, self._provider)
-        a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom, prefer=self._hint)
+        a, p = default_choice(tag, self._usage, self._custom, launch_context(), prefer=self._hint)  # a new project has no choice yet
         save_project(path, tag=tag, agent=a, provider=p,
-                     model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
+                     model=resolve_model(a, recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
         self._refresh_table()
         self._select_project(path)
         self._apply_project(str(path))
-        if (a, p) != cur:
-            self.notify("The project is %s. Your agent or provider is not allowed there: check the choice and press Open."
-                        % tag.capitalize(), severity="warning", timeout=10)
-            return
         # A just-created project has no prior session, so launch fresh and
         # skip `claude --continue` (which would error + flash on screen).
         self._launch_project(path, fresh=True)
@@ -9571,6 +9594,8 @@ def headless_open(args: list[str]) -> int:
     tool = rec.get("agent") if rec.get("agent") in AGENTS else DEFAULT_TOOL
     tool = tool if tool in AGENTS else DEFAULT_TOOL
     provider = rec.get("provider") or "login"
+    if rec.get("agent") not in AGENTS and tag in USAGE_MODES:  # tagged, no stored choice: the first viable one
+        tool, provider = default_choice(tag, usage, custom, launch_context(), prefer=claude_hint())
     saved = rec.get("model") or recall_model(tool) or default_model(tool)
     if tag not in USAGE_MODES or valid_choice(tag, tool, provider, usage, custom) != (tool, provider):
         MaudeApp(select=str(folder)).run()

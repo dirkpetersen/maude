@@ -177,13 +177,13 @@ try:
             dis = lambda:[back(str(b.label)) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
             assert dis() == [], dis()                                    # the union allows every agent (Perplexity CLI: Work agent tick, Perplexity platform ticked for Work)
             assert get_on() == {"#agent-select": ["Claude Code"], "#model-select": ["opus"]}, get_on()
-            assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("login", "kiro", "anthropic", "bedrock", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai", "custom")
+            assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("anthropic", "bedrock", "kiro", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai", "custom", "login")
             assert [str(b.label) for b in app.query_one("#provider-select").query(RadioButton)] == \
-                ["Own login", "AWS Kiro", "Anthropic", "Bedrock", "Foundry", "Fireworks", "Google", "OpenAI", "OpenRouter", "Perplexity", "xAI", "Custom"]
+                ["Anthropic", "Bedrock", "AWS Kiro", "Foundry", "Fireworks", "Google", "OpenAI", "OpenRouter", "Perplexity", "xAI", "Custom", "Own login"]
             plabels = lambda: labels("#provider-select")
             pon = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.value]
             pdis = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.display and b.disabled]
-            assert plabels() == ["Own login", "AWS Kiro", "Anthropic", "Bedrock", "Foundry", "Custom"] and pon() == ["Own login"], (plabels(), pon())
+            assert plabels() == ["Anthropic", "Bedrock", "AWS Kiro", "Foundry", "Custom", "Own login"] and pon() == ["Own login"], (plabels(), pon())
             assert pdis() == ["Custom"], pdis()   # Claude Code is ticked for Work too, so Bedrock/Foundry are allowed; Custom needs an Anthropic type endpoint
             assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku"], labels("#model-select")
             await pilot.click(rb("#agent-select", 4)); await pilot.pause()    # Kiro: only its own login
@@ -205,7 +205,7 @@ try:
             await pilot.click(rb("#agent-select", 7)); await pilot.pause()    # Crush: no own login; the first allowed provider
             await wait_until(pilot, lambda: app._tool == "Crush")
             assert plabels() == ["Anthropic", "Fireworks", "Google", "OpenAI", "OpenRouter", "xAI", "Custom"] and pon() == ["Anthropic"], (plabels(), pon())
-            await pilot.click(rb("#provider-select", 10)); await pilot.pause()  # xAI
+            await pilot.click(rb("#provider-select", 9)); await pilot.pause()  # xAI
             await wait_until(pilot, lambda: app._provider == "xai")
             assert pon() == ["xAI"], pon()
             await pilot.click(rb("#agent-select", 0)); await pilot.pause()    # Claude Code again: xAI is not its provider, so the first one
@@ -1802,6 +1802,7 @@ try:
                           "ANTHROPIC_FOUNDRY_API_KEY": "kk"})
     maude.save_project(proj, tag="work", agent="Claude Code", provider="foundry", model="opus")
     maude.creds_gate_precheck = lambda: False
+    akf = maude.anthropic_key_file(); akf.parent.mkdir(parents=True, exist_ok=True); akf.write_text("sk-test\n")  # the Home snap lands on Anthropic: it needs a key to launch
     async def check_t_then_open():
         opened = []
         async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
@@ -1815,9 +1816,9 @@ try:
             await wait_until(pilot, lambda: isinstance(app.screen, maude.HomeWorkScreen))
             (await wait_query(pilot, lambda: app.screen, "#btn-home")).press()
             await wait_until(pilot, lambda: maude.project_tag(proj) == "home")
-            await wait_until(pilot, lambda: maude.load_projects()[maude._project_key(proj)].get("provider") == "login")
+            await wait_until(pilot, lambda: maude.load_projects()[maude._project_key(proj)].get("provider") == "anthropic")
             rec = maude.load_projects()[maude._project_key(proj)]
-            assert rec["provider"] == "login" and rec["agent"] == "Claude Code", rec          # the snapped choice is stored
+            assert rec["provider"] == "anthropic" and rec["agent"] == "Claude Code", rec          # the snapped choice is stored
             app._launch_project(proj)
             await wait_until(pilot, lambda: opened)
             assert opened == [proj] and len(app.screen_stack) == 1, (opened, app.screen_stack)   # Open launches
@@ -1826,15 +1827,16 @@ try:
                                                                       "platforms": {"anthropic": {"home": False, "work": True}}}})
             opened.clear()
             app.apply_policy()
-            await wait_until(pilot, lambda: not maude.valid_choice("home", "Claude Code", "login", maude.load_usage(), maude.load_custom())[1] == "login")
+            await wait_until(pilot, lambda: not maude.valid_choice("home", "Claude Code", "anthropic", maude.load_usage(), maude.load_custom())[1] == "anthropic")
             rec = maude.load_projects()[maude._project_key(proj)]
-            assert (rec["agent"], rec["provider"]) == (app._tool, app._provider) and (app._tool, app._provider) != ("Claude Code", "login"), (rec, app._tool, app._provider)
+            assert (rec["agent"], rec["provider"]) == (app._tool, app._provider) and (app._tool, app._provider) != ("Claude Code", "anthropic"), (rec, app._tool, app._provider)
             app._launch_project(proj)
             await pilot.pause()
             assert not [n for n in app._notifications if "not allowed for Home any more" in n.message], list(app._notifications)
     try:
         asyncio.run(check_t_then_open())
     finally:
+        akf.unlink(missing_ok=True)
         del maude.creds_gate_precheck
         maude.save_settings(dict(MARK))
         rc_file.unlink(missing_ok=True)
@@ -1915,6 +1917,37 @@ try:
         maude.open_project, maude._open_claude, maude.launch_block = real_open2, real_oc, real_lb
         del maude.creds_gate_precheck
         maude.save_settings(dict(MARK))
+    # First viable default: a project without a stored agent never gets the global last agent; a Foundry or Bedrock
+    # backend stays first; a stored record is shown as it is.
+    pn1, pn2 = proj.parent / "norec1", proj.parent / "norec2"
+    for pp in (pn1, pn2):
+        pp.mkdir(exist_ok=True)
+    maude.save_settings({**MARK, "usage": {"agents": {"Claude Code": {"home": True, "work": True}}}})
+    maude.save_tool("Kiro CLI")
+    async def check_default_backend(rcvars, be):
+        rc_file.unlink(missing_ok=True); maude.forget_project(pn2)
+        maude.write_clauderc(rcvars)
+        maude.save_project(pn2, tag="work")                                   # tagged, no agent
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            app = pilot.app
+            await wait_table(pilot, 2)
+            for pp, tg in ((pn1, None), (pn2, "work")):
+                app._select_project(pp)
+                await wait_until(pilot, lambda: app._selected_project() == pp and app._provider == be and app._tag == tg)
+                assert (app._tool, app._provider, app._tag) == ("Claude Code", be, tg), (pp.name, app._tool, app._provider, app._tag)
+            maude.save_project(pn2, agent="Claude Code", provider=be, model="opus")
+            app._select_project(pn1); await wait_until(pilot, lambda: app._selected_project() == pn1)
+            app._select_project(pn2)
+            await wait_until(pilot, lambda: app._selected_project() == pn2 and app._provider == be)
+            assert (app._tool, app._provider) == ("Claude Code", be), (app._tool, app._provider)   # the stored record
+    try:
+        asyncio.run(check_default_backend({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
+                                           "ANTHROPIC_FOUNDRY_API_KEY": "kk"}, "foundry"))
+        asyncio.run(check_default_backend({"CLAUDE_CODE_USE_BEDROCK": "1"}, "bedrock"))
+    finally:
+        maude.forget_project(pn1); maude.forget_project(pn2)
+        rc_file.unlink(missing_ok=True)
+        maude.save_tool("Claude Code"); maude.save_settings(dict(MARK))
     # Kiro box with a permissions.yaml of the user: nothing is written, the tick is not stored.
     async def check_kiro_user_file():
         kf = home / ".kiro" / "settings" / "permissions.yaml"

@@ -153,9 +153,9 @@ for be in ("foundry", "bedrock"):
           maude.valid_choice("work", "Claude Code", "xai", U, CU, prefer=be) == ("Claude Code", be))
     check("snap from Crush to Claude Code with hint %s (Work) -> %s" % (be, be),
           maude.valid_choice("work", "Crush", "anthropic", U, CU, prefer=be)[1] == be)
-check("no hint (nothing detected), Work: AWS Kiro is the default", maude.valid_choice("work", "Claude Code", "xai", U, CU) == ("Claude Code", "kiro"))
-check("hint that Work does not allow falls back to the first allowed", maude.valid_choice("work", "Claude Code", "xai", U, CU, prefer="anthropic")[1] == "kiro")
-check("Home never gets kiro", maude.valid_choice("home", "Claude Code", "kiro", U, CU, prefer="kiro")[1] == "login")
+check("no hint, Work: a snap takes the first allowed provider (Bedrock, alphabetical)", maude.valid_choice("work", "Claude Code", "xai", U, CU) == ("Claude Code", "bedrock"))
+check("hint that Work does not allow falls back to the first allowed", maude.valid_choice("work", "Claude Code", "xai", U, CU, prefer="anthropic")[1] == "bedrock")
+check("Home never gets kiro", maude.valid_choice("home", "Claude Code", "kiro", U, CU, prefer="kiro")[1] == "anthropic")
 
 # 5. Windows/macOS: a clear refusal
 maude.IS_WIN = True
@@ -178,7 +178,7 @@ except (OSError, ValueError, KeyError):
 # 7. platform table
 check("platform AWS Kiro: label, Work only by default, no key file", dict(maude.USAGE_PLATFORMS)["kiro"] == "AWS Kiro"
       and maude.usage_defaults()["platforms"]["kiro"] == {"home": False, "work": True} and "kiro" not in maude.KEY_ONLY_PLATFORMS)
-check("provider label AWS Kiro, Claude Code only, first", maude.PROVIDER_LABELS["kiro"] == "AWS Kiro"
-      and maude.AGENT_PROVIDERS["Claude Code"][0] == "kiro" and not any("kiro" in v for k, v in maude.AGENT_PROVIDERS.items() if k != "Claude Code"))
+check("provider label AWS Kiro, Claude Code only, after Bedrock", maude.PROVIDER_LABELS["kiro"] == "AWS Kiro"
+      and maude.AGENT_PROVIDERS["Claude Code"][:3] == ("anthropic", "bedrock", "kiro") and not any("kiro" in v for k, v in maude.AGENT_PROVIDERS.items() if k != "Claude Code"))
 
 sys.exit(1 if fails else 0)
