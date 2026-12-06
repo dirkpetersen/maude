@@ -89,9 +89,12 @@ try:
     assert maude.HAS_SANDBOX is True
     if os.name != "nt":                      # Linux: force Windows mode for the checks below
         maude.IS_WIN, maude.mx = True, mx
-        maude.NATIVE = True  # agent_allowed() reads it, and Linux sets it False at import
+        maude.NATIVE = True
         maude.PROJECTS_DIR = share / "Projects"
     assert maude.IS_WIN and Path(maude.PROJECTS_DIR).name == "Projects", maude.PROJECTS_DIR
+    MARK = {"workhome_notice": 1, "projects_migrated": 1}  # the one-time notice and the migration have their own check below
+    maude.save_settings(dict(MARK))
+    OP = lambda *a, **k: maude.open_project(*a, **{"tag": "work" if k.get("tool") in ("Kiro CLI", "GitHub Copilot CLI") else "home", "provider": "login", **k})  # a tagged project, own login
     proj = Path(maude.PROJECTS_DIR) / "demo"  # realpath()ed on Windows (8.3 temp names)
 
     async def check():
@@ -99,12 +102,12 @@ try:
             app = pilot.app
             await pilot.pause()
             table = await wait_table(pilot, 4)
-            assert str(table.columns[list(table.columns)[2]].label) == "Features"
+            assert [str(table.columns[c].label) for c in list(table.columns)] == ["  Project", "Last modified", "Home/Work", "Features"]
             cells = [[str(c) for c in table.get_row_at(i)] for i in range(table.row_count)]
             # outside first (newest content first), then share; missing folder hidden; same names get a parent
             assert [c[0].strip() for c in cells][:2] == ["demo (out2)", "alpha"] and cells[3][0].strip() == "demo (Projects)", cells
             assert set(cells[2][0].strip()) == {"─"} and list(table.rows)[2].value == "__sep__", cells
-            assert [c[2] for c in cells] == ["No Sandbox"] * 2 + [cells[2][2], "·"], cells
+            assert [c[3] for c in cells] == ["No Sandbox"] * 2 + [cells[2][3], "·"] and [c[2] for c in cells[:2] + cells[3:]] == ["?"] * 3, cells
             table.move_cursor(row=1); await pilot.pause()
             await wait_until(pilot, lambda: table.cursor_row == 1)
             await pilot.press("down"); await pilot.pause()
@@ -144,72 +147,64 @@ try:
             assert maude.IS_WIN and not maude.ConfirmDeleteScreen("x").outside
             assert maude.current_platform() == "windows"
             hidden = maude.hidden_widgets()  # from the FEATURES map: everything off on Windows for now
-            assert set(hidden) == {"#btn-web", "#autostart"}, hidden  # Settings, Update Maude, To Github, Setup Git(hub) are on
+            assert set(hidden) == {"#btn-web", "#autostart", "#perplexity"}, hidden  # Settings, Update Maude, To Github, Setup Git(hub) are on
             for i in hidden:
                 assert not app.query_one(i).display, i
-            for i in ("#btn-open", "#btn-new", "#btn-cli", "#btn-creds", "#btn-update", "#btn-github", "#btn-togithub", "#fresh-context", "#perplexity"):
+            for i in ("#btn-open", "#btn-new", "#btn-cli", "#btn-creds", "#btn-update", "#btn-github", "#btn-togithub", "#fresh-context"):
                 assert app.query_one(i).display, i
-            # Pickers: column order Agent, Model, Thinking; 8 agents in the fixed order; outside the sandbox only
-            # Kiro CLI and GitHub Copilot CLI are enabled (the rest greyed out, not hidden); the saved agent
-            # (none: Claude Code) is switched to Kiro CLI; the Model list follows the agent, auto first.
+            # Pickers: column order Agent | Provider | Model, no Thinking. Untagged project: the union of what Home and
+            # Work allow (Home ticks Claude Code, Codex, Antigravity, Grok, OpenCode, Crush; Work ticks Kiro, Copilot).
             from textual.widgets import RadioButton
             rb = lambda sel, n: app.query_one(sel).query(RadioButton)[n]
             labels = lambda sel: [str(b.label) for b in app.query_one(sel).query(RadioButton) if b.display]
             back = lambda l: next((a for a in maude.AGENTS if maude.agent_display(a) == l), l)  # shown label -> internal name
             get_on = lambda: {sel: [back(str(b.label)) for b in app.query_one(sel).query(RadioButton) if b.value]
                               for sel in ("#agent-select", "#model-select")}
-            cols = [app.query_one(i).region.x for i in ("#agent-col", "#model-col", "#effort-col")]
-            assert cols == sorted(cols) and len(set(cols)) == 3, cols            # Agent | Model | Thinking, left to right
-            assert [str(app.query_one(i).render()) for i in ("#agent-label", "#model-label", "#effort-label")] == ["Agent", "Model", "Thinking"]
+            cols = [app.query_one(i).region.x for i in ("#agent-col", "#provider-col", "#model-col")]
+            assert cols == sorted(cols) and len(set(cols)) == 3, cols            # Agent | Provider | Model, left to right
+            assert [str(app.query_one(i).render()) for i in ("#agent-label", "#provider-label", "#model-label")] == ["Agent", "Provider", "Model"]
+            assert len(app.query("#effort-select")) == 0 and len(app.query("#effort-col")) == 0, "no Thinking column"
             AG = ["Claude Code", "Codex", "Antigravity", "Grok CLI", "Kiro CLI", "GitHub Copilot CLI", "OpenCode", "Crush"]
             assert AG == list(maude.AGENTS)
             SHOWN = ["Claude Code", "Codex", "Antigravity", "Grok", "Kiro", "GH Copilot", "OpenCode", "Crush"]
             assert labels("#agent-select") == SHOWN == [maude.agent_display(a) for a in AG], labels("#agent-select")
             dis = lambda: [back(str(b.label)) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
-            assert dis() == [a for a in AG if a not in ("Kiro CLI", "GitHub Copilot CLI")], dis()
-            assert all(b.display for b in app.query_one("#agent-select").query(RadioButton))  # greyed out, not hidden
-            await wait_until(pilot, lambda: get_on() == {"#agent-select": ["Kiro CLI"], "#model-select": ["auto"]})
-            assert get_on() == {"#agent-select": ["Kiro CLI"], "#model-select": ["auto"]}, get_on()
+            assert dis() == [], dis()                                    # the union allows every agent
+            assert get_on() == {"#agent-select": ["Claude Code"], "#model-select": ["opus"]}, get_on()
+            assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("login", "anthropic", "bedrock", "foundry", "fireworks", "openai", "openrouter", "xai", "custom")
+            assert [str(b.label) for b in app.query_one("#provider-select").query(RadioButton)] == \
+                ["Own login", "Anthropic", "Bedrock", "Foundry", "Fireworks", "OpenAI", "OpenRouter", "xAI", "Custom"]
+            plabels = lambda: labels("#provider-select")
+            pon = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.value]
+            pdis = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.display and b.disabled]
+            assert plabels() == ["Own login", "Anthropic", "Bedrock", "Foundry", "Custom"] and pon() == ["Own login"], (plabels(), pon())
+            assert pdis() == ["Bedrock", "Foundry", "Custom"], pdis()   # Bedrock/Foundry are Work only, Claude Code is Home only; Custom needs an Anthropic type endpoint
+            assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku"], labels("#model-select")
+            await pilot.click(rb("#agent-select", 4)); await pilot.pause()    # Kiro: only its own login
+            await wait_until(pilot, lambda: app._tool == "Kiro CLI" and plabels() == ["Own login"])
+            assert plabels() == ["Own login"] and pon() == ["Own login"] and app._provider == "login", (plabels(), pon())
             assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku", "6.2 astra", "grok 4.7"], labels("#model-select")
-            assert not app.query_one("#effort-select").disabled  # Kiro CLI has --effort
-            assert maude.read_tool() == "Claude Code" and not maude.MODEL_FILE.exists(), "a restricted start writes nothing"
-            await pilot.click(rb("#agent-select", 7)); await pilot.pause()   # Crush: disabled, a click changes nothing
-            assert get_on() == {"#agent-select": ["Kiro CLI"], "#model-select": ["auto"]} and app._tool == "Kiro CLI", get_on()
             await pilot.click(rb("#model-select", 2)); await pilot.pause()    # Kiro: opus
             await wait_until(pilot, lambda: app._model == "claude-opus-5.5")
-            assert get_on() == {"#agent-select": ["Kiro CLI"], "#model-select": ["opus"]} and maude.read_agent_models().get("Kiro CLI") == "claude-opus-5.5" and not maude.MODEL_FILE.exists(), get_on()
+            assert maude.read_agent_models().get("Kiro CLI") == "claude-opus-5.5" and not maude.MODEL_FILE.exists(), get_on()
             await pilot.click(rb("#agent-select", 5)); await pilot.pause()    # GitHub Copilot CLI: its own list
             await wait_until(pilot, lambda: app._tool == "GitHub Copilot CLI" and labels("#model-select")[-1] == "5.6 sol")
             assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku", "6.2 sol", "6.2 astra", "6.1 terra", "5.6 sol"], labels("#model-select")
-            # the current id (claude-opus-5.5) is also in Copilot's list, so it stays selected
             assert get_on() == {"#agent-select": ["GitHub Copilot CLI"], "#model-select": ["opus"]} and app._model == "claude-opus-5.5", get_on()
             await pilot.click(rb("#model-select", 5)); await pilot.pause()    # 6.2 sol
             await wait_until(pilot, lambda: app._model == "gpt-6.2-sol")
             assert maude.read_agent_models().get("GitHub Copilot CLI") == "gpt-6.2-sol" and maude.read_tool() == "GitHub Copilot CLI"
-            assert app.query_one("#effort-select").disabled      # Copilot CLI has no reasoning-effort setting
             await pilot.click(rb("#agent-select", 4)); await pilot.pause()    # back to Kiro CLI: remembers opus (gpt-6.2-sol is not in its list)
             await wait_until(pilot, lambda: app._tool == "Kiro CLI" and app._model == "claude-opus-5.5")
-            assert get_on() == {"#agent-select": ["Kiro CLI"], "#model-select": ["opus"]}, get_on()
-            await pilot.click(rb("#model-select", 0)); await pilot.pause()    # leave the state at auto
-            await wait_until(pilot, lambda: app._model == "auto")
-            assert get_on() == {"#agent-select": ["Kiro CLI"], "#model-select": ["auto"]}, get_on()
-            # The public hook the Settings screen calls: switching the restriction off enables every agent.
-            maude.save_settings({"native_only_approved": False}); app.apply_agent_restrictions(); await pilot.pause()
-            await wait_until(pilot, lambda: dis() == [])
-            assert dis() == [] and app._tool == "Kiro CLI" and maude.read_tool() == "Kiro CLI", dis()
-            await pilot.click(rb("#agent-select", 1)); await pilot.pause()    # Codex: Thinking becomes available
-            await wait_until(pilot, lambda: app._tool == "Codex" and not app.query_one("#effort-select").disabled)
-            assert labels("#model-select") == ["auto", "6.2 astra", "6.2 sol", "6.1 sol", "6.1 terra", "6 luna"], labels("#model-select")
-            maude.save_settings({"native_only_approved": True}); app.apply_agent_restrictions(); await pilot.pause()
-            await wait_until(pilot, lambda: app._tool == "Kiro CLI")           # a now-forbidden agent falls back to Kiro CLI
-            assert app._tool == "Kiro CLI" and get_on()["#agent-select"] == ["Kiro CLI"] and not app.query_one("#effort-select").disabled, get_on()
-            assert maude.read_tool() == "Codex", "the forced Kiro CLI must not overwrite the saved choice"
-            maude.save_settings({"native_only_approved": False}); app.apply_agent_restrictions(); await pilot.pause()
-            await wait_until(pilot, lambda: app._tool == "Codex")      # restriction lifted: the saved agent is back
-            assert app._tool == "Codex" and dis() == [], (app._tool, dis())
-            maude.save_settings({"native_only_approved": True}); app.apply_agent_restrictions(); await pilot.pause()
-            await wait_until(pilot, lambda: app._tool == "Kiro CLI")
-            assert dis() == [a for a in AG if a not in ("Kiro CLI", "GitHub Copilot CLI")], dis()
+            await pilot.click(rb("#agent-select", 7)); await pilot.pause()    # Crush: no own login; the first allowed provider
+            await wait_until(pilot, lambda: app._tool == "Crush")
+            assert plabels() == ["Anthropic", "Fireworks", "OpenAI", "OpenRouter", "xAI", "Custom"] and pon() == ["Anthropic"], (plabels(), pon())
+            await pilot.click(rb("#provider-select", 7)); await pilot.pause()  # xAI
+            await wait_until(pilot, lambda: app._provider == "xai")
+            assert pon() == ["xAI"], pon()
+            await pilot.click(rb("#agent-select", 0)); await pilot.pause()    # Claude Code again: xAI is not its provider, so the first one
+            await wait_until(pilot, lambda: app._tool == "Claude Code" and app._provider == "login")
+            assert pon() == ["Own login"] and get_on()["#agent-select"] == ["Claude Code"], (pon(), get_on())
             # PowerShell button (Windows): suspends, runs powershell.exe -NoLogo in the selected
             # project's folder (else home) and comes back to the TUI; it must NOT exit the app.
             import contextlib
@@ -343,12 +338,8 @@ try:
 
     on = asyncio.run(check_select(out1))                      # existing registry entry (listed once)
     on = asyncio.run(check_select(fresh, "sonnet"))           # not in the registry: still listed and selected
-    assert on == ["auto"], on                                 # outside the sandbox Claude Code is not allowed: --model is ignored
-    maude.save_settings({"native_only_approved": False})
-    on = asyncio.run(check_select(fresh, "sonnet"))
     assert on == ["sonnet"], on                               # --model preselects the picker (and selects Claude Code)
     assert maude.read_tool() == "Claude Code" and maude.read_model() == "sonnet"
-    maude.save_settings({"native_only_approved": True})
     async def check_plain():  # no select: no warning
         async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
             await pilot.pause()
@@ -464,7 +455,7 @@ try:
     sd = home / ".maude"; mf, tf = sd / "maude-model", sd / "maude-tool"
     sd.mkdir(exist_ok=True); mf.write_text("sonnet,high\n"); tf.write_text("Kiro CLI")   # maude-model is Claude Code's
     (sd / "agent-models.json").write_text('{"Kiro CLI": "claude-sonnet-5.5"}')                # Kiro's own model
-    maude.save_settings({"native_only_approved": False})  # every agent usable: the clicks below need Claude/Codex
+    maude.save_settings(dict(MARK))  # every agent usable: the clicks below need Claude/Codex
     (home / ".maude-model").write_text("haiku")  # legacy file must lose against the new file
     async def check_files():
         from textual.widgets import RadioButton, Static
@@ -473,71 +464,31 @@ try:
             await pilot.pause()
             back = lambda l: next((a for a in maude.AGENTS if maude.agent_display(a) == l), l)
             lit = lambda sel: [back(str(b.label)) for b in app.query_one(sel).query(RadioButton) if b.value]
-            await wait_until(pilot, lambda: lit("#model-select") == ["sonnet"] and lit("#agent-select") == ["Kiro CLI"] and lit("#effort-select") == ["high"])
-            await wait_until(pilot, lambda: all(app.query_one(i).region.height > 0 for i in ("#model-select", "#agent-select", "#effort-select", "#fresh-context", "#perplexity", "#maude-version")))
+            await wait_until(pilot, lambda: lit("#model-select") == ["sonnet"] and lit("#agent-select") == ["Kiro CLI"])
+            await wait_until(pilot, lambda: all(app.query_one(i).region.height > 0 for i in ("#model-select", "#agent-select", "#provider-select", "#fresh-context", "#maude-version")))
             assert lit("#model-select") == ["sonnet"] and lit("#agent-select") == ["Kiro CLI"], (lit("#model-select"), lit("#agent-select"))
-            assert lit("#effort-select") == ["high"], lit("#effort-select")
-            # Layout at a typical 120x35 terminal: every picker and the toggles sit fully inside the sidebar.
-            # (In smaller terminals the sidebar scrolls: see check_reach.)
+            assert len(app.query("#effort-select")) == 0
             side = app.query_one("#sidebar").region
-            for i in ("#model-select", "#agent-select", "#effort-select", "#fresh-context", "#perplexity", "#maude-version"):
+            for i in ("#model-select", "#agent-select", "#provider-select", "#fresh-context", "#maude-version"):
                 r = app.query_one(i).region
                 assert r.height > 0 and r.y >= side.y and r.bottom <= side.bottom and r.right <= side.right, (i, r, side)
-            # Toggles: one line each, box left of the label, same x, Perplexity MCP directly under Clear History.
             from textual.widgets import Checkbox
-            fresh, perp = app.query_one("#fresh-context", Checkbox), app.query_one("#perplexity", Checkbox)
-            assert str(fresh.label) == "Clear History" and str(perp.label) == "Perplexity MCP", (fresh.label, perp.label)
-            assert not app.query_one("#autostart").display            # Windows: no Autostart
-            for cb in (fresh, perp):
-                assert cb.region.height == 1 and cb.region.x == fresh.region.x, (cb.id, cb.region)
-            assert perp.region.y == fresh.region.y + 1, (fresh.region, perp.region)
-            assert [w.id for w in app.query_one("#sidebar").children if isinstance(w, Checkbox)] == ["fresh-context", "perplexity", "autostart"]
-            # Linux sandbox layout (Autostart shown): same column, one more row; the toggles stay inside the sidebar.
-            try:
-                app.query_one("#autostart").display = True
-                await pilot.pause()
-                await wait_until(pilot, lambda: app.query_one("#autostart").region.height == 1)
-                auto = app.query_one("#autostart", Checkbox)
-                assert str(auto.label) == "Autostart" and auto.region.height == 1 and auto.region.x == fresh.region.x, auto.region
-                assert auto.region.y == perp.region.y + 1 and auto.region.bottom <= side.bottom, (auto.region, side)
-                # With a 9-entry model list (Copilot CLI) the sandbox column is one row taller
-                # than 120x35 shows: the version line is reached by scrolling the sidebar (at most 1 row).
-                sb = app.query_one("#sidebar")
-                assert sb.max_scroll_y <= 1, sb.max_scroll_y
-                sb.scroll_end(animate=False)
-                await pilot.pause()
-                ver = lambda: app.query_one("#maude-version").region
-                assert await wait_until(pilot, lambda: ver().height > 0 and ver().bottom <= sb.region.bottom), (ver(), sb.region)
-            finally:
-                app.query_one("#sidebar").scroll_home(animate=False)
-                await wait_until(pilot, lambda: app.query_one("#sidebar").scroll_y == 0)
-                app.query_one("#autostart").display = False
-            assert [str(b.label) for b in app.query_one("#effort-select").query(RadioButton)] == ["auto", "low", "medium", "high", "xhigh", "max"]
+            fresh = app.query_one("#fresh-context", Checkbox)
+            assert str(fresh.label) == "Clear History" and not app.query_one("#perplexity").display and not app.query_one("#autostart").display
+            assert fresh.region.height == 1
             tips = str(app.query_one("#tips", Static).render())
             assert "Alt+V" in tips and "Paste image" in tips and "drop" not in tips, tips
             await pilot.click(app.query_one("#model-select").query(RadioButton)[4]); await pilot.pause()   # Kiro: haiku
             await wait_until(pilot, lambda: maude.read_agent_models().get("Kiro CLI") == "claude-haiku-5.5")
-            assert mf.read_text().strip() == "sonnet,high", mf.read_text().strip()                # maude-model stays Claude Code's
+            assert mf.read_text().strip() == "sonnet,high", mf.read_text().strip()                # maude-model stays Claude Code's, old suffix kept
             await pilot.click(app.query_one("#agent-select").query(RadioButton)[1]); await pilot.pause()   # Codex
             await wait_until(pilot, lambda: tf.read_text().strip() == "Codex")
-            assert tf.read_text().strip() == "Codex" and mf.read_text().strip() == "sonnet,high", (tf.read_text().strip(), mf.read_text().strip())
-            assert app._model == "auto" and not app.query_one("#effort-select").disabled   # new agent: auto
-            await pilot.click(app.query_one("#effort-select").query(RadioButton)[4]); await pilot.pause()
-            await wait_until(pilot, lambda: mf.read_text().strip() == "sonnet,xhigh")
-            assert mf.read_text().strip() == "sonnet,xhigh", mf.read_text().strip()               # the effort is shared; the model kept
-            await pilot.click(app.query_one("#effort-select").query(RadioButton)[0]); await pilot.pause()
-            await wait_until(pilot, lambda: mf.read_text().strip() == "sonnet")
-            assert mf.read_text().strip() == "sonnet", mf.read_text().strip()                     # auto effort = model alone
-            await pilot.click(app.query_one("#effort-select").query(RadioButton)[2]); await pilot.pause()
-            await wait_until(pilot, lambda: mf.read_text().strip() == "sonnet,medium")
-            assert mf.read_text().strip() == "sonnet,medium", mf.read_text().strip()
+            assert mf.read_text().strip() == "sonnet,high" and app._model == "auto", (tf.read_text().strip(), mf.read_text().strip())
             await pilot.click(app.query_one("#agent-select").query(RadioButton)[4]); await pilot.pause()   # back to Kiro: remembered haiku
             await wait_until(pilot, lambda: tf.read_text().strip() == "Kiro CLI" and app._model == "claude-haiku-5.5")
-            assert not app.query_one("#effort-select").disabled
             assert "Codex" not in maude.read_agent_models() or maude.read_agent_models()["Codex"] == "auto"
     asyncio.run(check_files())
-    maude.save_settings({"native_only_approved": True})
-    assert maude.EFFORTS == mx.EFFORTS
+    maude.save_settings(dict(MARK))
     assert (home / ".maude-model").read_text() == "haiku"  # the legacy file was never touched while the new one existed
     # Legacy files: moved once into ~/.maude, then deleted. Bad values: defaults.
     mf.unlink(); tf.unlink()
@@ -579,7 +530,7 @@ try:
                 assert "full Windows user rights" in warn and str(fresh.name) in warn, warn
                 assert ("OUTSIDE the sandbox" in warn) == has_sb, warn
                 table = app.query_one("#projects-table")
-                feats = [str(table.get_row_at(i)[2]) for i in range(table.row_count)]
+                feats = [str(table.get_row_at(i)[3]) for i in range(table.row_count)]
                 assert ("No Sandbox" in feats) == has_sb, feats
         finally:
             maude.HAS_SANDBOX = True
@@ -594,47 +545,43 @@ try:
     mx._run = lambda cmd, **kw: calls.append((cmd, kw.get("cwd"))) or 0
     cwd0 = os.getcwd()
     mx.has_claude_sessions = lambda *a, **k: True  # saved sessions: --continue is used
-    maude.open_project(proj, "sonnet", fresh=False)
+    OP(proj, "sonnet", fresh=False)
     assert os.getcwd() == cwd0  # TUI must not hold the project folder
-    maude.open_project(proj, "sonnet", fresh=True)
+    OP(proj, "sonnet", fresh=True)
     assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto", "--continue"], str(proj)),
                      (["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     calls.clear()
-    maude.open_project(proj, "sonnet", fresh=False, effort="high")
-    maude.open_project(proj, "sonnet", fresh=True, effort="x;id")
-    assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto", "--effort", "high", "--continue"], str(proj)),
-                     (["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
-    calls[:] = [calls[0], calls[1]]
-    assert not any("skip" in a or "bypass" in a for c, _ in calls for a in c)
+    OP(proj, "sonnet", fresh=False)
+    assert not any("skip" in a or "bypass" in a or "--effort" in a for c, _ in calls for a in c)
     calls.clear()
-    maude.open_project(proj, "auto", fresh=False, effort="low")  # auto: no --model flag at all
-    assert calls == [(["C:/c.exe", "--permission-mode", "auto", "--effort", "low", "--continue"], str(proj))], calls
+    OP(proj, "auto", fresh=False)  # auto: no --model flag at all
+    assert calls == [(["C:/c.exe", "--permission-mode", "auto", "--continue"], str(proj))], calls
     calls.clear()
     mx.has_claude_sessions = lambda *a, **k: False  # no saved session: no --continue, claude starts once
-    maude.open_project(proj, "sonnet", fresh=False)
+    OP(proj, "sonnet", fresh=False)
     assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     # retry rules with a failing agent: no sessions = exactly one run; sessions = --continue, then one retry without it
     real_run = mx._run
     mx._run = lambda cmd, **kw: calls.append((cmd, kw.get("cwd"))) or 1
     calls.clear()
-    maude.open_project(proj, "sonnet", fresh=False)
+    OP(proj, "sonnet", fresh=False)
     assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     mx.has_claude_sessions = lambda *a, **k: True
     calls.clear()
-    maude.open_project(proj, "sonnet", fresh=False)
+    OP(proj, "sonnet", fresh=False)
     assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto", "--continue"], str(proj)),
                      (["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     mx._run = real_run
-    # the session check gets the env Claude runs with (a clauderc may set CLAUDE_CONFIG_DIR), else os.environ
-    seen, real_ce = [], mx._creds_env
+    # the session check gets the env Claude runs with (the launch env, so a CLAUDE_CONFIG_DIR of it is honoured)
+    seen = []
     mx.has_claude_sessions = lambda folder, env=None: seen.append(env) or True
-    mx._creds_env = lambda: {"CLAUDE_CONFIG_DIR": "X:/cfg", "USERPROFILE": os.environ["USERPROFILE"]}
-    calls.clear()
-    maude.open_project(proj, "sonnet", fresh=False)
-    mx._creds_env = lambda: None
-    maude.open_project(proj, "sonnet", fresh=False)
-    mx._creds_env = real_ce
-    assert seen[0].get("CLAUDE_CONFIG_DIR") == "X:/cfg" and seen[1] is os.environ, seen
+    os.environ["CLAUDE_CONFIG_DIR"] = "X:/cfg"
+    try:
+        calls.clear()
+        OP(proj, "sonnet", fresh=False)
+    finally:
+        del os.environ["CLAUDE_CONFIG_DIR"]
+    assert seen and isinstance(seen[0], dict) and seen[0].get("CLAUDE_CONFIG_DIR") == "X:/cfg", seen
     mx.has_claude_sessions = lambda *a, **k: True
     calls.clear()
     # Settings on Windows: the button opens the screen, Save writes <home>/.maude/clauderc (never ~/.azure),
@@ -668,20 +615,20 @@ try:
     maude.have_claude_login = lambda: False
     envs, old_run, old_ensure = [], mx._run, mx.ensure_tool
     mx._run = lambda cmd, **kw: envs.append((cmd[0], kw.get("env"))) or 0
-    maude.open_project(proj, "sonnet", fresh=True)  # Claude Code through run_windows
+    maude.save_settings({**maude.load_settings(), "usage": {"agents": {"Claude Code": {"home": True, "work": True}}}})  # Foundry is a Work platform
+    OP(proj, "sonnet", fresh=True, tag="work", provider="foundry")  # Claude Code through run_windows
     assert envs[-1][0] == "C:/c.exe" and envs[-1][1]["ANTHROPIC_BASE_URL"] == "https://u.example/anthropic", envs
     assert envs[-1][1]["ANTHROPIC_API_KEY"] == "sk-ant-dummy" and "PATH" in {k.upper() for k in envs[-1][1]}, envs
     mx.ensure_tool = lambda tool, *a, **k: "C:/" + tool.replace(" ", "") + ".exe"
-    for tool in ("Kiro CLI", "OpenCode", "Crush"):
-        envs.clear()
-        maude.open_project(proj, "opus", tool=tool)
-        assert envs and envs[-1][1]["ANTHROPIC_FOUNDRY_API_KEY"] == "kk", (tool, envs)
+    envs.clear()
+    OP(proj, "opus", tool="Kiro CLI", tag="work")      # Kiro has only its own login: no Foundry key reaches it
+    assert envs and "ANTHROPIC_FOUNDRY_API_KEY" not in envs[-1][1] and not any(k.startswith("ANTHROPIC_FOUNDRY") for k in envs[-1][1]), envs
     # Binaries line up with the installers, and every agent that may run outside the sandbox can be installed.
     for ag in maude.AGENTS:
         label = maude.INSTALL_LABEL.get(ag, ag)
         assert label in mx.TOOL_INSTALL, (ag, label)
         assert mx.TOOL_INSTALL[label][0] == maude.AGENT_BIN[ag], (ag, mx.TOOL_INSTALL[label], maude.AGENT_BIN[ag])
-    for ag in maude.NATIVE_APPROVED_AGENTS:
+    for ag in ("Kiro CLI", "GitHub Copilot CLI"):
         assert maude.INSTALL_LABEL.get(ag, ag) in mx.TOOL_INSTALL and (maude.INSTALL_LABEL.get(ag, ag) in mx.NATIVE_INSTALL
                                                                       or ag), ag
     # Missing binary: the install is OFFERED (ensure_tool) when an entry exists; the hint is only for a truly
@@ -695,11 +642,11 @@ try:
         mx.find_tool = lambda b, *a, **k: None              # nothing on the PATH
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            maude.open_project(proj, "auto", tool="Codex")  # no installer entry, not found: hint, nothing runs
+            OP(proj, "auto", tool="Codex")  # no installer entry, not found: hint, nothing runs
         assert envs == [] and asked0 and "Codex" in buf.getvalue() and "codex" in buf.getvalue(), (envs, asked0, buf.getvalue())
         mx.find_tool = lambda b, *a, **k: "C:/found/" + b + ".exe"   # no installer entry, but on the PATH: runs
         envs.clear(); asked0.clear()
-        maude.open_project(proj, "auto", tool="Codex", fresh=True)
+        OP(proj, "auto", tool="Codex", fresh=True)
         assert envs and envs[-1][0] == "C:/found/codex.exe" and not asked0, (envs, asked0)
     finally:
         builtins.input, mx.find_tool = real_input, real_find
@@ -708,7 +655,7 @@ try:
     offered = []
     mx.ensure_tool = lambda tool, *a, **k: offered.append(tool) or "C:/" + tool.replace(" ", "") + ".exe"
     envs.clear()
-    maude.open_project(proj, "auto", tool="GitHub Copilot CLI", fresh=True)   # install label differs from the agent name
+    OP(proj, "auto", tool="GitHub Copilot CLI", fresh=True)   # install label differs from the agent name
     assert offered == ["Copilot CLI"] and envs[-1][0] == "C:/CopilotCLI.exe", (offered, envs)
     # A failing agent: a model was passed -> no silent retry, the exit code is shown ("try Model: auto");
     # no model + resume flag -> one retry without it.
@@ -717,26 +664,26 @@ try:
     real_input = builtins.input; builtins.input = lambda q="": shown.append(q) or ""
     try:
         rc_seq[:] = [3, 3]                                   # resume run fails, the fresh retry (same model) fails too
-        maude.open_project(proj, "claude-opus-5.5", tool="Kiro CLI", effort="high")
-        assert [r[1:] for r in runs] == [["chat", "--model", "claude-opus-5.5", "--effort", "high", "--resume"],
-                                         ["chat", "--model", "claude-opus-5.5", "--effort", "high"]], runs
+        OP(proj, "claude-opus-5.5", tool="Kiro CLI")
+        assert [r[1:] for r in runs] == [["chat", "--model", "claude-opus-5.5", "--resume"],
+                                         ["chat", "--model", "claude-opus-5.5"]], runs
         assert len(shown) == 1 and "exited with code 3" in shown[0], shown
-        assert "try Model: auto / Thinking: auto" in shown[0], shown
+        assert "try Model: auto" in shown[0], shown
         runs.clear(); shown.clear(); rc_seq[:] = [3, 0]                # a model was passed, the retry succeeds: no pause
-        maude.open_project(proj, "claude-opus-5.5", tool="Kiro CLI")
+        OP(proj, "claude-opus-5.5", tool="Kiro CLI")
         assert len(runs) == 2 and not shown, (runs, shown)
         runs.clear(); shown.clear(); rc_seq[:] = [1, 0]
-        maude.open_project(proj, "auto", tool="Codex")
+        OP(proj, "auto", tool="Codex")
         assert [r[1:] for r in runs] == [["resume", "--last"], []] and not shown, (runs, shown)  # retried fresh, ok
         runs.clear(); shown.clear(); rc_seq[:] = [1, 2]
-        maude.open_project(proj, "auto", tool="Codex")
+        OP(proj, "auto", tool="Codex")
         assert len(runs) == 2 and shown and "exited with code 2" in shown[0] and "try Model" not in shown[0], (runs, shown)
         runs.clear(); shown.clear(); rc_seq[:] = [0]
-        maude.open_project(proj, "auto", tool="Codex", fresh=True)
+        OP(proj, "auto", tool="Codex", fresh=True)
         assert len(runs) == 1 and not shown, (runs, shown)
         for code in (130, 0xC000013A, -2, -15):                        # a deliberate quit: no retry, no pause
             runs.clear(); shown.clear(); rc_seq[:] = [code]
-            maude.open_project(proj, "gpt-6.2-sol", tool="Codex")
+            OP(proj, "gpt-6.2-sol", tool="Codex")
             assert len(runs) == 1 and not shown, (code, runs, shown)
     finally:
         builtins.input = real_input
@@ -869,7 +816,7 @@ try:
     async def check_settings_screen():
         disabled = lambda a: [next((x for x in maude.AGENTS if maude.agent_display(x) == str(b.label)), str(b.label)) for b in a.query_one("#agent-select").query(RadioButton) if b.disabled]
         akey_file, okey_file = home / ".maude" / "anthropic-key", home / ".maude" / "opencode-key"
-        maude.save_settings({"native_only_approved": True})
+        maude.save_settings(dict(MARK))
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             app = pilot.app
             scr = await open_settings(pilot)
@@ -1641,18 +1588,19 @@ try:
             await wait_until(pilot, lambda: opened)
             await pilot.pause()
             assert opened == [proj] and len(app.screen_stack) == 1, (opened, app.screen_stack)
-    maude.save_settings({"native_only_approved": False})  # the gate is about Claude Code, which the default restriction switches off here
-    maude.save_tool("Claude Code")                        # (the restriction had saved Kiro CLI)
+    maude.save_settings(dict(MARK))  # the gate is about Claude Code, which the default restriction switches off here
+    maude.save_tool("Claude Code")
+    maude.save_project(proj, tag="home", agent="Claude Code", provider="login", model="opus")  # tagged: no Home/Work question
     try:
         asyncio.run(check_gate())
     finally:
-        maude.save_settings({"native_only_approved": True})
+        maude.save_settings(dict(MARK))
         maude.credentials_configured, maude.claude_login_status = old_cfg, old_status    # Missing non-Claude tool: install offered (declined here), nothing is run, TUI gets control back.
     calls.clear()
     asked = []
     mx.find_tool = lambda b, *a, **k: None
     import builtins; builtins.input = lambda q="": asked.append(q) or "n"
-    maude.open_project(proj, "opus", tool="OpenCode")
+    OP(proj, "opus", tool="OpenCode", provider="openai")   # (the OpenAI key was saved by the Settings test)
     assert calls == [] and any("Install Bun now" in q for q in asked), (calls, asked)
     # M2: a model label that looks like markup never crashes compose or the Model column (labels are rich Text).
     from textual.widgets import RadioButton as _RB, Checkbox as _CB
@@ -1671,24 +1619,24 @@ try:
     assert maude._clean_label("[/x]") == "" and maude._clean_label("ok") == "ok"
     # M3: the sidebar scrolls instead of clipping. At 80x24, 100x30 and 120x30 every picker, every button and the
     # toggles can be reached with the keyboard (Tab, arrows) and with the mouse (after scrolling).
-    maude.save_settings({"native_only_approved": False}); maude.save_tool("Kiro CLI")
+    maude.save_settings(dict(MARK)); maude.save_tool("Kiro CLI")
     async def check_reach(size):
         async with maude.MaudeApp().run_test(size=size) as pilot:
             app = pilot.app
             await pilot.pause()
             sb = app.query_one("#sidebar")
-            await wait_until(pilot, lambda: sb.virtual_size.height > 0 and app.query_one("#perplexity").region.height > 0)
+            await wait_until(pilot, lambda: sb.virtual_size.height > 0 and app.query_one("#fresh-context").region.height > 0)
             assert sb.styles.overflow_y == "auto", sb.styles.overflow_y
             assert sb.max_scroll_x == 0, (size, "no horizontal clipping", sb.virtual_size, sb.size)
             def visible(w):
                 return w.region.height > 0 and w.region.y >= sb.region.y and w.region.bottom <= sb.region.bottom
             # focusing a widget scrolls it into view
-            for sel in ("#agent-select", "#model-select", "#effort-select", "#fresh-context", "#perplexity"):
+            for sel in ("#agent-select", "#provider-select", "#model-select", "#fresh-context"):
                 w = app.query_one(sel); w.focus(); await pilot.pause()
                 await wait_until(pilot, lambda: visible(w))
                 assert visible(w), (size, sel, w.region, sb.region, sb.scroll_y)
             # arrows inside the radio sets move the cursor onto buttons that are scrolled into view
-            for sel in ("#agent-select", "#model-select"):
+            for sel in ("#agent-select", "#provider-select", "#model-select"):
                 rs = app.query_one(sel); rs.focus(); await pilot.pause()
                 for _ in range(len([b for b in rs.query(_RB) if b.display])):
                     await pilot.press("down"); await pilot.pause()
@@ -1705,7 +1653,7 @@ try:
                     await wait_until(pilot, lambda: visible(f))
                     assert visible(f), (size, f.id, f.region, sb.region)
                     seen.append(f.id)
-            assert {"agent-select", "model-select", "effort-select", "fresh-context", "perplexity"} <= set(seen), (size, seen)
+            assert {"agent-select", "provider-select", "model-select", "fresh-context"} <= set(seen), (size, seen)
             # mouse: scroll to the bottom, click a toggle that was clipped, scroll back, click an agent
             sb.scroll_end(animate=False); await pilot.pause()
             cb = app.query_one("#fresh-context", _CB)
@@ -1725,7 +1673,7 @@ try:
     # M4: the weekly agent update question is a Yes/No dialog before the TUI suspends. Yes is focused (Enter = Yes),
     # Escape = No; both record the time and tell open_project; not due -> no dialog.
     import contextlib, time
-    maude.save_settings({"native_only_approved": False}); maude.save_tool("Codex")
+    maude.save_settings(dict(MARK)); maude.save_tool("Codex")
     assert "Codex" in mx.TOOL_INSTALL
     real_find, real_open = mx.find_tool, maude.open_project
     mx.find_tool = lambda b, *a, **k: "C:\\fake\\" + b  # the agent is installed
@@ -1763,7 +1711,56 @@ try:
     finally:
         mx.find_tool, maude.open_project = real_find, real_open
         maude.AGENT_UPDATES_FILE.unlink(missing_ok=True)
-    maude.save_settings({"native_only_approved": True}); maude.save_tool("Claude Code")
+    # Home/Work flow: one-time notice, New project dialog, change tag with t, the Home/Work column.
+    from textual.widgets import RadioSet, Input
+    maude.save_settings({}); maude.save_tool("Claude Code")          # no markers: the migration and the notice run once
+    real_login, maude.have_claude_login = maude.have_claude_login, lambda: True   # backend = claude.ai login -> Home
+    async def check_tags():
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            app = pilot.app
+            await wait_until(pilot, lambda: isinstance(app.screen, maude.NoticeScreen))
+            assert isinstance(app.screen, maude.NoticeScreen), app.screen
+            app.screen.query_one("#btn-ok").press()
+            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            table = await wait_table(pilot, 3)
+            assert maude.load_settings().get("workhome_notice") == 1 and maude.load_settings().get("projects_migrated") == 1
+            tags = lambda: [str(table.get_row_at(i)[2]) for i in range(table.row_count) if list(table.rows)[i].value != "__sep__"]
+            await wait_until(pilot, lambda: "?" not in tags())
+            assert set(tags()) == {"Home"}, tags()                     # existing projects were tagged, nobody asked
+            # New project: Create stays disabled until Home or Work is chosen
+            app.query_one("#btn-new").press()
+            await wait_until(pilot, lambda: isinstance(app.screen, maude.NewProjectScreen))
+            scr = app.screen
+            scr.query_one("#new-input", Input).value = "tagtest"
+            await pilot.pause()
+            rs = scr.query_one("#new-tag", RadioSet)
+            assert rs.pressed_index == -1 and scr.query_one("#btn-create").disabled
+            scr.query_one("#btn-cancel").press()
+            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            # t on a project opens the tag dialog; Cancel changes nothing, Work sets it
+            path = next(p for p in (proj,) if p.is_dir())
+            app._select_project(path); await pilot.pause()
+            await wait_until(pilot, lambda: app._selected_project() == path)
+            before = maude.project_tag(path)
+            await pilot.press("t")
+            await wait_until(pilot, lambda: isinstance(app.screen, maude.HomeWorkScreen))
+            app.screen.query_one("#btn-no").press()
+            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            assert maude.project_tag(path) == before
+            await pilot.press("t")
+            await wait_until(pilot, lambda: isinstance(app.screen, maude.HomeWorkScreen))
+            app.screen.query_one("#btn-work").press()
+            await wait_until(pilot, lambda: maude.project_tag(path) == "work")
+            assert maude.project_tag(path) == "work"
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:   # second start: no notice again
+            await wait_table(pilot, 3)
+            await pilot.pause()
+            assert len(pilot.app.screen_stack) == 1, pilot.app.screen_stack
+    try:
+        asyncio.run(check_tags())
+    finally:
+        maude.have_claude_login = real_login
+    maude.save_settings(dict(MARK)); maude.save_tool("Claude Code")
     print("win_tui_smoke ok")
 finally:
     os.chdir(LIGHT)

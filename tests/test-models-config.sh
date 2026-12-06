@@ -183,24 +183,7 @@ assert_eq "a valid file is not backed up"    "{'native_only_approved': False, 'c
 assert_eq "...(the corrupt bytes were the .bak of the first save)" "1" "$(ls "$d/home/.maude" | grep -c '^settings.json.bak$')"
 assert_eq "unwritable state dir: save False" "False" "$(HOME="$d/home/.maude/settings.json" python3 -I "${SCRIPT_DIR}/maude-extract.py" "$MAUDE_PY" 'save_settings({"native_only_approved": False})')"
 
-# ── restriction outside the sandbox ───────────────────────────────────────────
-ON='{"native_only_approved": True}'; OFF='{"native_only_approved": False}'
-assert_eq "native + on: Kiro allowed"        "True"  "$(py "agent_allowed('Kiro CLI', $ON, True)")"
-assert_eq "native + on: Copilot allowed"     "True"  "$(py "agent_allowed('GitHub Copilot CLI', $ON, True)")"
-for a in "Claude Code" "Codex" "Antigravity" "Grok CLI" "OpenCode" "Crush"; do
-    assert_eq "native + on: $a disabled"     "False" "$(py "agent_allowed('$a', $ON, True)")"
-    assert_eq "native + off: $a allowed"     "True"  "$(py "agent_allowed('$a', $OFF, True)")"
-    assert_eq "sandbox + on: $a allowed"     "True"  "$(py "agent_allowed('$a', $ON, False)")"
-done
-assert_eq "restrict: allowed agent unchanged" "Kiro CLI"    "$(py "restrict_agent('Kiro CLI', $ON, True)")"
-assert_eq "restrict: Claude Code -> Kiro CLI" "Kiro CLI"    "$(py "restrict_agent('Claude Code', $ON, True)")"
-assert_eq "restrict: sandbox keeps Claude"    "Claude Code" "$(py "restrict_agent('Claude Code', $ON, False)")"
-assert_eq "restrict: setting off keeps Codex" "Codex"       "$(py "restrict_agent('Codex', $OFF, True)")"
-assert_eq "default NATIVE=False (sandbox): no effect" "True" "$(py "agent_allowed('Crush', $ON)")"
-assert_eq "default NATIVE=True reads the setting"     "False" "$(py "NATIVE = True; agent_allowed('Crush', $ON)")"
-assert_eq "missing key means restricted"      "False" "$(py "agent_allowed('Crush', {}, True)")"
-assert_eq "restricted start: Claude Code -> Kiro CLI" "('Kiro CLI', 'auto')" "$(reset; py "initial_selection('Claude Code', 'opus', {}, $ON, True)")"
-assert_eq "restricted start: Kiro model kept" "('Kiro CLI', 'claude-opus-5.5')" "$(py "initial_selection('Kiro CLI', 'opus', {'Kiro CLI': 'claude-opus-5.5'}, $ON, True)")"
-assert_eq "restriction lifted: the saved agent is back" "('Claude Code', 'opus')" "$(py "initial_selection('Claude Code', 'opus', {}, $OFF, True)")"
+# The native_only_approved restriction is gone: the key is only tolerated in an old file, nothing reads it.
+assert_eq "no restriction helpers any more" "False" "$(py "'agent_allowed' in globals() or 'restrict_agent' in globals()")"
 
 suite_summary

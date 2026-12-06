@@ -182,11 +182,10 @@ def sandbox_cmd(d: str, model: str) -> list[str]:
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # Claude Code --effort; "" = its own default
 
 
-def windows_cmd(claude: str, model: str, cont: bool, effort: str = "") -> list[str]:
+def windows_cmd(claude: str, model: str, cont: bool) -> list[str]:
     # Permission mode auto, never a bypass or --dangerously-skip-permissions outside the sandbox.
     return ([claude] + (["--model", model] if model and model != "auto" else [])  # auto: no model flag
             + ["--permission-mode", "auto"]
-            + (["--effort", effort] if effort in EFFORTS else [])
             + (["--continue"] if cont else []))
 
 
@@ -1212,8 +1211,7 @@ def has_claude_sessions(folder: str, env=os.environ) -> bool:
         return True
 
 
-def run_windows(folder: str, model: str, banner: bool = True, fresh: bool = False,
-                effort: str | None = None) -> int:
+def run_windows(folder: str, model: str, banner: bool = True, fresh: bool = False) -> int:
     env = os.environ
     with timed("find_claude"):
         claude = find_claude(env["USERPROFILE"])
@@ -1224,9 +1222,8 @@ def run_windows(folder: str, model: str, banner: bool = True, fresh: bool = Fals
         with timed("has_sandbox + banner"):
             print(banner_text(folder, has_sandbox()))
     with timed("windows_model_effort"):
-        saved_model, saved_effort = windows_model_effort(env["USERPROFILE"])
+        saved_model = windows_model(env["USERPROFILE"])
     model = model or saved_model
-    effort = saved_effort if effort is None else effort  # None: take the saved level
     kw = {"cwd": folder}
     with timed("_creds_env"):
         cenv = _creds_env()
@@ -1236,15 +1233,28 @@ def run_windows(folder: str, model: str, banner: bool = True, fresh: bool = Fals
     if not fresh:  # --continue only when there is a session: otherwise it fails and Claude starts twice
         with timed("session check"):  # with the env Claude gets: a clauderc may set CLAUDE_CONFIG_DIR
             cont = has_claude_sessions(folder, cenv if cenv is not None else env)
-    cmd = windows_cmd(claude, model, cont, effort)
+    cmd = windows_cmd(claude, model, cont)
     if os.environ.get("MAUDE_STEP_TIMING") == "1":
         print(f"Maude timing: starting {cmd[0]} at {time.strftime('%H:%M:%S')}", file=sys.stderr)
     with timed(("claude --continue" if cont else "claude") + " (until exit)"):
         rc = _run(cmd, **kw)
     if rc and cont:  # --continue was used and failed: once more without it
         with timed("claude retry without --continue (until exit)"):
-            rc = _run(windows_cmd(claude, model, False, effort), **kw)
+            rc = _run(windows_cmd(claude, model, False), **kw)
     return rc
+
+
+def run_headless(folder: str, model: str = "") -> int:
+    """`--windows <folder>`: open the folder through maude.py's headless open, so the Home/Work tag, the saved agent,
+    provider and model and the key rules apply like in the TUI (an untagged folder starts the TUI with it selected).
+    Never falls back to run_windows: that would skip the Home/Work rules."""
+    try:
+        sys.modules.setdefault("maude_exe", sys.modules[__name__])
+        import maude
+        return maude.headless_open([folder] + (["--model", model] if model else []))
+    except Exception as e:
+        print(f"Maude: could not start ({e}).", file=sys.stderr)
+        return 1
 
 
 def _run(cmd: list[str], **kw) -> int:
@@ -1975,7 +1985,7 @@ def _main(argv: list[str]) -> int:
         if folder_mode(folder, share) == "windows":  # outside the share: list it in the TUI
             with contextlib.suppress(OSError):
                 add_project(folder)
-        return run_windows(folder, model)
+        return run_headless(folder, model)
     sandbox = has_sandbox()
     if what == "refuse" or not sandbox:
         clear_banner()

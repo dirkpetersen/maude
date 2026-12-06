@@ -318,6 +318,6 @@ assert_eq "kiro-cli in ~/.local/bin is found by plat_tool" "True" "$(get tool.ki
 
 # Wiring: the macOS branches call the runner, and no sudo appears in the macOS install code.
 assert_contains "open_project offers the claude install" 'mac_ensure_tool("claude")' "$(cat "$MAUDE_PY")"
-assert_contains "other tools offer their install" "exe = mac_ensure_tool(cmd[0])" "$(cat "$MAUDE_PY")"
+assert_contains "other tools offer their install" "exe = mac_ensure_tool(binary)" "$(cat "$MAUDE_PY")"
 
 suite_summary

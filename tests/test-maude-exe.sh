@@ -126,8 +126,6 @@ assert_contains "banner with sandbox" "OUTSIDE the sandbox in C:\\x" "$(py "m.ba
 assert_eq "banner without sandbox" "Maude: running on Windows in C:\\x. Maude's AI agents have your full Windows user rights here." "$(py "m.banner_text(r'C:\\x', False)")"
 assert_eq "windows cmd continue" "['C:/c.exe', '--model', 'opus', '--permission-mode', 'auto', '--continue']" "$(py "m.windows_cmd(r'C:/c.exe','opus',True)")"
 assert_eq "windows cmd fallback" "['C:/c.exe', '--model', 'sonnet', '--permission-mode', 'auto']" "$(py "m.windows_cmd(r'C:/c.exe','sonnet',False)")"
-assert_eq "windows cmd effort" "['C:/c.exe', '--model', 'opus', '--permission-mode', 'auto', '--effort', 'high', '--continue']" "$(py "m.windows_cmd(r'C:/c.exe','opus',True,'high')")"
-assert_eq "windows cmd bad effort dropped" "['C:/c.exe', '--model', 'opus', '--permission-mode', 'auto']" "$(py "m.windows_cmd(r'C:/c.exe','opus',False,'x;id')")"
 assert_eq "no bypass flag" 0 "$(py "int(any('skip' in a or 'bypass' in a for a in m.windows_cmd('c','opus',True)))")"
 assert_eq "sandbox cmd" "['wsl.exe', '-d', 'Maude', '--cd', '~/Maude/p', '-e', '/usr/bin/env', 'MAUDE_WELCOMED=1', 'bash', '-lc', m.OPEN_SH, 'maude', 'fable']" "$(py "str(m.sandbox_cmd('~/Maude/p','fable')).replace(repr(m.OPEN_SH),'m.OPEN_SH')")"
 for ok in opus fable sonnet haiku claude-opus-4-5 sonnet-4.5; do assert_eq "model ok $ok" True "$(py "m.valid_model('$ok')")"; done
@@ -984,7 +982,7 @@ m.has_sandbox = lambda: True
 m.selftest = lambda: log.append("selftest") or 0
 m.uninstall = lambda: log.append("uninstall")
 m.run_tui = lambda *a, **k: (m.clear_banner(), log.append("tui"))[1] or 0  # real run_tui erases before app.run()
-m.run_windows = lambda *a, **k: log.append("win") or 0
+m.run_headless = lambda *a, **k: log.append("win") or 0
 m.add_project = lambda f: None
 m.folder_mode = lambda f, s: "windows"
 out = io.StringIO(); out.isatty = lambda: tty

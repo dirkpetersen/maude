@@ -75,9 +75,11 @@ FEATURES = {
     "creds":     {"linux-sandbox": True, "windows": True,  "macos": True},   # Settings -> ~/.maude/clauderc
     "update":    {"linux-sandbox": True, "windows": True,  "macos": True},
     "autostart": {"linux-sandbox": True, "windows": False, "macos": False},
+    "perplexity": {"linux-sandbox": False, "windows": False, "macos": False},  # hidden: the code stays, see sync_perplexity
 }
 FEATURE_WIDGETS = {"web": "#btn-web", "togithub": "#btn-togithub", "github": "#btn-github",
-                   "creds": "#btn-creds", "update": "#btn-update", "autostart": "#autostart"}
+                   "creds": "#btn-creds", "update": "#btn-update", "autostart": "#autostart",
+                   "perplexity": "#perplexity"}
 
 
 def current_platform() -> str:
@@ -594,6 +596,14 @@ def claude_env_extra(st: dict) -> tuple[str, dict]:
     """Pure. (backend, env diff) for Claude Code: the backend rules, the active Anthropic key over them, the
     per-backend model ids, and, in the sandbox with the bypass setting on, the bypass variables."""
     sandbox = st["platform"] == "linux-sandbox"
+    c = st.get("custom")
+    if c:  # provider Custom (Anthropic type): the endpoint and its token, added after the scrub; no model ids pinned
+        extra = {"ANTHROPIC_BASE_URL": c["url"], "ANTHROPIC_API_KEY": None}
+        if c["key"]:
+            extra["ANTHROPIC_AUTH_TOKEN"] = c["key"]
+        if sandbox and st["bypass"]:
+            extra.update(BYPASS_ENV)
+        return "", extra
     backend, extra = claude_backend(st["rc"], st["environ"], st["logged_in"], st["aws"], st["parked"], sandbox)
     if st["key"]:  # Settings > Keys/Auth > Anthropic > "Use this API key" wins over everything
         extra = with_active_anthropic_key(extra, st["key"], st["environ"])
@@ -622,7 +632,7 @@ def apply_env(base, extra: dict) -> dict:
     return env
 
 
-def claude_launch(st: dict, model: str, effort: str = "", resume: str = "") -> tuple[list, dict]:
+def claude_launch(st: dict, model: str, resume: str = "") -> tuple[list, dict]:
     """Pure. (argv, env) to start Claude Code, the same on every platform. `st` = claude_state(). model: an alias,
     a claude-* id or "auto" (no flag); with a known backend an alias becomes the wrapper's full id (and
     ANTHROPIC_MODEL is set, as the wrapper did). resume: "continue", "resume" or "" (fresh). Permissions: always
@@ -631,14 +641,17 @@ def claude_launch(st: dict, model: str, effort: str = "", resume: str = "") -> t
     backend, extra = claude_env_extra(st)
     env = apply_env(st["environ"], extra)
     argv = [st["exe"]]
-    if model != MODEL_AUTO and claude_model_ok(model):
+    cm = (st.get("custom") or {}).get("model", "")
+    if st.get("custom") and model == MODEL_AUTO and cm and valid_model_id(cm):
+        argv += ["--model", cm]  # the Custom endpoint's own model name
+    elif model != MODEL_AUTO and claude_model_ok(model):
         alias = {"fable": "FABLE", "opus": "OPUS", "sonnet": "SONNET", "haiku": "HAIKU"}.get(model)
         full = env.get(f"ANTHROPIC_DEFAULT_{alias}_MODEL", model) if (alias and backend) else model
         argv += ["--model", full]
         if backend:
             env["ANTHROPIC_MODEL"] = full
     bypass = st["platform"] == "linux-sandbox" and bool(st["bypass"])
-    argv += ["--permission-mode", "bypassPermissions" if bypass else "auto", *effort_args(effort)]
+    argv += ["--permission-mode", "bypassPermissions" if bypass else "auto"]
     if resume == "continue":
         argv.append("--continue")
     elif resume == "resume":
@@ -832,11 +845,8 @@ OLD_TOOL_FILE = Path.home() / ".maude-tool"
 AGENT_UPDATES_FILE = STATE_DIR / "agent-updates.json"  # {"<agent>": <epoch seconds of its last update check>}
 AGENT_UPDATE_SECS = 7 * 86400  # a non-Claude agent is offered an update at most once per 7 days, when it is opened
 AGENT_MODELS_FILE = STATE_DIR / "agent-models.json"  # {"<agent>": "<model id>"}: the model last used per agent
-# Outside the sandbox (NATIVE) and with settings["native_only_approved"], only these agents may run.
-NATIVE_APPROVED_AGENTS = ("Kiro CLI", "GitHub Copilot CLI")
-FALLBACK_AGENT = "Kiro CLI"
 SETTINGS_FILE = STATE_DIR / "settings.json"
-SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False}  # claude_bypass: sandbox only
+SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False}  # claude_bypass: sandbox only; native_only_approved is no longer used (kept so an old file loads)
 # Settings > Work/Home: which agents and AI platforms may be used for Home and for Work projects. Stored in
 # settings.json as "usage": {"agents": {name: {"home": bool, "work": bool}}, "platforms": {id: {...}}}.
 # Not enforced yet. (key, label) rows in table order.
@@ -852,13 +862,9 @@ USAGE_WORK_BY_DEFAULT = {"agents": ("Kiro CLI", "GitHub Copilot CLI"), "platform
 KEY_ONLY_PLATFORMS = ("fireworks", "openai", "openrouter", "perplexity", "xai")  # one API key each, ~/.maude/keys/<id>
 KEY_PLATFORMS = ("anthropic", "bedrock", "foundry") + KEY_ONLY_PLATFORMS  # the Keys/Auth tab ("custom" has its own)
 CUSTOM_TYPES = ("openai", "anthropic")  # Settings > Custom: OpenAI-compatible or Anthropic-compatible
-# Reasoning effort: Claude Code `--effort <level>` (`claude --help`), Codex `-c model_reasoning_effort=<level>`
-# (max -> xhigh: Codex has no max), Antigravity `agy --effort <level>`, Kiro CLI `kiro-cli chat --effort <level>`
-# (kiro-cli 3.5.0 chat --help). "" = the agent's own default. Other agents have no such flag.
+# Thinking level: Maude never passes an effort flag. An old ",<effort>" suffix in maude-model is still read (and ignored).
 EFFORTS       = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = ""
-EFFORT_LABELS = ("auto",) + EFFORTS  # "auto" = the agent's own default (passes nothing)
-EFFORT_AGENTS = ("Claude Code", "Codex", "Antigravity", "Kiro CLI")
 # Agents whose resume flag fails when there is nothing to resume: retry once without it.
 RESUME_FALLBACK_AGENTS = ("Codex", "Antigravity", "Grok CLI", "Kiro CLI", "GitHub Copilot CLI")
 MODEL_ID_RE   = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+#-]{0,79}")  # used with fullmatch: nothing odd reaches a command line
@@ -1578,49 +1584,28 @@ def default_model(agent: str) -> str:
     return DEFAULT_MODEL if agent == DEFAULT_TOOL else MODEL_AUTO
 
 
-def effort_for(tool: str, effort: str) -> str:
-    """The effort that really applies: "" unless the agent has a reasoning-effort setting."""
-    return effort if (tool in EFFORT_AGENTS and effort in EFFORTS) else ""
-
-
-def effort_args(effort: str, tool: str = DEFAULT_TOOL) -> list[str]:
-    """The agent's own effort flag for a known level, else nothing (nothing unvalidated reaches a command
-    line). Claude Code, Antigravity and Kiro CLI `--effort <level>`; Codex `-c model_reasoning_effort=<level>`
-    (a bare string is taken literally by its TOML parser; Codex has no max, so max is sent as xhigh). Other
-    agents have none."""
-    e = effort_for(tool, effort)
-    if not e:
-        return []
-    if tool == "Codex":
-        return ["-c", f"model_reasoning_effort={'xhigh' if e == 'max' else e}"]
-    return ["--effort", e]
-
-
-def tool_command(tool: str, model: str, fresh: bool, effort: str = "", trust_all: bool = False) -> list[str]:
+def tool_command(tool: str, model: str, fresh: bool) -> list[str]:
     """Command line of an agent. model "auto" (or anything not acceptable for the agent) passes no model, so the
     agent starts on its own default. `fresh` starts without resuming the previous session. The binary names come
-    from AGENT_BIN. Flags: Claude Code `claude [model] --effort --continue`; Codex `codex -m M -c .. [resume
-    --last]`; Antigravity `agy --model M --effort E -c`; Grok `grok -m M -c`; Kiro `kiro-cli chat --model M
-    --effort E --resume`; Copilot `copilot --model M --continue`; OpenCode `opencode --model P/M --continue`;
-    Crush `crush --model P/M --continue`. trust_all (the sandbox-only bypass setting) adds Kiro's `--trust-all-tools`;
-    no other agent has an option for it. Claude Code is started by claude_launch, not from here."""
+    from AGENT_BIN. Flags: Claude Code `claude [model] --continue`; Codex `codex -m M [resume
+    --last]`; Antigravity `agy --model M -c`; Grok `grok -m M -c`; Kiro `kiro-cli chat --model M
+    --resume`; Copilot `copilot --model M --continue`; OpenCode `opencode --model P/M --continue`;
+    Crush `crush --model P/M --continue`. Claude Code is started by claude_launch, not from here."""
     m = model if (model != MODEL_AUTO and model_ok(tool, model)) else ""
-    eff = effort_args(effort, tool)
     cont = [] if fresh else ["--continue"]
     exe = AGENT_BIN[tool]
     def opt(flag: str) -> list[str]:
         return [flag, m] if m else []
     if tool == "Claude Code":
-        return [exe, *([m] if m else []), *eff, *cont]
+        return [exe, *([m] if m else []), *cont]
     if tool == "Codex":
-        return [exe, *opt("-m"), *eff, *([] if fresh else ["resume", "--last"])]
+        return [exe, *opt("-m"), *([] if fresh else ["resume", "--last"])]
     if tool == "Antigravity":
-        return [exe, *opt("--model"), *eff, *([] if fresh else ["-c"])]
+        return [exe, *opt("--model"), *([] if fresh else ["-c"])]
     if tool == "Grok CLI":
         return [exe, *opt("-m"), *([] if fresh else ["-c"])]
     if tool == "Kiro CLI":
-        # shortcut: --trust-all-tools in interactive kiro chat is not documented, test on a machine with kiro-cli
-        return [exe, "chat", *(["--trust-all-tools"] if trust_all else []), *opt("--model"), *eff,
+        return [exe, "chat", *opt("--model"),
                 *([] if fresh else ["--resume"])]
     return [exe, *opt("--model"), *cont]  # GitHub Copilot CLI, OpenCode, Crush
 
@@ -1646,19 +1631,12 @@ def tool_model_passed(tool: str, model: str) -> bool:
     return model != MODEL_AUTO and model_ok(tool, model)
 
 
-def agent_exit_note(tool: str, model: str, ret: int, effort: str = "") -> str:
+def agent_exit_note(tool: str, model: str, ret: int) -> str:
     """Text to show (and wait on) when an agent failed (also after the retry without resume), so a wrong model id
-    or thinking level is not repainted over. Names what was passed: the model flag and/or --effort."""
+    is not repainted over."""
     s = f"{tool} exited with code {ret}."
-    passed, tries = [], []
     if tool_model_passed(tool, model):
-        passed.append(f"A model ({model})")
-        tries.append("Model: auto")
-    if effort_for(tool, effort):
-        passed.append(f"Thinking ({effort_for(tool, effort)})")
-        tries.append("Thinking: auto")
-    if passed:
-        s += f" {' and '.join(passed)} {'was' if len(passed) == 1 else 'were'} passed: if that is the problem, try {' / '.join(tries)}."
+        s += f" A model ({model}) was passed: if that is the problem, try Model: auto."
     return s + " Press Enter to go back. "
 
 
@@ -1840,13 +1818,11 @@ def resolve_model(agent: str, model: str, remembered: str = "", cfg: dict | None
     return ids[0]
 
 
-def initial_selection(saved_tool: str, claude_model: str, remembered: dict, settings: dict | None = None,
-                      native: bool | None = None, cfg: dict | None = None) -> tuple[str, str]:
-    """(agent, model) to start with: the saved agent unless the restriction forbids it (then Kiro CLI, for this
-    session only: nothing is written), and that agent's model. Claude Code's model is `claude_model` (from
+def initial_selection(saved_tool: str, claude_model: str, remembered: dict, cfg: dict | None = None) -> tuple[str, str]:
+    """(agent, model) to start with: the saved agent and its model. Claude Code's model is `claude_model` (from
     maude-model), every other agent's is in `remembered` (agent-models.json); anything not in the agent's
     list becomes its default."""
-    tool = restrict_agent(saved_tool if saved_tool in AGENTS else DEFAULT_TOOL, settings, native)
+    tool = saved_tool if saved_tool in AGENTS else DEFAULT_TOOL
     cand = claude_model if tool == DEFAULT_TOOL else remembered.get(tool, "")
     return tool, resolve_model(tool, cand, cfg=cfg)
 
@@ -1994,7 +1970,7 @@ def platform_allowed_in(mode: str, platform: str, usage: dict) -> bool:
 
 # ── Work/Home: project tags, provider matrix, key scrub (pure helpers; the UI and launch code use them) ─────────
 
-PROJECTS_FILE = STATE_DIR / "projects.json"
+PROJECTS_FILE = STATE_DIR / "project-tags.json"  # not projects.json: macOS keeps its outside-folder list there
 PROJECT_FIELDS = ("tag", "agent", "provider", "model")
 # Provider ids per agent. "login" = the agent's own sign-in. "custom" only fits the endpoint type in CUSTOM_FIT.
 AGENT_PROVIDERS = {
@@ -2038,7 +2014,7 @@ def _project_key(path) -> str:
 
 
 def load_projects() -> dict:
-    """{project key: {"tag", "agent", "provider", "model"}} from ~/.maude/projects.json. A missing or corrupt file,
+    """{project key: {"tag", "agent", "provider", "model"}} from ~/.maude/project-tags.json. A missing or corrupt file,
     or a bad record, gives nothing for it. Never raises."""
     try:
         obj = _parse_settings(PROJECTS_FILE.read_bytes())
@@ -2051,7 +2027,7 @@ def load_projects() -> dict:
 
 
 def _store_projects(projects: dict) -> bool:
-    """Atomic 0600 write; a corrupt existing file is first kept as projects.json.bak. True on success."""
+    """Atomic 0600 write; a corrupt existing file is first kept as project-tags.json.bak. True on success."""
     try:
         maude_dir()
         try:
@@ -2129,16 +2105,17 @@ def valid_choice(tag: str | None, agent: str, provider: str, usage: dict, custom
     return agent, provider
 
 
-def scrub_env(env: dict, keep_platforms) -> dict:
+def scrub_env(env: dict, keep_platforms, aws_files: bool = True) -> dict:
     """A new env without any variable of a platform not in keep_platforms (names case-insensitive on Windows).
-    When bedrock is not kept, the AWS shared files point at the null device so an SDK finds no profile."""
+    When bedrock is not kept and aws_files is true, the AWS shared files point at the null device so an SDK finds no
+    profile (Kiro passes False: its own login may need ~/.aws/config)."""
     out = {}
     drop = [PLATFORM_ENV[p] for p in PLATFORM_ENV if p not in keep_platforms] + [ALWAYS_SCRUB_ENV]
     for k, v in env.items():
         n = k.upper() if IS_WIN else k
         if not any(n in names or n.startswith(prefixes) for names, prefixes in drop):
             out[k] = v
-    if "bedrock" not in keep_platforms:
+    if aws_files and "bedrock" not in keep_platforms:
         out["AWS_SHARED_CREDENTIALS_FILE"] = out["AWS_CONFIG_FILE"] = os.devnull
     return out
 
@@ -2170,17 +2147,179 @@ def migrate_tags(projects: dict, backend: str | None) -> dict:
     return {k: ({**r, "tag": tag} if tag and r.get("tag") not in USAGE_MODES else dict(r)) for k, r in projects.items()}
 
 
-def agent_allowed(agent: str, settings: dict | None = None, native: bool | None = None) -> bool:
-    """Outside the sandbox (native) with native_only_approved on, only NATIVE_APPROVED_AGENTS may run.
-    Inside the sandbox the setting has no effect."""
-    settings = load_settings() if settings is None else settings
-    native = NATIVE if native is None else native
-    return not (native and settings.get("native_only_approved", True)) or agent in NATIVE_APPROVED_AGENTS
+# ── Work/Home: what a launch gets (pure; launch_spec is the one place that builds an agent's argv and env) ──────
+
+PROVIDER_LABELS = {"login": "Own login", "anthropic": "Anthropic", "bedrock": "Bedrock", "foundry": "Foundry",
+                   "fireworks": "Fireworks", "openai": "OpenAI", "openrouter": "OpenRouter", "xai": "xAI",
+                   "custom": "Custom"}
+PROVIDER_IDS = tuple(PROVIDER_LABELS)  # the fixed pool of the Provider column
+KEY_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY",
+           "fireworks": "FIREWORKS_API_KEY", "xai": "XAI_API_KEY", "perplexity": "PERPLEXITY_API_KEY"}
 
 
-def restrict_agent(agent: str, settings: dict | None = None, native: bool | None = None) -> str:
-    """The agent itself if allowed, else FALLBACK_AGENT (Kiro CLI)."""
-    return agent if agent_allowed(agent, settings, native) else FALLBACK_AGENT
+def launch_keep(provider: str, tag: str | None, usage: dict) -> set:
+    """The platforms whose variables a launch may keep: the provider's own (an own login keeps none: it is the
+    agent's own sign-in) and perplexity when the tag allows it."""
+    keep = {provider} - {"login"}
+    if tag in USAGE_MODES and platform_allowed_in(tag, "perplexity", usage):
+        keep.add("perplexity")
+    return keep
+
+
+def launch_keys() -> dict:
+    """The saved key of each platform (impure: reads ~/.maude/keys/*, anthropic-key and the custom key)."""
+    keys = {p: read_secret(platform_key_file(p)) for p in KEY_ONLY_PLATFORMS}
+    keys["anthropic"] = read_secret(anthropic_key_file())
+    keys["custom"] = read_secret(custom_key_file(load_custom().get("type", "")))
+    return keys
+
+
+def provider_missing(agent: str, provider: str, ctx: dict) -> str:
+    """"" when the provider has what it needs, else the Settings page to open (a platform id or "custom")."""
+    keys, custom = ctx["keys"], ctx["custom"]
+    cl = ctx.get("claude") or {}
+    rc = cl.get("rc", {})
+    if provider == "login":
+        return ""
+    if provider == "custom":
+        return "" if custom.get("url") else "custom"
+    if agent == DEFAULT_TOOL:
+        if provider == "foundry":
+            ok = (rc.get("CLAUDE_CODE_USE_FOUNDRY") == "1" and rc.get("ANTHROPIC_FOUNDRY_BASE_URL")
+                  and rc.get("ANTHROPIC_FOUNDRY_API_KEY"))
+            return "" if ok else "foundry"
+        if provider == "bedrock":
+            ok = rc.get("CLAUDE_CODE_USE_BEDROCK") == "1" or _BEDROCK_PROFILE_RE.search(cl.get("aws", "")) or cl.get("parked")
+            return "" if ok else "bedrock"
+        if provider == "anthropic":
+            ok = keys.get("anthropic") or rc.get("ANTHROPIC_API_KEY") or rc.get("ANTHROPIC_AUTH_TOKEN")
+            return "" if ok else "anthropic"
+    if provider in KEY_VAR:
+        return "" if keys.get(provider) else provider
+    return ""
+
+
+def launch_block(agent: str, provider: str, tag: str | None, ctx: dict) -> tuple:
+    """(message, Settings page) when the launch must not start: blocked by the Work/Home ticks, or a key is
+    missing. ("", "") = go."""
+    why = provider_block(agent, provider, tag, ctx["usage"], ctx["custom"])
+    if why:
+        return why + " Change it in Settings > Work/Home.", "workhome"
+    page = provider_missing(agent, provider, ctx)
+    if page:
+        return "%s has no saved key or login for %s yet." % (agent, PROVIDER_LABELS.get(provider, provider)), page
+    return "", ""
+
+
+def claude_provider_state(provider: str, base: dict, keep: set, keys: dict, custom: dict) -> dict:
+    """Pure. A claude_state() `base` narrowed to one provider: the environment and the clauderc lose every variable
+    of a platform that is not kept, the backend is forced (login: the claude.ai login; foundry, bedrock, anthropic:
+    that one; custom: the Anthropic type endpoint, its URL and token are added after the scrub in claude_env_extra)."""
+    st = dict(base)
+    st["environ"] = scrub_env(base["environ"], keep)
+    st["rc"] = scrub_env(base["rc"], keep, aws_files=False)
+    st["logged_in"] = provider == "login"
+    st["key"] = keys.get("anthropic", "") if provider == "anthropic" else ""
+    st["parked"] = bool(base.get("parked")) and provider == "bedrock"
+    st["custom"] = ({"url": custom.get("url", ""), "key": keys.get("custom", ""), "model": custom.get("model", "")}
+                    if provider == "custom" else None)
+    if provider == "login" and base["environ"].get("CLAUDE_CODE_OAUTH_TOKEN"):  # a token login is the own login
+        st["environ"]["CLAUDE_CODE_OAUTH_TOKEN"] = base["environ"]["CLAUDE_CODE_OAUTH_TOKEN"]
+    return st
+
+
+def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: bool, ctx: dict,
+                resume: str = "") -> tuple:
+    """Pure. (argv, env) for one launch of `agent` with `provider` in a project tagged `tag`. ctx = {"environ",
+    "usage", "custom", "keys", "bypass", "platform", "claude": claude_state()}. The env starts from the scrub of
+    ctx["environ"] (only the provider's platform and, if the tag allows it, perplexity are kept), then the
+    provider's own variables are added after the scrub. Claude Code: claude_launch (resume = "continue", "resume" or
+    ""); the other agents: tool_command plus the provider's key variable. Never an effort flag."""
+    keep = launch_keep(provider, tag, ctx["usage"])
+    keys = ctx["keys"]
+    if agent == DEFAULT_TOOL:
+        st = claude_provider_state(provider, ctx["claude"], keep, keys, ctx["custom"])
+        argv, env = claude_launch(st, model, resume)
+    else:
+        argv = tool_command(agent, model, fresh)
+        env = scrub_env(ctx["environ"], keep, aws_files=(agent != "Kiro CLI"))
+        if provider in KEY_VAR and keys.get(provider):
+            env[KEY_VAR[provider]] = keys[provider]
+        elif provider == "custom" and keys.get("custom"):
+            env["MAUDE_CUSTOM_KEY"] = keys["custom"]
+    if "perplexity" in keep and keys.get("perplexity"):
+        env["PERPLEXITY_API_KEY"] = keys["perplexity"]
+    return argv, env
+
+
+def launch_context() -> dict:
+    """The impure inputs of launch_spec for this machine."""
+    return {"environ": dict(os.environ), "usage": load_usage(), "custom": load_custom(), "keys": launch_keys(),
+            "bypass": claude_bypass_on(), "platform": current_platform(), "claude": claude_state()}
+
+
+BACKEND_WORDS = {"foundry": "Azure Foundry", "bedrock": "AWS Bedrock", "login": "your Claude login",
+                 "anthropic": "your Anthropic API key"}
+
+
+def migrate_workhome(folders, state: dict | None = None) -> dict | None:
+    """Once (marker "projects_migrated" in settings.json), on the first start after the update: every existing project
+    that has no tag gets one from the Claude backend in use today (migrate_tags: Foundry or Bedrock = work, login or
+    Anthropic key = home), with the saved agent and model, and for Claude Code the provider = that backend, so
+    nothing changes for the user and nobody is asked. `folders` = project folders, or a function that returns them
+    (called only when the migration runs). `state` = claude_state() (tests). Returns None when already done or when
+    nothing could be saved (retried next start), else {"backend", "tag", "count"}. Never raises."""
+    try:
+        st = load_settings()
+        if st.get("projects_migrated") == 1:
+            return None
+        folders = folders() if callable(folders) else folders
+        cs = state if state is not None else claude_state()
+        backend = detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], cs["parked"], bool(cs["key"]), cs["aws"])
+        projects = load_projects()
+        todo = {_project_key(f): dict(projects.get(_project_key(f), {})) for f in folders
+                if projects.get(_project_key(f), {}).get("tag") not in USAGE_MODES}
+        tagged = {k: r for k, r in migrate_tags(todo, backend).items() if r.get("tag") in USAGE_MODES}
+        agent = read_tool()
+        agent = agent if agent in AGENTS else DEFAULT_TOOL
+        model = read_model() if agent == DEFAULT_TOOL else read_agent_models().get(agent, "")
+        prov = backend if (agent == DEFAULT_TOOL and backend in AGENT_PROVIDERS[agent]) else AGENT_PROVIDERS[agent][0]
+        new = {}
+        for k, r in tagged.items():
+            new[k] = {**r, "agent": r.get("agent") or agent, "provider": r.get("provider") or prov}
+            if model and not r.get("model"):
+                new[k]["model"] = model
+        if new and not _store_projects({**projects, **new}):
+            return None
+        st = dict(st)
+        usage = load_usage(st)  # the ticks must allow what the project has used so far, or an existing user would be blocked
+        for t in {r["tag"] for r in tagged.values()}:
+            plat = LOGIN_PLATFORM.get(agent) if prov == "login" else prov
+            usage["agents"][agent][t] = True
+            if plat in usage["platforms"]:
+                usage["platforms"][plat][t] = True
+        if tagged:
+            st["usage"] = usage
+        st["projects_migrated"] = 1
+        if not save_settings(st):
+            return None
+        tag = next(iter(tagged.values()))["tag"] if tagged else ""
+        return {"backend": backend or "", "tag": tag, "count": len(new)}
+    except Exception:
+        return None
+
+
+def workhome_notice_text(result: dict | None) -> str:
+    """The one-time message about Home and Work (plain English). `result` = migrate_workhome(), or None."""
+    t = ("Every project is now Home or Work. Home and Work decide which AI agents and which AI platforms "
+         "(Anthropic, AWS Bedrock, Azure Foundry and others) you can use in a project. You set what each one allows in "
+         "Settings > Work/Home.")
+    if result and result["count"]:
+        n = result["count"]
+        t += ("\n\nYour %d existing project%s got the tag %s because you use %s. Nothing else changed: the same agent, "
+              "model and sign-in are used, and you are not asked." % (
+                  n, "" if n == 1 else "s", result["tag"].capitalize(), BACKEND_WORDS.get(result["backend"], "your setup")))
+    return t + "\n\nTo change the tag of a project, select it and press t. New projects ask Home or Work."
 
 
 def _pause(msg: str) -> None:
@@ -2191,46 +2330,26 @@ def _pause(msg: str) -> None:
         pass
 
 
-def _after_agent(tool: str, model: str, fresh: bool, effort: str, ret: int, rerun) -> None:
+def _after_agent(tool: str, model: str, fresh: bool, ret: int, rerun) -> None:
     """The agent exited with `ret`. A normal quit (0, Ctrl+C: agent_quit_normally) is done. Otherwise start it once
     more without the resume flag if one was used (agent_retry_fresh), and if that also fails, stop and show the exit
-    code (with "try Model: auto / Thinking: auto" for what was passed), so the error stays readable instead of being
-    painted over by the TUI. rerun(cmd) runs a command line and returns its exit code."""
+    code (with "try Model: auto" when a model was passed), so the error stays readable instead of being painted
+    over by the TUI. rerun() starts the agent again without the resume flag and returns its exit code."""
     if agent_quit_normally(ret):
         return
     if agent_retry_fresh(tool, fresh, ret):
-        ret = rerun(tool_command(tool, model, True, effort, trust_all=claude_bypass_on()))
+        ret = rerun()
         if agent_quit_normally(ret):
             return
-    _pause(agent_exit_note(tool, model, ret, effort))
+    _pause(agent_exit_note(tool, model, ret))
 
 
-def _open_other_tool(tool: str, model: str, fresh: bool, effort: str = "", update_answer: bool | None = None) -> None:
-    cmd = tool_command(tool, model, fresh, effort, trust_all=claude_bypass_on())  # sandbox + setting only
-    env = _child_env(tools=True, tool=tool)  # raw clauderc exports only
-    if IS_MAC:  # offer the install (y/N, never sudo); the TUI is suspended here
-        was = _mac_find(cmd[0])
-        exe = mac_ensure_tool(cmd[0])
-        if not exe:  # mac_ensure_tool said why (declined, no installer, failed)
-            input("Press Enter to go back. ")
-            return
-        if was:  # already installed: maybe offer an update (a fresh install counts as just checked)
-            offer_agent_update(tool, lambda t: mac_ensure_tool(cmd[0], force=True), answer=update_answer)
-        else:
-            record_agent_update(tool)
-        cmd = [exe, *cmd[1:]]
-    elif not shutil.which(cmd[0]):
-        if not sandbox_install_agent(tool) or not shutil.which(cmd[0]):
-            input("Press Enter to go back. ")
-            return
-    else:
-        offer_agent_update(tool, sandbox_agent_run, answer=update_answer)
-    if tool == "Kiro CLI" and subprocess.run([cmd[0], "whoami"], capture_output=True, env=env).returncode != 0:
-        # Interop is off in the sandbox, so a browser cannot open: use the device code flow.
-        subprocess.run([cmd[0], "login", "--use-device-flow"], check=False, env=env)
-    ret = subprocess.run(cmd, check=False, env=env).returncode
-    _after_agent(tool, model, fresh, effort, ret,
-                 lambda c: subprocess.run([cmd[0], *c[1:]], check=False, env=env).returncode)
+def _spawn(argv: list, env: dict, cwd) -> int:
+    """Run an agent and wait. Windows: through mx._run (Ctrl+C belongs to the child). `env` is always the full,
+    scrubbed environment (never None = inherit)."""
+    if IS_WIN:
+        return mx._run(argv, cwd=str(cwd), env=env)
+    return subprocess.run(argv, check=False, env=env, cwd=str(cwd)).returncode
 
 
 def _timed(label: str):
@@ -2239,110 +2358,162 @@ def _timed(label: str):
     return f(label) if f else contextlib.nullcontext()
 
 
-def _open_project_win(path: Path, model: str, fresh: bool, tool: str, effort: str = "",
-                      update_answer: bool | None = None) -> None:
-    """Windows: run the tool natively in the project folder, OUTSIDE the sandbox, with normal
-    permission prompts (no bypass flag anywhere). Children go through mx._run so Ctrl+C
-    never kills them."""
-    clear = getattr(mx, "clear_screen", None)
-    if clear:  # a clean screen for this open (no-op unless a real console); what Maude prints next stays visible
-        clear()
-    with _timed("offer_git"):
-        mx.offer_git()
-    with _timed("offer_gh"):
-        mx.offer_gh()
-    if tool == DEFAULT_TOOL:
-        with _timed("find_claude"):
-            found = mx.find_claude(os.environ["USERPROFILE"])
-        if not found:  # offer the install; run_windows finds it after
-            with _timed("ensure_tool"):
-                ok = mx.ensure_tool(tool, mx.find_tool, refresh=mx.refresh_path)
-            if not ok:
-                input("Press Enter to go back. ")
-                return
-        with _timed("sync_perplexity"):
-            sync_perplexity()
-        rc = mx.run_windows(str(path), model, fresh=fresh, effort=effort)
-        if rc == 3:  # claude missing: run_windows printed the install hint
-            input("Press Enter to go back. ")
-        return
-    label, binary = INSTALL_LABEL.get(tool, tool), AGENT_BIN[tool]
-    if label in getattr(mx, "TOOL_INSTALL", {}):  # found on the PATH or the installer folders, else offered
-        was = mx.find_tool(binary)
-        with _timed("ensure_tool " + label):
-            exe = mx.ensure_tool(label, mx.find_tool, refresh=mx.refresh_path)
-        if exe and was:  # already installed: maybe offer an update
-            offer_agent_update(tool, lambda t: mx.ensure_tool(label, mx.find_tool, refresh=mx.refresh_path, force=True),
-                               answer=update_answer)
-        elif exe:  # just installed counts as checked
-            record_agent_update(tool)
-    else:  # no installer known for it: only a hint, when it is truly missing
-        with _timed("find_tool " + binary):
+def _agent_exe(tool: str, update_answer: bool | None) -> str:
+    """Make sure the agent's binary exists (offer the install, maybe the weekly update) and return what to run,
+    or "" when the user declined or it failed (the caller then waits for Enter). Not for Claude Code."""
+    binary = AGENT_BIN[tool]
+    if IS_WIN:
+        label = INSTALL_LABEL.get(tool, tool)
+        if label in getattr(mx, "TOOL_INSTALL", {}):  # found on the PATH or the installer folders, else offered
+            was = mx.find_tool(binary)
+            with _timed("ensure_tool " + label):
+                exe = mx.ensure_tool(label, mx.find_tool, refresh=mx.refresh_path)
+            if exe and was:  # already installed: maybe offer an update
+                offer_agent_update(tool, lambda t: mx.ensure_tool(label, mx.find_tool, refresh=mx.refresh_path, force=True),
+                                   answer=update_answer)
+            elif exe:  # just installed counts as checked
+                record_agent_update(tool)
+            return exe or ""
+        with _timed("find_tool " + binary):  # no installer known for it: only a hint, when it is truly missing
             exe = mx.find_tool(binary)
         if not exe:
             print(f"{tool} is not installed and Maude cannot install it on Windows; install it yourself and make "
                   f"sure '{binary}' is on the PATH.")
-    if not exe:  # ensure_tool said why (declined, failed, not found)
+        return exe or ""
+    if IS_MAC:  # offer the install (y/N, never sudo); the TUI is suspended here
+        was = _mac_find(binary)
+        exe = mac_ensure_tool(binary)
+        if not exe:  # mac_ensure_tool said why (declined, no installer, failed)
+            return ""
+        if was:  # already installed: maybe offer an update (a fresh install counts as just checked)
+            offer_agent_update(tool, lambda t: mac_ensure_tool(binary, force=True), answer=update_answer)
+        else:
+            record_agent_update(tool)
+        return exe
+    if not shutil.which(binary):
+        if not sandbox_install_agent(tool) or not shutil.which(binary):
+            return ""
+    else:
+        offer_agent_update(tool, sandbox_agent_run, answer=update_answer)
+    return shutil.which(binary) or binary
+
+
+def _claude_exe(ctx: dict) -> str:
+    """The real Claude Code binary (offering the install when it is missing), or "" when it cannot be run."""
+    exe = ctx["claude"]["exe"]
+    if IS_WIN:
+        with _timed("find_claude"):
+            found = mx.find_claude(os.environ["USERPROFILE"])
+        if not found:  # offer the install
+            with _timed("ensure_tool"):
+                if not mx.ensure_tool(DEFAULT_TOOL, mx.find_tool, refresh=mx.refresh_path):
+                    return ""
+            found = mx.find_claude(os.environ["USERPROFILE"])
+        return found or ""
+    if not os.access(exe, os.X_OK) and not shutil.which(exe):  # not installed: offer the installer
+        if not ensure_claude(exe):
+            return ""
+    return exe
+
+
+def _open_claude(path: Path, model: str, fresh: bool, provider: str, tag: str | None, ctx: dict) -> None:
+    exe = _claude_exe(ctx)
+    if not exe:
         input("Press Enter to go back. ")
         return
-    cmd = tool_command(tool, model, fresh, effort)
-    print(mx.banner_text(str(path), HAS_SANDBOX))
-    with _timed("_child_env"):
-        env = _child_env(tools=True, tool=tool)  # raw clauderc exports (None = inherit)
-    if os.environ.get("MAUDE_STEP_TIMING") == "1":
-        print(f"Maude timing: starting {exe} at {time.strftime('%H:%M:%S')}", file=sys.stderr)
-    ret = mx._run([exe, *cmd[1:]], cwd=str(path), env=env)
-    _after_agent(tool, model, fresh, effort, ret, lambda c: mx._run([exe, *c[1:]], cwd=str(path), env=env))
-
-
-def open_project(project_path: Path, model: str, *, fresh: bool = False,
-                 tool: str = DEFAULT_TOOL, effort: str = "", update_answer: bool | None = None) -> None:
-    """Launch the selected AI tool for a project (Claude Code by default).
-
-    For Claude Code:
-
-    By default tries `--continue` first (resume the previous session),
-    then, only if the project has saved sessions, `--resume` (Claude's
-    interactive session picker, which `--continue` may ask for when
-    several sessions exist), and finally a fresh launch.
-    When `fresh=True`, skip `--continue` entirely so the conversation
-    starts with no history.
-    macOS: `--continue` is tried only when `_mac_has_claude_sessions()` says the
-    project may have sessions (conservative), else Claude starts once, fresh.
-    Windows: `_open_project_win` / `maude_exe.run_windows` apply the same rule
-    with `has_claude_sessions()`; a failed `--continue` is retried once without it.
-    """
-    if IS_WIN:  # no chdir: the TUI must not hold the folder (delete would fail); children get cwd=
-        _open_project_win(project_path, model, fresh, tool, effort, update_answer)
-        return
-    os.chdir(project_path)
-    if tool != DEFAULT_TOOL:
-        _open_other_tool(tool, model, fresh, effort, update_answer)
-        return
-    if IS_MAC:
-        mac_offer("git")
-        mac_offer("gh")
-    st = claude_state()
-    if not os.access(st["exe"], os.X_OK) and not shutil.which(st["exe"]):  # not installed: offer the installer
-        if not ensure_claude(st["exe"]):
-            input("Press Enter to go back. ")
-            return
-        st = claude_state()
-    sync_perplexity()
-    seed_claude_json(own_key_env(claude_env_extra(st)[1], st["key"]))  # only what Maude adds, not the user's shell key
+    ctx["claude"]["exe"] = exe
+    if not tag or platform_allowed_in(tag, "perplexity", ctx["usage"]):
+        with _timed("sync_perplexity"):
+            sync_perplexity()
 
     def run(mode: str) -> int:
-        argv, env = claude_launch(st, model, effort, mode)
-        return subprocess.run(argv, check=False, env=env).returncode
+        argv, env = launch_spec(DEFAULT_TOOL, provider, model, tag, fresh, ctx, mode)
+        own = env.get("ANTHROPIC_API_KEY")  # pre-approve only keys Maude itself supplies, never one from the shell
+        if own and (own == _DUMMY_API_KEY or (provider == "anthropic" and own == ctx["keys"].get("anthropic"))):
+            seed_claude_json({"ANTHROPIC_API_KEY": own})
+        if os.environ.get("MAUDE_STEP_TIMING") == "1":
+            print(f"Maude timing: starting {argv[0]} at {time.strftime('%H:%M:%S')}", file=sys.stderr)
+        return _spawn(argv, env, path)
 
-    if fresh or (IS_MAC and not _mac_has_claude_sessions(project_path, claude_launch(st, model, effort)[1])):
-        run("")  # mac: no session, so --continue would only fail and start claude twice
+    first = "continue"
+    if fresh:
+        first = ""
+    elif IS_WIN:  # --continue only when there is a session: otherwise it fails and Claude starts twice
+        with _timed("session check"):
+            first = "continue" if mx.has_claude_sessions(str(path), launch_spec(DEFAULT_TOOL, provider, model, tag, fresh, ctx)[1]) else ""
+    elif IS_MAC and not _mac_has_claude_sessions(path, launch_spec(DEFAULT_TOOL, provider, model, tag, fresh, ctx)[1]):
+        first = ""  # no session, so --continue would only fail and start claude twice
+    ret = run(first)
+    if first == "continue" and ret != 0:
+        if not IS_WIN and _has_claude_sessions(path):
+            ret = run("resume")
+        if ret != 0:
+            run("")
+
+
+def _open_other(path: Path, tool: str, model: str, fresh: bool, provider: str, tag: str | None, ctx: dict,
+                update_answer: bool | None) -> None:
+    exe = _agent_exe(tool, update_answer)
+    if not exe:  # _agent_exe said why (declined, failed, not found)
+        input("Press Enter to go back. ")
         return
-    ret = run("continue")
-    if ret != 0 and _has_claude_sessions(project_path):
-        ret = run("resume")
-    if ret != 0:
-        run("")
+    argv, env = launch_spec(tool, provider, model, tag, fresh, ctx)
+    argv = [exe, *argv[1:]]
+    if tool == "Kiro CLI" and not IS_WIN and subprocess.run([exe, "whoami"], capture_output=True, env=env).returncode != 0:
+        # Interop is off in the sandbox, so a browser cannot open: use the device code flow.
+        subprocess.run([exe, "login", "--use-device-flow"], check=False, env=env)
+    if IS_WIN:
+        print(mx.banner_text(str(path), HAS_SANDBOX))
+    if os.environ.get("MAUDE_STEP_TIMING") == "1":
+        print(f"Maude timing: starting {exe} at {time.strftime('%H:%M:%S')}", file=sys.stderr)
+    ret = _spawn(argv, env, path)
+    _after_agent(tool, model, fresh, ret,
+                 lambda: _spawn([exe, *launch_spec(tool, provider, model, tag, True, ctx)[0][1:]], env, path))
+
+
+def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: str = DEFAULT_TOOL,
+                 provider: str = "login", tag: str | None = None, update_answer: bool | None = None) -> str:
+    """Launch the selected AI tool for a project. Returns "" when it started (or the user went back), else the
+    Settings page to open ("workhome", a platform id or "custom") because the launch was refused: the project has
+    no tag, the Work/Home ticks do not allow the agent or provider for the tag, or a key is missing. This check is
+    done here again, whatever the caller checked.
+
+    The environment of the child is built by launch_spec: scrub_env of ours, so only the provider's platform (and
+    perplexity when the tag allows it) keeps its variables.
+
+    Claude Code: `--continue` first (resume the previous session), then, only if the project has saved sessions,
+    `--resume`, and finally a fresh launch. fresh=True skips `--continue`. macOS: `--continue` only when
+    `_mac_has_claude_sessions()` says there may be sessions. Windows: `mx.has_claude_sessions()`, and a failed
+    `--continue` is retried once without it."""
+    ctx = launch_context()
+    if tag not in USAGE_MODES:
+        msg, page = "This project is not Home or Work yet. Choose one first.", ""
+    else:
+        msg, page = launch_block(tool, provider, tag, ctx)
+    if msg:
+        print(msg)
+        _pause("Press Enter to go back. ")
+        return page
+    if IS_WIN:  # no chdir: the TUI must not hold the folder (delete would fail); children get cwd=
+        clear = getattr(mx, "clear_screen", None)
+        if clear:  # a clean screen for this open (no-op unless a real console)
+            clear()
+        with _timed("offer_git"):
+            mx.offer_git()
+        with _timed("offer_gh"):
+            mx.offer_gh()
+        if tool == DEFAULT_TOOL:
+            print(mx.banner_text(str(project_path), HAS_SANDBOX))
+    else:
+        os.chdir(project_path)
+        if IS_MAC:
+            mac_offer("git")
+            mac_offer("gh")
+    if tool == DEFAULT_TOOL:
+        _open_claude(project_path, model, fresh, provider, tag, ctx)
+    else:
+        _open_other(project_path, tool, model, fresh, provider, tag, ctx, update_answer)
+    return ""
 
 
 SANDBOX_CLAUDE_INSTALL = "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"
@@ -2695,19 +2866,10 @@ def remember_model(agent: str, model: str) -> None:
         save_agent_model(agent, model)
 
 
-def read_effort() -> str:
-    return read_model_effort()[1]
-
-
 def save_model(name: str) -> None:
     """Save Claude Code's model (maude-model): an alias, a claude-* id or auto. Other agents: save_agent_model."""
     if name == MODEL_AUTO or claude_model_ok(name):
-        _save_model_effort(name, read_effort())
-
-
-def save_effort(effort: str) -> None:
-    if effort == "" or effort in EFFORTS:
-        _save_model_effort(read_model(), effort)
+        _save_model_effort(name, "")  # an old ",<effort>" suffix is dropped
 
 
 def read_tool() -> str:
@@ -2726,12 +2888,13 @@ def features(github: bool, outside: bool) -> str:
 
 
 def soft_delete(project_path: Path) -> None:
-    """Move project to .deleted/."""
+    """Move project to .deleted/ and forget its Home/Work record."""
     DELETED_DIR.mkdir(parents=True, exist_ok=True)
     dest = DELETED_DIR / project_path.name
     if dest.exists():
         shutil.rmtree(dest)
     shutil.move(str(project_path), dest)
+    forget_project(project_path)
 
 
 # ── Git Setup Wizard helpers ──────────────────────────────────────────────
@@ -5148,8 +5311,9 @@ class SSHKeyUnlockScreen(ModalScreen[None]):
         self.dismiss(None)
 
 
-class NewProjectScreen(ModalScreen[Optional[str]]):  # not `str | None`: evaluated at runtime, Python 3.9 fails
-    """Prompt for a new project name."""
+class NewProjectScreen(ModalScreen[Optional[tuple]]):  # not `X | None`: evaluated at runtime, Python 3.9 fails
+    """Prompt for a new project name and for Home or Work (nothing preselected, Create stays off until one is chosen).
+    Dismisses with (name, "home" | "work"), or None."""
 
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
@@ -5161,15 +5325,24 @@ class NewProjectScreen(ModalScreen[Optional[str]]):  # not `str | None`: evaluat
             yield Label("New Project", id="new-title")
             yield Label("Spaces are replaced with hyphens automatically.", id="new-sub")
             yield Input(placeholder="project-name", id="new-input")
+            yield Label("Is this project for Home or Work?", id="new-sub2")
+            with RadioSet(id="new-tag"):
+                yield RadioButton("Home")
+                yield RadioButton("Work")
             with Horizontal(id="new-buttons"):
-                yield Button("Create", variant="success", id="btn-create")
+                yield Button("Create", variant="success", id="btn-create", disabled=True)
                 yield Button("Cancel", variant="primary", id="btn-cancel")
+
+    @on(RadioSet.Changed, "#new-tag")
+    def tag_chosen(self) -> None:
+        self.query_one("#btn-create", Button).disabled = False
 
     @on(Button.Pressed, "#btn-create")
     def create(self) -> None:
-        raw = self.query_one("#new-input", Input).value.strip()
-        name = slugify(raw)
-        self.dismiss(name if name else None)
+        idx = self.query_one("#new-tag", RadioSet).pressed_index
+        name = slugify(self.query_one("#new-input", Input).value.strip())
+        if idx in (0, 1) and name:
+            self.dismiss((name, USAGE_MODES[idx]))
 
     @on(Button.Pressed, "#btn-cancel")
     def cancel(self) -> None:
@@ -5177,7 +5350,73 @@ class NewProjectScreen(ModalScreen[Optional[str]]):  # not `str | None`: evaluat
 
     @on(Input.Submitted)
     def submitted(self) -> None:
-        self.create()
+        if not self.query_one("#btn-create", Button).disabled:
+            self.create()
+
+
+class HomeWorkScreen(ModalScreen[Optional[str]]):
+    """Ask whether a project is Home or Work. Dismisses with "home", "work" or None (Cancel: nothing is stored, a
+    project without a tag is asked again at the next open)."""
+
+    AUTO_FOCUS = "#btn-home"
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+
+    def __init__(self, name: str, current: str | None = None) -> None:
+        super().__init__()
+        self.project_name = name
+        self.current = current
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def compose(self) -> ComposeResult:
+        with Container(id="confirm-box"):
+            yield Label(Text("Is '%s' a Home or a Work project?" % self.project_name if not self.current else
+                             "Change '%s' (now %s) to:" % (self.project_name, self.current.capitalize())),
+                        id="confirm-title")
+            yield Label("Home and Work allow different agents and platforms (Settings > Work/Home). "
+                        "Press t on a project to change this later.", id="confirm-sub")
+            with Horizontal(id="confirm-buttons"):
+                yield Button("Home", variant="primary", id="btn-home")
+                yield Button("Work", variant="primary", id="btn-work")
+                yield Button("Cancel", id="btn-no")
+
+    @on(Button.Pressed, "#btn-home")
+    def home(self) -> None:
+        self.dismiss("home")
+
+    @on(Button.Pressed, "#btn-work")
+    def work(self) -> None:
+        self.dismiss("work")
+
+    @on(Button.Pressed, "#btn-no")
+    def no(self) -> None:
+        self.dismiss(None)
+
+
+class NoticeScreen(ModalScreen[None]):
+    """A one-time message with an OK button."""
+
+    AUTO_FOCUS = "#btn-ok"
+    BINDINGS = [Binding("escape", "ok", show=False)]
+
+    def __init__(self, text: str) -> None:
+        super().__init__()
+        self.text = text
+
+    def compose(self) -> ComposeResult:
+        with Container(id="confirm-box"):
+            yield Label("Home and Work", id="confirm-title")
+            yield Label(Text(self.text), id="confirm-sub")
+            with Horizontal(id="confirm-buttons"):
+                yield Button("OK", variant="primary", id="btn-ok")
+
+    def action_ok(self) -> None:
+        self.dismiss(None)
+
+    @on(Button.Pressed, "#btn-ok")
+    def ok(self) -> None:
+        self.dismiss(None)
 
 
 class GitSetupWizard(ModalScreen[bool]):
@@ -6543,12 +6782,12 @@ class MaudeApp(App):
         height: auto;
     }
 
-    /* three pickers share the sidebar width: agent | model | thinking (label width + 4 each) */
-    #pick-row #agent-col  { width: 22; }
-    #pick-row #model-col  { width: 13; }
-    #pick-row #effort-col { width: 10; }
+    /* three pickers share the sidebar width: agent | provider | model (label width + 4 each) */
+    #pick-row #agent-col    { width: 17; }
+    #pick-row #provider-col { width: 15; }
+    #pick-row #model-col    { width: 13; }
 
-    /* greyed-out choices: agents not allowed outside the sandbox, Thinking when the agent has none */
+    /* greyed-out choices: agents and providers that Home or Work do not allow */
     RadioButton:disabled, RadioSet:disabled > RadioButton {
         color: #5a5050;
         text-style: none;
@@ -6599,20 +6838,20 @@ class MaudeApp(App):
         margin-bottom: 0;
     }
 
-    #agent-label, #model-label, #effort-label {
+    #agent-label, #provider-label, #model-label {
         color: #d4a0a0;
         text-style: bold;
         margin-bottom: 0;
     }
 
-    #agent-select, #model-select, #effort-select {
+    #agent-select, #provider-select, #model-select {
         background: #242424;
         border: none;
         padding: 0;
         height: auto;
     }
 
-    #agent-select:focus-within, #model-select:focus-within, #effort-select:focus-within {
+    #agent-select:focus-within, #provider-select:focus-within, #model-select:focus-within {
         background: #2a2424;
     }
 
@@ -6787,8 +7026,8 @@ class MaudeApp(App):
         margin: 0 1;
     }
 
-    /* Modal: new project */
-    NewProjectScreen {
+    /* Modal: new project, Home or Work, notice */
+    NewProjectScreen, HomeWorkScreen, NoticeScreen {
         align: center middle;
     }
 
@@ -6812,7 +7051,18 @@ class MaudeApp(App):
     }
 
     #new-input {
+        margin-bottom: 1;
+    }
+
+    #new-sub2 {
+        color: #c09898;
+    }
+
+    #new-tag {
         margin-bottom: 2;
+        height: auto;
+        border: none;
+        background: #242424;
     }
 
     #new-buttons {
@@ -7150,33 +7400,44 @@ class MaudeApp(App):
         Binding("enter", "open_selected", "Open", show=True),
         Binding("n",     "new_project",   "New",  show=True),
         Binding("d",     "delete_selected","Delete",show=True),
+        Binding("t",     "change_tag",    "Home/Work", show=True),
         Binding("q",     "quit_to_shell", "Quit", show=True),
     ]
 
     def __init__(self, select: str = "", model: str = "") -> None:
-        """select: Windows/macOS only. Folder (outside the share) preselected in the list, with the
-        outside-the-sandbox warning shown; it is listed even if it is not in the registry.
+        """select: a folder to preselect in the list. Windows/macOS: a folder outside the share (listed even if it is not
+        in the registry, with the outside-the-sandbox warning); sandbox: a project folder in the share.
         model: optional Claude Code model (alias, claude-* id or auto) to preselect with Claude Code (ignored when
-        Claude Code is not allowed here or the model is not acceptable for it)."""
+        the model is not acceptable for it)."""
         super().__init__()
-        self._select = os.path.realpath(select) if ((IS_WIN or IS_MAC) and select) else ""
-        self._extra: tuple = (self._select,) if self._select else ()
+        self._select = os.path.realpath(select) if select else ""
+        native = bool(IS_WIN or IS_MAC)
+        self._extra: tuple = (self._select,) if (self._select and native) else ()
         self._bar_on = False  # the warning bar (#win-warning) is active
         self._settings = load_settings()
+        self._usage = load_usage(self._settings)
+        self._custom = load_custom(self._settings)
+        self._tag: str | None = None  # Home/Work tag of the highlighted project (None = untagged or none)
         self._cfg = load_models_config()  # read once; again only when the daily refresh has written a new file
         saved_tool = read_tool()
-        claude_model, self._effort = read_model_effort()
-        if model and agent_allowed(DEFAULT_TOOL, self._settings) \
-                and model in [i for _, i in agent_models(DEFAULT_TOOL, self._cfg)]:
+        claude_model = read_model()
+        if model and model in [i for _, i in agent_models(DEFAULT_TOOL, self._cfg)]:
             # `maude.exe --model X`: Claude Code with that model, remembered like a click
             self._tool, self._model = DEFAULT_TOOL, resolve_model(DEFAULT_TOOL, model, cfg=self._cfg)
             if self._model == model:
                 save_tool(self._tool)
                 save_model(self._model)
-        else:  # the restriction may put us on Kiro CLI for THIS session only: nothing is written
-            self._tool, self._model = initial_selection(saved_tool, claude_model, read_agent_models(),
-                                                        self._settings, cfg=self._cfg)
-        self._forced = self._tool != read_tool()
+        else:
+            self._tool, self._model = initial_selection(saved_tool, claude_model, read_agent_models(), cfg=self._cfg)
+        hint = "login"
+        try:  # the Claude backend in use today is the provider to start on
+            cs = claude_state()
+            hint = detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], cs["parked"], bool(cs["key"]), cs["aws"]) or "login"
+        except Exception:
+            pass
+        self._tool, self._provider = valid_choice(None, self._tool, hint if self._tool == DEFAULT_TOOL else "login",
+                                                  self._usage, self._custom)
+        self._migration = migrate_workhome(lambda: [p["path"] for p in list_projects(self._extra)] + [f for f in plat_outside_projects() if os.path.isdir(f)])
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -7196,10 +7457,16 @@ class MaudeApp(App):
                 with Horizontal(id="pick-row"):
                     with Vertical(classes="opt-col", id="agent-col"):
                         yield Label("Agent", id="agent-label")
+                        ok_agents = allowed_agents(None, self._usage, self._custom)
                         with RadioSet(id="agent-select"):
                             for t in AGENTS:
-                                yield RadioButton(agent_display(t), value=(t == self._tool),
-                                                  disabled=not agent_allowed(t, self._settings))
+                                yield RadioButton(agent_display(t), value=(t == self._tool), disabled=t not in ok_agents)
+                    with Vertical(classes="opt-col", id="provider-col"):
+                        yield Label("Provider", id="provider-label")
+                        # A fixed pool, one button per provider id: shown, hidden or greyed out by _fill_providers.
+                        with RadioSet(id="provider-select"):
+                            for pid in PROVIDER_IDS:
+                                yield RadioButton(PROVIDER_LABELS[pid], value=(pid == self._provider))
                     with Vertical(classes="opt-col", id="model-col"):
                         yield Label("Model", id="model-label")
                         # A fixed pool of buttons: relabelled (and hidden when unused) whenever the agent changes,
@@ -7212,11 +7479,6 @@ class MaudeApp(App):
                                     yield RadioButton(Text(lab), value=(mid == self._model))
                                 else:
                                     yield RadioButton("-", disabled=True)
-                    with Vertical(classes="opt-col", id="effort-col"):
-                        yield Label("Thinking", id="effort-label")
-                        with RadioSet(id="effort-select", disabled=self._tool not in EFFORT_AGENTS):
-                            for e in EFFORT_LABELS:
-                                yield RadioButton(e, value=(e == (self._effort or "auto")))
                 yield Static("─" * 28, id="divider3")
                 # One column of one-line checkboxes (box to the left of the label), boxes aligned.
                 yield Checkbox("Clear History", value=False, id="fresh-context")
@@ -7258,13 +7520,16 @@ class MaudeApp(App):
         warn = self.query_one("#win-warning", Static)
         warn.display = False
         self._fill_models()  # hides the unused buttons of the Model pool
+        self._fill_providers()  # hides the providers this agent cannot use, greys out the ones Home/Work forbid
         start_models_refresh(lambda: self.call_from_thread(self._reload_models))  # daily list refresh, on a thread
         self._refresh_table()
-        if self._select:
+        if self._select and (IS_WIN or IS_MAC):
             self._bar_on = True
             warn.display = True
             found = self._select_project(Path(self._select))  # Enter sentence only if that row has the cursor
             self._update_bar(self._select if found else None)
+        elif self._select:  # sandbox: an untagged folder opened from the shell or Explorer
+            self._select_project(Path(self._select))
         self.query_one("#projects-table", DataTable).focus()
         # Sync the model RadioSet's keyboard cursor with the actually-
         # pressed (saved) model. Textual tracks the cursor and the
@@ -7277,11 +7542,22 @@ class MaudeApp(App):
         # operation needs it). Defer until after the first refresh so the
         # main UI is visible underneath.
         self.call_after_refresh(self._maybe_prompt_ssh_unlock)
+        self.call_after_refresh(self._maybe_notice)
+
+    def _maybe_notice(self) -> None:
+        """The one-time Home/Work message (marker "workhome_notice" in settings.json), on every platform."""
+        st = load_settings()
+        if st.get("workhome_notice") == 1:
+            return
+        self.push_screen(NoticeScreen(workhome_notice_text(self._migration)))
+        st = dict(st)
+        st["workhome_notice"] = 1
+        save_settings(st)
 
     def _sync_model_cursor(self) -> None:
         self._sync_cursor("#model-select", tuple(i for _, i in self._model_entries), self._model)
         self._sync_cursor("#agent-select", AGENTS, self._tool)
-        self._sync_cursor("#effort-select", EFFORT_LABELS, self._effort or "auto")
+        self._sync_cursor("#provider-select", PROVIDER_IDS, self._provider)
 
     def _sync_cursor(self, sel: str, items: tuple, value: str) -> None:
         try:
@@ -7337,17 +7613,19 @@ class MaudeApp(App):
     def _refresh_table(self) -> None:
         table = self.query_one("#projects-table", DataTable)
         table.clear(columns=True)
-        table.add_columns("  Project", "Last modified", "Features")
+        table.add_columns("  Project", "Last modified", "Home/Work", "Features")
         now = time.time()
         projs = list_projects(self._extra)
+        tags = load_projects()
+        word = lambda q: {"home": "Home", "work": "Work"}.get(tags.get(_project_key(q["path"]), {}).get("tag"), "?")
         # Windows: one rule row between the no-sandbox and the share group.
         sep_at = next((i for i in range(1, len(projs))
                        if projs[i - 1]["outside"] and not projs[i]["outside"]), None)
         for n, proj in enumerate(projs):
             if n == sep_at:
                 w = [max(len(c) for c in col) for col in zip(
-                    ("  Project", "Last modified", "Features"),
-                    *((f"  {q['label']}", q["modified"], features(q["github"], q["outside"]) or "·") for q in projs))]
+                    ("  Project", "Last modified", "Home/Work", "Features"),
+                    *((f"  {q['label']}", q["modified"], word(q), features(q["github"], q["outside"]) or "·") for q in projs))]
                 table.add_row(*(Text("─" * x, style="dim") for x in w), key=SEP_KEY)
             age = now - proj["mtime"] if proj["mtime"] else float("inf")
             if age < 86400:            # today
@@ -7366,6 +7644,7 @@ class MaudeApp(App):
             table.add_row(
                 Text(f"  {proj['label']}", style=name_style),
                 Text(proj["modified"],    style=time_style),
+                Text(word(proj), style="#d4a0a0" if word(proj) != "?" else "#c0a060"),
                 Text(feats or "·", style="#72c09a" if feats else "#504040"),
                 key=str(proj["path"]),
             )
@@ -7392,6 +7671,8 @@ class MaudeApp(App):
             self._last_row = row
             self._clicked = False  # a click on a normal row must not steer the next key press
             self._update_bar(event.row_key.value if event.row_key is not None else None)
+            if event.row_key is not None:
+                self._apply_project(event.row_key.value)
             return
         down = getattr(self, "_clicked", False) or row >= last
         self._clicked = False
@@ -7415,6 +7696,21 @@ class MaudeApp(App):
         path = self._selected_project()
         if path:
             self.push_screen(ConfirmDeleteScreen(path.name, self._is_outside(path)), self._on_confirm_delete)
+
+    def action_change_tag(self) -> None:
+        path = self._selected_project()
+        if path:
+            tag = project_tag(path)
+            self.push_screen(HomeWorkScreen(path.name, tag), lambda t: self._set_tag(path, t))
+
+    def _set_tag(self, path: Path, tag: str | None) -> None:
+        """Store a new tag (None = Cancel: nothing changes) and show the project's choice under it."""
+        if tag not in USAGE_MODES:
+            return
+        save_project(path, tag=tag)
+        self._refresh_table()
+        self._select_project(path)
+        self._apply_project(str(path), notify_snap=True)
 
     def action_quit_to_shell(self) -> None:
         self.exit()
@@ -7534,6 +7830,7 @@ class MaudeApp(App):
     def _on_creds_updated(self, saved: bool) -> None:
         if saved:
             self.notify("Credentials saved.")
+        self.apply_policy()
 
     @on(Button.Pressed, "#btn-github")
     def btn_setup_git(self) -> None:
@@ -7658,7 +7955,14 @@ class MaudeApp(App):
             return
         self._model = new
         remember_model(self._tool, new)  # Claude Code: maude-model; the other agents: agent-models.json
+        self._save_selection()
         self.query_one("#projects-table", DataTable).focus()
+
+    def _save_selection(self) -> None:
+        """The pickers of a tagged project are saved with it (agent, provider, model)."""
+        path = self._selected_project()
+        if path and project_tag(path) in USAGE_MODES:
+            save_project(path, agent=self._tool, provider=self._provider, model=self._model)
 
     def _reload_models(self) -> None:
         """The daily refresh wrote a new models-default.json: use it (the selection stays if it is still listed)."""
@@ -7687,46 +7991,86 @@ class MaudeApp(App):
                     b.display, b.disabled, b.value = False, True, False
         rs._pressed_button = buttons[idx]  # type: ignore[attr-defined]
         self._sync_cursor("#model-select", tuple(ids), self._model)
-        self.query_one("#effort-select", RadioSet).disabled = self._tool not in EFFORT_AGENTS
+
+    def _fill_providers(self) -> None:
+        """Show the providers of the current agent: the ones it cannot use are hidden, the ones Home or Work (the
+        tag of the highlighted project; untagged = either) do not allow are greyed out. Nothing is saved here."""
+        avail = AGENT_PROVIDERS.get(self._tool, ())
+        rs = self.query_one("#provider-select", RadioSet)
+        buttons = list(rs.query(RadioButton))
+        with rs.prevent(RadioButton.Changed):
+            for pid, b in zip(PROVIDER_IDS, buttons):
+                b.display = pid in avail
+                b.disabled = pid not in avail or bool(provider_block(self._tool, pid, self._tag, self._usage, self._custom))
+                b.value = pid == self._provider
+        if self._provider in PROVIDER_IDS:
+            rs._pressed_button = buttons[PROVIDER_IDS.index(self._provider)]  # type: ignore[attr-defined]
+        self._sync_cursor("#provider-select", PROVIDER_IDS, self._provider)
+
+    def _fill_agents(self) -> None:
+        """Grey out the agents that Home or Work do not allow."""
+        ok = allowed_agents(self._tag, self._usage, self._custom)
+        for a, b in zip(AGENTS, self.query_one("#agent-select", RadioSet).query(RadioButton)):
+            b.disabled = a not in ok
+
+    def _show_selection(self, agent: str, provider: str, model: str) -> None:
+        """Show (agent, provider, model) in the three columns. Nothing is saved."""
+        self._tool, self._provider = agent, provider
+        self._model = resolve_model(agent, model, cfg=self._cfg)
+        self._press("#agent-select", AGENTS, agent)
+        self._fill_agents()
+        self._fill_providers()
+        self._fill_models()
+
+    def _apply_project(self, key: str, notify_snap: bool = False) -> bool:
+        """The highlighted project sets the tag and, when it has one, its saved agent, provider and model (a choice
+        that Home/Work no longer allow is shown as the nearest allowed one, never written back). An untagged project
+        keeps the current choice and shows what either mode allows. True when the shown choice differs from the
+        project's stored one (so the caller must not launch without telling the user)."""
+        if not self.query("#agent-select"):  # a late row event while the app is closing: nothing to show
+            return False
+        rec = load_projects().get(_project_key(key), {})
+        self._tag = rec.get("tag") if rec.get("tag") in USAGE_MODES else None
+        agent = rec.get("agent") if rec.get("agent") in AGENTS else self._tool
+        provider = rec.get("provider") or (self._provider if agent == self._tool else "login")
+        model = rec.get("model") or (self._model if agent == self._tool else recall_model(agent))
+        a, p = valid_choice(self._tag, agent, provider, self._usage, self._custom)
+        snapped = (a, p) != (agent, provider) and bool(rec.get("agent") or rec.get("provider"))
+        if a != agent:
+            model = recall_model(a)
+        self._show_selection(a, p, model)
+        if snapped and notify_snap:
+            self.notify("%s with %s is not allowed for %s: showing %s with %s. Check it and press Open."
+                        % (agent_display(agent), PROVIDER_LABELS.get(provider, provider), (self._tag or "").capitalize(),
+                           agent_display(a), PROVIDER_LABELS.get(p, p)), severity="warning", timeout=10)
+        return snapped
+
+    def apply_policy(self) -> None:
+        """Public: re-read the Work/Home ticks and the Custom endpoint (Settings changed them) and show the
+        highlighted project's choice again."""
+        self._settings = load_settings()
+        self._usage = load_usage(self._settings)
+        self._custom = load_custom(self._settings)
+        path = self._selected_project()
+        if path:
+            self._apply_project(str(path), notify_snap=True)
+        else:
+            self._tag = None
+            self._show_selection(*valid_choice(None, self._tool, self._provider, self._usage, self._custom), self._model)
 
     def _switch_agent(self, new: str, press: bool = True, persist: bool = True) -> None:
-        """Select an agent and show its models. The model is the one used last with it (Claude Code: maude-model),
-        else the current one if the new agent lists it too, else its default. persist=False (the restriction
-        moved us) writes nothing, so the user's own choice comes back when the restriction is lifted."""
+        """Select an agent and show its models and providers. The model is the one used last with it (Claude Code:
+        maude-model), else the current one if the new agent lists it too, else its default. The provider stays when
+        the new agent has it and Home/Work allow it, else the first allowed one."""
         self._tool = new
         if persist:
             save_tool(new)
         self._model = resolve_model(new, self._model, recall_model(new), cfg=self._cfg)
+        self._tool, self._provider = valid_choice(self._tag, new, self._provider, self._usage, self._custom)
         if press:
             self._press("#agent-select", AGENTS, new)
+        self._fill_providers()
         self._fill_models()
-
-    def apply_agent_restrictions(self) -> None:
-        """Public: re-read ~/.maude/settings.json (native_only_approved) and refresh the Agent column. Outside the
-        sandbox with native_only_approved on, every agent except Kiro CLI and GitHub Copilot CLI is greyed out
-        (disabled, not hidden); if the selected agent is one of them the selection moves to Kiro CLI for this
-        session (the saved choice is not overwritten). Turning it off enables everything and goes back to the
-        saved agent. Inside the sandbox it changes nothing. Settings no longer has a control for this key."""
-        self._settings = load_settings()
-        for a, b in zip(AGENTS, self.query_one("#agent-select", RadioSet).query(RadioButton)):
-            b.disabled = not agent_allowed(a, self._settings)
-        saved = read_tool()
-        want = restrict_agent(saved, self._settings)  # the user's own choice, unless forbidden now
-        self._forced = want != saved
-        if want != self._tool:
-            self._switch_agent(want, persist=False)
-            if self._forced:
-                self.notify(f"Only {' and '.join(NATIVE_APPROVED_AGENTS)} may run outside the sandbox; using {want}")
-
-    @on(RadioSet.Changed, "#effort-select")
-    def effort_changed(self, event: RadioSet.Changed) -> None:
-        label = str(event.pressed.label)
-        new = "" if label == "auto" else label
-        if new == self._effort:
-            return
-        self._effort = new
-        save_effort(new)
-        self.query_one("#projects-table", DataTable).focus()
 
     @on(RadioSet.Changed, "#agent-select")
     def agent_changed(self, event: RadioSet.Changed) -> None:
@@ -7736,11 +8080,26 @@ class MaudeApp(App):
         new = AGENTS[idx]
         if new == self._tool:
             return
-        if not agent_allowed(new, self._settings):  # greyed out: cannot normally be clicked, never accept it
+        if new not in allowed_agents(self._tag, self._usage, self._custom):  # greyed out: never accept it
             self._press("#agent-select", AGENTS, self._tool)
             return
-        self._forced = False
         self._switch_agent(new, press=False)
+        self._save_selection()
+        self.query_one("#projects-table", DataTable).focus()
+
+    @on(RadioSet.Changed, "#provider-select")
+    def provider_changed(self, event: RadioSet.Changed) -> None:
+        idx = event.index
+        if not 0 <= idx < len(PROVIDER_IDS):
+            return
+        new = PROVIDER_IDS[idx]
+        if new == self._provider:  # echo of a programmatic update
+            return
+        if provider_block(self._tool, new, self._tag, self._usage, self._custom) or new not in AGENT_PROVIDERS[self._tool]:
+            self._press("#provider-select", PROVIDER_IDS, self._provider)  # greyed out: never accept it
+            return
+        self._provider = new
+        self._save_selection()
         self.query_one("#projects-table", DataTable).focus()
 
     def _press(self, sel: str, items: tuple, value: str) -> None:
@@ -7766,9 +8125,23 @@ class MaudeApp(App):
         # skip `claude --continue` — otherwise it errors ("No conversation to
         # continue"), flashes on screen, and only then falls back to a fresh
         # launch.
+        tag = project_tag(path)
+        if tag is None:  # untagged: ask Home or Work first (Cancel: do not open, ask again next time)
+            self.push_screen(HomeWorkScreen(path.name), lambda t: self._after_tag(path, fresh, t))
+            return
+        if self._apply_project(str(path)):  # the stored choice is not allowed (any more): never launch another one silently
+            self.notify("The saved choice is not allowed for %s any more. Check the agent and provider and press Open."
+                        % tag.capitalize(), severity="warning", timeout=10)
+            return
+        ctx = launch_context()
+        msg, page = launch_block(self._tool, self._provider, tag, ctx)
+        if msg:  # blocked by Work/Home, or a key is missing: say why and open Settings on the right page
+            self.notify(msg, severity="warning", timeout=10)
+            self.push_screen(CredsEntryScreen(page), lambda _s: self.apply_policy())
+            return
         pre = creds_gate_precheck()
-        if is_native() and self._tool != DEFAULT_TOOL:
-            pre = False  # the claude login says nothing about Kiro/OpenCode/Crush
+        if self._tool != DEFAULT_TOOL:
+            pre = False  # the claude login says nothing about the other agents; launch_block checked their keys
         if pre is None:  # Windows/macOS: `claude auth status` can take seconds, so ask it off the UI thread
             if getattr(self, "_checking_login", False):
                 return
@@ -7784,6 +8157,24 @@ class MaudeApp(App):
             self.run_worker(ask, thread=True)
             return
         self._gate_or_launch(path, fresh, bool(pre))
+
+    def _after_tag(self, path: Path, fresh: bool | None, tag: str | None) -> None:
+        """HomeWorkScreen answered for an untagged project. Cancel = do not open. The current choice is checked
+        against the new tag; if it is not allowed the nearest allowed one is shown and nothing is launched."""
+        if tag not in USAGE_MODES:
+            return
+        cur = (self._tool, self._provider)
+        a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom)
+        save_project(path, tag=tag, agent=a, provider=p,
+                     model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg))
+        self._refresh_table()
+        self._select_project(path)
+        self._apply_project(str(path))
+        if (a, p) != cur:
+            self.notify("That choice is not allowed for %s. Check the agent and provider and press Open."
+                        % tag.capitalize(), severity="warning", timeout=10)
+            return
+        self._launch_project(path, fresh=fresh)
 
     def _after_login_check(self, path: Path, fresh: bool | None, status) -> None:
         self._checking_login = False
@@ -7829,8 +8220,10 @@ class MaudeApp(App):
 
     def _run_project(self, path: Path, fresh: bool, update_answer: bool | None) -> None:
         with self.suspend():
-            open_project(path, self._model, fresh=fresh, tool=self._tool, effort=self._effort,
-                         update_answer=update_answer)
+            page = open_project(path, self._model, fresh=fresh, tool=self._tool, provider=self._provider,
+                                tag=project_tag(path), update_answer=update_answer)
+        if page:  # refused (Work/Home or a missing key): Settings on the page that fixes it
+            self.push_screen(CredsEntryScreen(page), lambda _s: self.apply_policy())
         # Auto-clear the checkbox after use — fresh-context is a one-shot
         # exception; the default is always to resume with history.
         if fresh:
@@ -7885,16 +8278,27 @@ class MaudeApp(App):
         table.focus()
         return index >= 0
 
-    def _on_new_project(self, name: str | None) -> None:
-        if not name:
+    def _on_new_project(self, result) -> None:
+        if not result:
             return
+        name, tag = result
         path = PROJECTS_DIR / name
         path.mkdir(parents=True, exist_ok=True)
         try:
             subprocess.run([git_exe() if IS_MAC else "git", "-C", str(path), "init", "--quiet"], check=False)
         except FileNotFoundError:  # Git for Windows / Command Line Tools missing
             self.notify("git not found: project created without git init", severity="warning")
+        cur = (self._tool, self._provider)
+        a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom)
+        save_project(path, tag=tag, agent=a, provider=p,
+                     model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg))
         self._refresh_table()
+        self._select_project(path)
+        self._apply_project(str(path))
+        if (a, p) != cur:
+            self.notify("The project is %s. Your agent or provider is not allowed there: check the choice and press Open."
+                        % tag.capitalize(), severity="warning", timeout=10)
+            return
         # A just-created project has no prior session, so launch fresh and
         # skip `claude --continue` (which would error + flash on screen).
         self._launch_project(path, fresh=True)
@@ -7909,6 +8313,7 @@ class MaudeApp(App):
             except OSError as e:  # the row stays, so keep it in _extra and keep the bar
                 self.notify(f"Could not remove '{path.name}': {e}", severity="error")
                 return
+            forget_project(path)
             self._extra = tuple(e for e in self._extra if _pkey(e) != _pkey(str(path)))
             if self._select and _pkey(self._select) == _pkey(str(path)):
                 self._bar_on = False  # the folder the bar is about is gone from the list
@@ -7938,9 +8343,11 @@ def run_wizard_only() -> int:
 
 
 def headless_open(args: list[str]) -> int:
-    """`maude.py --open <dir> [--fresh] [--model M]`: open a project with the saved agent, model and thinking level,
-    through open_project (the same code as the TUI's Open Project), without the TUI. Used by `maude <name>` and by
-    maude.exe's Explorer route into the sandbox. --model applies when it is valid for the saved agent."""
+    """`maude.py --open <dir> [--fresh] [--model M]`: open a project through open_project (the same code as the TUI's
+    Open Project), without the TUI, with the agent, provider and model saved for the project. Used by `maude <name>`
+    and by maude.exe's Explorer route into the sandbox. An untagged project (Home/Work not chosen yet), or a saved
+    choice that Home/Work no longer allow, starts the TUI with that folder selected instead, so the user picks.
+    --model applies to Claude Code when it is valid for it."""
     path, fresh, model = None, False, ""
     it = iter(args)
     for a in it:
@@ -7957,9 +8364,20 @@ def headless_open(args: list[str]) -> int:
         print(f"maude: not a folder: {path or ''}", file=sys.stderr)
         return 2
     migrate_default_mode()
-    tool, saved = initial_selection(read_tool(), read_model(), read_agent_models())
-    open_project(Path(os.path.realpath(path)), model if (model and model_ok(tool, model)) else saved,
-                 fresh=fresh, tool=tool, effort=read_effort())
+    folder = Path(os.path.realpath(path))
+    migrate_workhome(lambda: [p["path"] for p in list_projects()] + [f for f in plat_outside_projects() if os.path.isdir(f)])
+    rec = load_projects().get(_project_key(folder), {})
+    tag = rec.get("tag")
+    usage, custom = load_usage(), load_custom()
+    tool = rec.get("agent") if rec.get("agent") in AGENTS else read_tool()
+    tool = tool if tool in AGENTS else DEFAULT_TOOL
+    provider = rec.get("provider") or "login"
+    saved = rec.get("model") or recall_model(tool) or default_model(tool)
+    if tag not in USAGE_MODES or valid_choice(tag, tool, provider, usage, custom) != (tool, provider):
+        MaudeApp(select=str(folder)).run()
+        return 0
+    model = model if (model and tool == DEFAULT_TOOL and model_ok(tool, model)) else saved
+    open_project(folder, model, fresh=fresh, tool=tool, provider=provider, tag=tag)
     return 0
 
 

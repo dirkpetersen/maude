@@ -485,9 +485,9 @@ assert_eq "status: missing binary -> None" "None" "$(val status.missing)"
 assert_eq "status: timeout -> None" "None" "$(val status.timeout)"
 
 # hidden widgets: Settings, Update Maude, To Github and Setup Git(hub) are on everywhere now
-assert_eq "win hidden set" "#autostart,#btn-web" "$(val win.hidden)"
-assert_eq "mac hidden set" "#autostart,#btn-web" "$(val mac.hidden)"
-assert_eq "linux hides nothing" "" "$(val lin.hidden)"
+assert_eq "win hidden set" "#autostart,#btn-web,#perplexity" "$(val win.hidden)"
+assert_eq "mac hidden set" "#autostart,#btn-web,#perplexity" "$(val mac.hidden)"
+assert_eq "linux hides only the Perplexity box" "#perplexity" "$(val lin.hidden)"
 
 # login refresh-token rule (also the sandbox gate)
 assert_eq "login: valid token" "True" "$(val login.valid)"

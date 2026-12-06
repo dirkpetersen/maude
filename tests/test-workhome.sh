@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests/test-workhome.sh - the pure Work/Home helpers of light/maude.py: provider matrix and policy
-# (provider_block, allowed_agents, allowed_providers, valid_choice), ~/.maude/projects.json, the key scrub
+# (provider_block, allowed_agents, allowed_providers, valid_choice), ~/.maude/project-tags.json, the key scrub
 # (PLATFORM_ENV, scrub_env) and the tag migration (detect_claude_backend, migrate_tags).
 # Uses a mktemp HOME only (never the real ~/.maude).
 set -o errexit -o nounset -o pipefail
@@ -127,7 +127,7 @@ E = {'HOME': 'h', 'ZHIPU_API_KEY': 'z', 'ANTHROPIC_CUSTOM_HEADERS': 'x', 'CLAUDE
      'CLOUD_ML_REGION': 'r', 'GOOGLE_APPLICATION_CREDENTIALS': '/f'}
 sorted(scrub_env(E, set(PLATFORM_ENV)))")"
 
-# ── projects.json ──
+# ── project-tags.json ──
 assert_eq "no file: empty" "{}" "$(py 'load_projects()')"
 assert_eq "no tag yet" "None" "$(py "project_tag('$d/proj/a')")"
 assert_eq "save + read tag" "work" "$(py "save_project('$d/proj/a', tag='work'); project_tag('$d/proj/a')")"
@@ -135,17 +135,17 @@ assert_eq "second save merges fields" "{'tag': 'work', 'agent': 'Kiro CLI', 'pro
 assert_eq "the key is the realpath" "1" "$(ln -s "$d/proj/a" "$d/link"; py "save_project('$d/link', model='x'); len(load_projects())")"
 assert_eq "invalid tag and unknown field are ignored" "{'tag': 'work', 'agent': 'Kiro CLI', 'provider': 'login', 'model': 'x'}" "$(py "save_project('$d/proj/a', tag='both', color='red'); list(load_projects().values())[0]")"
 assert_eq "second project is separate" "2" "$(py "save_project('$d/proj/b', tag='home'); len(load_projects())")"
-assert_eq "projects.json mode is 0600" "600" "$(stat -c %a "$d/home/.maude/projects.json")"
+assert_eq "project-tags.json mode is 0600" "600" "$(stat -c %a "$d/home/.maude/project-tags.json")"
 assert_eq "file format has version 1" "1" "$(py "json.loads(PROJECTS_FILE.read_text())['version']")"
 assert_eq "forget removes one record" "(1, 'home')" "$(py "forget_project('$d/proj/a'); (len(load_projects()), project_tag('$d/proj/b'))")"
 assert_eq "forget of an unknown folder is fine" "True" "$(py "forget_project('$d/proj/none')")"
-printf 'not json{' > "$d/home/.maude/projects.json"
+printf 'not json{' > "$d/home/.maude/project-tags.json"
 assert_eq "corrupt file: empty, no exception" "{}" "$(py 'load_projects()')"
 assert_eq "save after a corrupt file works" "home" "$(py "save_project('$d/proj/a', tag='home'); project_tag('$d/proj/a')")"
-assert_eq "corrupt file kept as .bak" "not json{" "$(cat "$d/home/.maude/projects.json.bak")"
-printf '{"version": 1, "projects": {"k": {"tag": "evil", "agent": 5, "model": "m"}, "j": 3}}' > "$d/home/.maude/projects.json"
+assert_eq "corrupt file kept as .bak" "not json{" "$(cat "$d/home/.maude/project-tags.json.bak")"
+printf '{"version": 1, "projects": {"k": {"tag": "evil", "agent": 5, "model": "m"}, "j": 3}}' > "$d/home/.maude/project-tags.json"
 assert_eq "bad records are cleaned" "{'k': {'model': 'm'}, 'j': {}}" "$(py 'load_projects()')"
-printf '[1]' > "$d/home/.maude/projects.json"
+printf '[1]' > "$d/home/.maude/project-tags.json"
 assert_eq "wrong top-level type: empty" "{}" "$(py 'load_projects()')"
 
 # ── backend detection and tag migration ──

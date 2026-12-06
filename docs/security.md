@@ -30,6 +30,7 @@ The commands are in the [Maude Light README](https://github.com/dirkpetersen/mau
 - Maude passes `--permission-mode auto` (needs Claude Code 2.1.77 or newer; `maude update` keeps it current) and never a bypass flag outside the sandbox, whatever settings.json says. It never passes `--dangerously-skip-permissions`.
 - A folder outside the shared folder never opens in the sandbox. With the Explorer menu (or `maude.exe <folder>`) it opens the red Windows TUI with that folder preselected and a red warning that the AI agents have your full Windows user rights; you start it with Enter. `--windows` starts Claude Code there directly.
 - A folder inside the shared folder opens in the sandbox, unless you use `--windows`. If no Maude sandbox is installed, it does not start (exit code 2) unless you use `--windows`.
+- Home/Work decides which agents and providers a project may use, in every mode. Maude removes the keys of every platform that is not the provider of the launch before it starts the agent, so a Work key never reaches a Home agent. This is a guard against mistakes. It is not a barrier: the agent itself still runs with your user rights outside the sandbox.
 - Web UI, Git setup, credentials and update are hidden. They need the sandbox.
 - The red logo shows that you are in this mode. With a sandbox installed it also says "running outside the sandbox"; without one the caption is left out, because there is no sandbox to be outside of.
 
