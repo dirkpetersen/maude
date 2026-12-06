@@ -6480,6 +6480,18 @@ class MaudeApp(App):
         align: center middle;
     }
 
+    AgentUpdateScreen {
+        align: center middle;
+    }
+
+    AgentUpdateScreen #confirm-box {
+        border: solid #b87878;
+    }
+
+    AgentUpdateScreen #confirm-title {
+        color: #72c09a;
+    }
+
     #confirm-box {
         padding: 2 4;
         width: 60;

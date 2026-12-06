@@ -1736,6 +1736,7 @@ try:
             assert isinstance(app.screen, maude.AgentUpdateScreen) and not got, (app.screen, got)
             await wait_until(pilot, lambda: app.focused is not None and app.focused.id == "btn-yes")
             assert app.focused is not None and app.focused.id == "btn-yes", app.focused
+            assert app.screen.query_one("#confirm-box").region.x > 0, "dialog must be centered"
             assert "Check for a Codex update? (never checked)" in str(app.screen.query_one("#confirm-title").render())
             await pilot.press(key); await pilot.pause()
             await wait_until(pilot, lambda: got)
