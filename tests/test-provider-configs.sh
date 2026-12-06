@@ -33,9 +33,16 @@ assert_eq "opencode custom anthropic block: /v1 appended" "True" "$(py "
 a, e = opencode_launch('custom', 'claude-x', $ANT, '/k')
 b = json.loads(e['OPENCODE_CONFIG_CONTENT'])['provider']['maude-custom']
 a == ['--model', 'maude-custom/claude-x'] and b['npm'] == '@ai-sdk/anthropic' and b['options']['baseURL'] == 'https://gw.example.com/v1'")"
-assert_eq "opencode custom without model: no --model, no models" "True" "$(py "
-a, e = opencode_launch('custom', 'auto', {'type': 'openai', 'url': 'https://h/v1', 'model': ''}, '/k')
-a == [] and json.loads(e['OPENCODE_CONFIG_CONTENT'])['provider']['maude-custom']['models'] == {}")"
+assert_eq "opencode custom without a model refused" "refused" "$(py "
+try: opencode_launch('custom', 'auto', {'type': 'openai', 'url': 'https://h/v1', 'model': ''}, '/k')
+except ValueError as e: r = 'refused' if 'needs a model' in str(e) else str(e)
+r")"
+assert_eq "opencode custom key_file None refused" "refused" "$(py "
+try: opencode_launch('custom', 'm', $OAI, None)
+except ValueError: r = 'refused'
+r")"
+assert_eq "url with query or fragment refused" "['x', 'x', '']" "$(py "
+[('x' if opencode_url_error(u) else '') for u in ('https://h/v1?x=1', 'https://h/v1#f', 'https://h/v1')]")"
 assert_eq "opencode hostile url refused" "refused" "$(py "
 try: opencode_launch('custom', 'm', {'type': 'openai', 'url': 'https://h/v1\", \"x\": \"y', 'model': ''}, '/k')
 except ValueError: r = 'refused'
@@ -115,7 +122,11 @@ provider_models('Codex', 'openai', {'agents': {'Codex': {'providers': {'openai':
 assert_eq "provider_models: unknown agent/provider is empty" "[]" "$(py "provider_models('Nope', 'x') + provider_models('Codex', 'zzz')")"
 assert_eq "providers key does not break validation" "True" "$(py "validate_models_bytes(MODELS_FALLBACK_JSON.encode())")"
 assert_eq "models lists unchanged by providers map" "['auto', 'grok-4.7', 'grok-4.6', 'grok-4.5']" "$(py '[i for _,i in agent_models("Grok CLI")]')"
-assert_eq "OpenCode built-in ids are in the provider lists" "True" "$(py "
-all(a_ok for a_ok in [opencode_launch('openrouter', i, None, '/k')[0][1].startswith('openrouter/') for _, i in provider_models('OpenCode', 'openrouter')])")"
+assert_eq "every OpenCode provider-list id is valid and makes a --model argv" "True" "$(py "
+all(valid_model_id(i) and opencode_launch(p, i, None, '/k')[0] == ['--model', OC_PROVIDER_ID[p] + '/' + i] for p in OC_PROVIDER_ID for _, i in provider_models('OpenCode', p))")"
+assert_eq "provider_models skips a doc with a wrong version" "[]" "$(py "
+provider_models('Codex', 'zzz', {'version': 2, 'agents': {'Codex': {'providers': {'zzz': [{'label': 'x', 'id': 'gpt-x'}]}}}})")"
+assert_eq "provider_models accepts version 1" "[('x', 'gpt-x')]" "$(py "
+provider_models('Codex', 'zzz', {'version': 1, 'agents': {'Codex': {'providers': {'zzz': [{'label': 'x', 'id': 'gpt-x'}]}}}})")"
 
 suite_summary

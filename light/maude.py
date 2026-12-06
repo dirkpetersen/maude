@@ -2418,14 +2418,16 @@ def opencode_launch(provider: str, model: str, custom: dict | None, key_file) ->
     provider's key variable with value None (caller fills it). custom: the key is referenced as {file:<key_file>}."""
     if provider == "custom":
         kind, url, m = _custom_parts(custom, model)
-        kf = str(key_file)
+        if not m:
+            raise ValueError("custom endpoint needs a model")
+        kf = str(key_file) if key_file else ""
         if not kf or re.search(r"[\x00-\x1f}]", kf):
             raise ValueError("bad key file path")
         pid = CUSTOM_PROVIDER_ID
         block = {"npm": "@ai-sdk/anthropic" if kind == "anthropic" else "@ai-sdk/openai-compatible",
                  "name": "Custom endpoint",
                  "options": {"baseURL": _anthropic_base(url) if kind == "anthropic" else url, "apiKey": "{file:%s}" % kf},
-                 "models": {m: {"name": m}} if m else {}}
+                 "models": {m: {"name": m}}}
         cfg = {"enabled_providers": [pid], "disabled_providers": [], "provider": {pid: block}}
         env = {}
     elif provider in OC_PROVIDER_ID:
@@ -2519,6 +2521,8 @@ def provider_models(agent: str, provider: str, cfg: dict | None = None) -> list[
                                           _read_json(MODELS_USER_FILE)]
     out = []
     for doc in docs:
+        if isinstance(doc, dict) and "version" in doc and (type(doc["version"]) is not int or doc["version"] != CONFIG_VERSION):
+            continue
         try:
             raw = doc["agents"][agent]["providers"][provider]
         except (KeyError, TypeError):
@@ -4623,6 +4627,8 @@ def opencode_url_error(url: str) -> str:
         return "The endpoint URL must start with https:// (or http:// for localhost)."
     if "@" in u.netloc:
         return "The endpoint URL must not contain user:password@ (use the API key field)."
+    if u.query or u.fragment:
+        return "Please enter the URL without ? or #."
     if u.scheme == "http" and host not in ("localhost", "127.0.0.1", "::1"):
         return "http:// is only allowed for localhost, 127.0.0.1 and [::1]; use https://."
     return ""
