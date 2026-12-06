@@ -175,7 +175,7 @@ try:
             assert [l for l, _ in maude.agent_models("Perplexity CLI")] == ["auto", "sonar", "sonar pro", "reasoning", "deep res"]
             assert maude.AGENT_PROVIDERS["Perplexity CLI"] == ("perplexity",)
             dis = lambda:[back(str(b.label)) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
-            assert dis() == ["Perplexity CLI"], dis()                    # the union allows every agent but Perplexity CLI (Work-only agent, Home-only platform tick by default)
+            assert dis() == [], dis()                                    # the union allows every agent (Perplexity CLI: Work agent tick, Perplexity platform ticked for Work)
             assert get_on() == {"#agent-select": ["Claude Code"], "#model-select": ["opus"]}, get_on()
             assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("login", "anthropic", "bedrock", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai", "custom")
             assert [str(b.label) for b in app.query_one("#provider-select").query(RadioButton)] == \

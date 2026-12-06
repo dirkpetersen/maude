@@ -862,7 +862,7 @@ USAGE_PLATFORMS = (("anthropic", "Anthropic"), ("bedrock", "AWS Bedrock"), ("fou
                    ("fireworks", "Fireworks"), ("google", "Google"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"),
                    ("perplexity", "Perplexity"), ("xai", "xAI"), ("custom", "Custom"))
 # Ticked for Work by default (Claude Code for Home too); every other row is ticked for Home only.
-USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI", "Perplexity CLI"), "platforms": ("bedrock", "foundry")}
+USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI", "Perplexity CLI"), "platforms": ("bedrock", "foundry", "perplexity")}
 USAGE_HOME_TOO = {"agents": ("Claude Code",), "platforms": ()}  # ticked for Work AND Home by default
 KEY_ONLY_PLATFORMS = ("fireworks", "google", "openai", "openrouter", "perplexity", "xai")  # one API key each, ~/.maude/keys/<id>
 KEY_PLATFORMS = ("anthropic", "bedrock", "foundry") + KEY_ONLY_PLATFORMS  # the Keys/Auth tab ("custom" has its own)

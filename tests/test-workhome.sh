@@ -76,9 +76,9 @@ provider_block('Claude Code', 'anthropic', None, U, CA)")"
 # ── allowed_agents ──
 assert_eq "allowed_agents home" "('Claude Code', 'Codex', 'Antigravity', 'Grok CLI', 'OpenCode', 'Crush')" "$(py "$PRE
 allowed_agents('home', U, CA)")"
-assert_eq "allowed_agents work" "('Claude Code', 'Kiro CLI', 'GitHub Copilot CLI')" "$(py "$PRE
+assert_eq "allowed_agents work" "('Claude Code', 'Kiro CLI', 'GitHub Copilot CLI', 'Perplexity CLI')" "$(py "$PRE
 allowed_agents('work', U, CA)")"
-assert_eq "allowed_agents untagged = all" "8" "$(py "$PRE
+assert_eq "allowed_agents untagged = all" "9" "$(py "$PRE
 len(allowed_agents(None, U, CA))")"
 assert_eq "Claude Code with only Custom ticked needs the right type" "()" "$(py "$PRE
 U['agents'] = {k: {'home': k == 'Claude Code', 'work': False} for k in U['agents']}
@@ -197,15 +197,16 @@ assert_eq "migrate returns a new dict" "{}" "$(py "p = {'a': {}}; migrate_tags(p
 # ── Perplexity CLI: only the perplexity platform, Work only by default ──
 assert_eq "Perplexity CLI: default ticks Work only" "(False, True)" "$(py "U = usage_defaults(); (U['agents']['Perplexity CLI']['home'], U['agents']['Perplexity CLI']['work'])")"
 assert_eq "Perplexity CLI: provider list is perplexity only" "('perplexity',)" "$(py "AGENT_PROVIDERS['Perplexity CLI']")"
-assert_eq "Perplexity CLI: default ticks allow it nowhere (platform is Home only)" "|" "$(py "$PRE
+assert_eq "Perplexity CLI: default ticks allow it in Work only (agent and platform are Work only)" "perplexity|" "$(py "$PRE
 prov('Perplexity CLI', 'work') + '|' + prov('Perplexity CLI', 'home')")"
-assert_eq "Perplexity CLI: Work with the platform ticked for Work" "perplexity" "$(py "$PRE
-U2 = usage_defaults(); U2['platforms']['perplexity']['work'] = True
+assert_eq "Perplexity CLI: Work is refused when the platform is unticked for Work" "" "$(py "$PRE
+U2 = usage_defaults(); U2['platforms']['perplexity']['work'] = False
 prov('Perplexity CLI', 'work', CA, U2)")"
 assert_eq "Perplexity CLI: Home needs both ticks" "perplexity" "$(py "$PRE
 U2 = usage_defaults(); U2['platforms']['perplexity']['home'] = True; U2['agents']['Perplexity CLI']['home'] = True
 prov('Perplexity CLI', 'home', CA, U2)")"
 assert_eq "Perplexity CLI: block reason names the platform" "perplexity is not allowed for Work." "$(py "$PRE
-provider_block('Perplexity CLI', 'perplexity', 'work', U, CA)")"
+U2 = usage_defaults(); U2['platforms']['perplexity']['work'] = False
+provider_block('Perplexity CLI', 'perplexity', 'work', U2, CA)")"
 
 suite_summary
