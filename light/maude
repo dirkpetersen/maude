@@ -492,10 +492,27 @@ _update_bun() {
     ) 9>"$HOME/.maude-pkg-install.lock"
 }
 
+# Pin GH_RAW to the commit the branch points at now. raw.githubusercontent.com caches a branch URL for
+# up to 5 minutes (a ?cache= query does not help); a commit URL is never stale. On any failure keep GH_RAW.
+_pin_gh_raw() {
+    [[ "$GH_RAW" =~ ^https://raw\.githubusercontent\.com/dirkpetersen/maude/([A-Za-z0-9._/-]+)/light/?$ ]] || return 0
+    local ref="${BASH_REMATCH[1]}" sha
+    [[ "$ref" =~ ^[0-9a-f]{40}$ ]] && return 0
+    sha=$(curl -fsSL --max-time 5 -H "Accept: application/vnd.github.sha" \
+        "https://api.github.com/repos/dirkpetersen/maude/commits/${ref}" 2>/dev/null) || return 0
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 0
+    GH_RAW="https://raw.githubusercontent.com/dirkpetersen/maude/${sha}/light"
+    MAUDE_PY_URL="$GH_RAW/maude.py"
+    MAUDE_BIN_URL="$GH_RAW/maude"
+    export MAUDE_RAW="$GH_RAW"   # lib/*.sh and the re-exec'd new CLI use the same commit
+    echo -e "${CYAN}Updating from ${ref} at commit ${sha:0:7}${NC}"
+}
+
 update_all() {
     local ts rc=0 _lf
     ts=$(date +%s)
     _update_lock "${1:-}" || return 0
+    _pin_gh_raw
 
     # Update the maude CLI first. Linux/bash keeps the running script's open
     # inode valid across rename(2), so the current invocation can safely mv a
