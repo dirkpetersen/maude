@@ -205,7 +205,7 @@ try:
             await pilot.click(rb("#agent-select", 7)); await pilot.pause()    # Crush: no own login; the first allowed provider
             await wait_until(pilot, lambda: app._tool == "Crush")
             assert plabels() == ["Anthropic", "Fireworks", "Google", "OpenAI", "OpenRouter", "xAI", "Custom"] and pon() == ["Anthropic"], (plabels(), pon())
-            await pilot.click(rb("#provider-select", 9)); await pilot.pause()  # xAI
+            await pilot.click(rb("#provider-select", 10)); await pilot.pause()  # xAI
             await wait_until(pilot, lambda: app._provider == "xai")
             assert pon() == ["xAI"], pon()
             await pilot.click(rb("#agent-select", 0)); await pilot.pause()    # Claude Code again: xAI is not its provider, so the first one
