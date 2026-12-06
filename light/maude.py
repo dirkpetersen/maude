@@ -5165,6 +5165,7 @@ class CredsEntryScreen(ModalScreen[bool]):
             yield Label(title, classes="use-name")
             for mode in USAGE_MODES:
                 yield Label(mode.title(), classes="use-col")
+        yield Label("─" * 32, classes="use-rule")
         for key, label in rows:
             with Horizontal(classes="use-row"):
                 yield Label(label, classes="use-name")
@@ -5175,9 +5176,11 @@ class CredsEntryScreen(ModalScreen[bool]):
     def _compose_body(self) -> ComposeResult:
         self._usage_at_open = load_usage()
         with Vertical(id="creds-pane-workhome", classes="creds-pane"):
-            yield from self._compose_usage("agents", "AI agent", USAGE_AGENTS)
-            yield Label("─" * 32)
-            yield from self._compose_usage("platforms", "AI platform", USAGE_PLATFORMS)
+            with Horizontal(id="use-tables"):  # agents left, platforms right
+                with Vertical(classes="use-table"):
+                    yield from self._compose_usage("agents", "AI agent", USAGE_AGENTS)
+                with Vertical(classes="use-table"):
+                    yield from self._compose_usage("platforms", "AI platform", USAGE_PLATFORMS)
             if not is_native():  # sandbox only: never offered on Windows/macOS
                 self._bypass_at_open = claude_bypass_on()
                 yield Label("─" * 32)
@@ -7589,6 +7592,16 @@ class MaudeApp(App):
 
     #creds-body .use-row {
         height: 1;
+    }
+
+    #creds-body #use-tables {
+        height: auto;
+    }
+
+    #creds-body .use-table {
+        width: 32;
+        height: auto;
+        margin-right: 4;
     }
 
     #creds-body .use-name {
