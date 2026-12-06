@@ -3,8 +3,9 @@
 # 'maude update' -- sourced by login shells. Bootstraps keychain, then either
 # auto-launches the TUI or prints the static welcome banner.
 
-# Only for the sandbox user (the one with the ~/Maude shared mount), not other accounts such as one made by add-user.sh.
-[ -d "$HOME/Maude" ] || return 0
+# Only for the sandbox user: the one whose ~/Maude is the shared mount in /etc/fstab (root-bootstrap.sh writes it).
+# A plain ~/Maude folder (e.g. made by a maude.py run in an add-user.sh account) does not count.
+grep -qs "[[:space:]]$HOME/Maude[[:space:]]" /etc/fstab || return 0
 
 # ── Ensure DANGER-ZONE.txt is present on the shared mount ────────────
 if [[ -d "$HOME/Maude" ]] && [[ ! -f "$HOME/Maude/DANGER-ZONE.txt" ]]; then
