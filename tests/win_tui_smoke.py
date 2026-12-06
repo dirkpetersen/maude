@@ -1069,10 +1069,32 @@ try:
                 assert st.region.height >= 1 and st.region.right <= size[0] and st.region.bottom <= size[1], (size, st.region)
                 scr.query_one("#btn-creds-cancel").press(); await pilot.pause()
                 await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+    # After a switch the first field of the shown pane must be fully in view (80x24 scrolls the body)
+    async def check_switch_visible():
+        async with maude.MaudeApp().run_test(size=(80, 24)) as pilot:
+            scr = await open_settings(pilot)
+            async def settled(sel):
+                w = scr.query_one(sel)
+                ok = await wait_until(pilot, lambda: scr.can_view_entire(w) and scr.focused is w)
+                assert ok, (sel, w.region, scr.query_one("#creds-body").region, scr.query_one("#creds-body").scroll_y)
+            for start in ("xai", "foundry", "bedrock", "paste"):
+                await press_mode(pilot, scr, start)
+                await press_mode(pilot, scr, "anthropic")
+                await settled("#creds-anthropic-key")
+            for plat in ("bedrock", "foundry", "fireworks", "openai", "openrouter", "perplexity", "xai"):
+                await press_mode(pilot, scr, plat)
+                await settled(scr._FOCUS[plat])
+            await press_mode(pilot, scr, "paste")
+            await press_mode(pilot, scr, "workhome")
+            await settled(scr._FOCUS["workhome"])
+            body = scr.query_one("#creds-body")
+            assert await wait_until(pilot, lambda: body.scroll_y == 0), (body.scroll_y, body.max_scroll_y, body.region, scr.query_one("#use-agents-antigravity-home").region)  # the header row of the table is visible
+            scr.query_one("#btn-creds-cancel").press(); await pilot.pause()
     import json as _json
     saved_env = dict(os.environ)
     try:
         asyncio.run(check_settings_screen())
+        asyncio.run(check_switch_visible())
     finally:
         os.environ.clear(); os.environ.update(saved_env)
     import json as _json

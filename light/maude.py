@@ -4097,7 +4097,13 @@ class CredsEntryScreen(ModalScreen[bool]):
                     w = self.query_one(selector)
                     w = self.query_one("#btn-creds-login") if w.disabled else w  # sandbox: the key field is disabled
                     w.focus()
-                    w.scroll_visible(animate=False)  # focus alone does not scroll a field the pane switch just uncovered
+                    # go() runs before the body has the shown pane's size (scroll_to_region clamps to the old
+                    # max_scroll_y): one hop through w's own queue lands after that Layout
+                    if self.mode == self.MODE_WORKHOME:  # the table header row must stay in view
+                        body = self.query_one("#creds-body")
+                        w.call_after_refresh(lambda: w.is_attached and body.scroll_home(animate=False))
+                    else:
+                        w.call_after_refresh(lambda: w.is_attached and w.scroll_visible(animate=False))
             except Exception:  # the widget is gone (screen closed): nothing to focus
                 pass
         self.call_after_refresh(go)
