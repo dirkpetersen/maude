@@ -170,7 +170,7 @@ try:
             assert len(app.query("#effort-select")) == 0 and len(app.query("#effort-col")) == 0, "no Thinking column"
             AG = ["Claude Code", "Codex", "Antigravity", "Grok CLI", "Kiro CLI", "GitHub Copilot CLI", "OpenCode", "Crush"]
             assert AG == list(maude.AGENTS)
-            SHOWN = ["Claude Code", "Codex", "Antigravity", "Grok", "Kiro", "GH Copilot", "OpenCode", "Crush"]
+            SHOWN = ["Claude Code", "Codex", "Antigravity", "Grok", "Kiro CLI", "GH Copilot", "OpenCode", "Crush"]
             assert labels("#agent-select") == SHOWN == [maude.agent_display(a) for a in AG], labels("#agent-select")
             dis = lambda: [back(str(b.label)) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
             assert dis() == [], dis()                                    # the union allows every agent

@@ -828,7 +828,7 @@ AGENTS        = ("Claude Code", "Codex", "Antigravity", "Grok CLI", "Kiro CLI",
                  "GitHub Copilot CLI", "OpenCode", "Crush")
 AI_TOOLS      = AGENTS
 # Display-only names for the Agent column (the internal names above are persistent keys: files, models json, dicts).
-AGENT_DISPLAY = {"Grok CLI": "Grok", "Kiro CLI": "Kiro", "GitHub Copilot CLI": "GH Copilot"}
+AGENT_DISPLAY = {"Grok CLI": "Grok", "GitHub Copilot CLI": "GH Copilot"}
 
 
 def agent_display(name: str) -> str:
@@ -853,7 +853,7 @@ SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False, "kiro
 # Not enforced yet. (key, label) rows in table order.
 USAGE_MODES = ("home", "work")
 USAGE_AGENTS = (("Antigravity", "Antigravity"), ("Claude Code", "Claude Code"), ("Codex", "Codex"), ("Crush", "Crush"),
-                ("GitHub Copilot CLI", "GitHub Copilot"), ("Grok CLI", "Grok"), ("Kiro CLI", "Kiro"),
+                ("GitHub Copilot CLI", "GitHub Copilot"), ("Grok CLI", "Grok"), ("Kiro CLI", "Kiro CLI"),
                 ("OpenCode", "OpenCode"))
 USAGE_PLATFORMS = (("anthropic", "Anthropic"), ("bedrock", "AWS Bedrock"), ("foundry", "Azure Foundry"),
                    ("fireworks", "Fireworks"), ("google", "Google"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"),
