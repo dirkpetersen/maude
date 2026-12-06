@@ -166,6 +166,9 @@ update_codex() {
         local openai_base=""
         if declare -F foundry_openai_url >/dev/null; then
             openai_base=$(foundry_openai_url)
+            # wire_api "responses" posts to <base_url>/responses; only the v1 route (/openai/v1) needs no api-version
+            # query parameter, which this config does not set.
+            [[ -z "$openai_base" ]] || openai_base="${openai_base%/v1}/v1"
         fi
         if [[ -z "$openai_base" ]]; then
             local az_res="${AZURE_OPENAI_RESOURCE:-}"

@@ -98,6 +98,12 @@ echo 'export AZURE_OPENAI_RESOURCE=osu-openai-prod' > "$CFG_HOME/.azure/clauderc
 assert_exit_zero "codex config uses clauderc resource name" \
     grep -q 'osu-openai-prod.openai.azure.com' "$CFG_HOME/.codex/config.toml"
 rm -rf "$CFG_HOME"
+CFG_HOME=$(mktemp -d)
+( ANTHROPIC_FOUNDRY_BASE_URL="https://gw.azure-api.net/anthropic"
+  HOME="$CFG_HOME" MAUDE_RAW="file://$REPO_ROOT/light" PATH="/usr/bin:/bin" update_codex >/dev/null 2>&1 ) || true
+assert_exit_zero "codex config derives the Foundry base_url on the v1 route (no api-version needed)" \
+    grep -q '^base_url = "https://gw.azure-api.net/openai/v1"$' "$CFG_HOME/.codex/config.toml"
+rm -rf "$CFG_HOME"
 
 # ── maude_fetch_skill: fetch from the local repo via file:// ─────────
 FETCH_HOME=$(mktemp -d)

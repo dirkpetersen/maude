@@ -141,7 +141,7 @@ region = "us-east-2"             # only region with openai.gpt-5.5 today
   exposing each provider by path on one host (`.../anthropic`, `.../openai`, per the
   `ANTHROPIC_FOUNDRY_BASE_URL` already configured for Claude), `update_codex()` prefers
   deriving the OpenAI endpoint from that Foundry URL (`foundry_openai_url()` in
-  `light/lib/llm-mode.sh`, swapping a trailing `/anthropic` for `/openai`) and only falls
+  `light/lib/llm-mode.sh`, swapping a trailing `/anthropic` for `/openai`; `update_codex()` appends `/v1`) and only falls
   back to the `AZURE_OPENAI_RESOURCE` → `...openai.azure.com/openai/v1` form above when no
   Foundry `/anthropic` endpoint is configured.
 

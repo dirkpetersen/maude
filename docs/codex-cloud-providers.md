@@ -37,4 +37,4 @@ Codex can use AWS Bedrock and Azure Foundry as providers in Maude. Maude uses th
 - The Codex docs say the Azure example in `config-advanced` uses `base_url` ending in `/openai` with `query_params`. Maude uses the newer v1 URL (`/openai/v1`) instead, without `api-version`.
 - The Foundry URL of an APIM gateway may not serve `/openai/v1`. Then Codex gets an HTTP error from the gateway.
 - The model ids on Bedrock differ between the Codex page (`gpt-6-*`) and the AWS page (`gpt-5.6-sol`). They may change; check the model card of your region.
-- The reviewer config of `lib/codex.sh` still derives `.../openai` (no `/v1`) from the Foundry URL. It is not changed here.
+- The reviewer config of `lib/codex.sh` used `.../openai` (no `/v1`) with `wire_api = "responses"` and no `api-version`. The legacy route needs `api-version`, only `/openai/v1` does not. It now appends `/v1`.
