@@ -468,9 +468,9 @@ try:
             await pilot.pause()
             back = lambda l: next((a for a in maude.AGENTS if maude.agent_display(a) == l), l)
             lit = lambda sel: [back(str(b.label)) for b in app.query_one(sel).query(RadioButton) if b.value]
-            await wait_until(pilot, lambda: lit("#model-select") == ["sonnet"] and lit("#agent-select") == ["Kiro CLI"])
+            await wait_until(pilot, lambda: lit("#model-select") == ["sonnet"] and lit("#agent-select") == ["Claude Code"])
             await wait_until(pilot, lambda: all(app.query_one(i).region.height > 0 for i in ("#model-select", "#agent-select", "#provider-select", "#fresh-context", "#maude-version")))
-            assert lit("#model-select") == ["sonnet"] and lit("#agent-select") == ["Kiro CLI"], (lit("#model-select"), lit("#agent-select"))
+            assert lit("#model-select") == ["sonnet"] and lit("#agent-select") == ["Claude Code"], (lit("#model-select"), lit("#agent-select"))
             assert len(app.query("#effort-select")) == 0
             side = app.query_one("#sidebar").region
             for i in ("#model-select", "#agent-select", "#provider-select", "#fresh-context", "#maude-version"):
@@ -482,6 +482,9 @@ try:
             assert fresh.region.height == 1
             tips = str(app.query_one("#tips", Static).render())
             assert "Alt+V" in tips and "Paste image" in tips and "drop" not in tips, tips
+            assert maude.read_tool() == "Kiro CLI"  # the global file is only the last used agent; a project without a record shows Claude Code
+            await pilot.click(app.query_one("#agent-select").query(RadioButton)[4]); await pilot.pause()   # pick Kiro by hand
+            await wait_until(pilot, lambda: tf.read_text().strip() == "Kiro CLI" and lit("#model-select") == ["sonnet"])
             await pilot.click(app.query_one("#model-select").query(RadioButton)[4]); await pilot.pause()   # Kiro: haiku
             await wait_until(pilot, lambda: maude.read_agent_models().get("Kiro CLI") == "claude-haiku-5.5")
             assert mf.read_text().strip() == "sonnet,high", mf.read_text().strip()                # maude-model stays Claude Code's, old suffix kept
@@ -1686,10 +1689,13 @@ try:
             await pilot.click("#fresh-context"); await pilot.pause()
             await wait_until(pilot, lambda: not cb.value)
             sb.scroll_home(animate=False); await pilot.pause()
-            kiro = app.query_one("#agent-select").query(_RB)[4]
-            await wait_until(pilot, lambda: visible(kiro))
-            await pilot.click(kiro); await pilot.pause()
-            assert app._tool == "Kiro CLI", app._tool
+            # an agent the tag of the highlighted project allows (Kiro is Work only), other than the one shown
+            tgt = next(a for a in maude.allowed_agents(app._tag, app._usage, app._custom) if a != app._tool)
+            btn = app.query_one("#agent-select").query(_RB)[maude.AGENTS.index(tgt)]
+            await wait_until(pilot, lambda: visible(btn))
+            await pilot.click(btn); await pilot.pause()
+            await wait_until(pilot, lambda: app._tool == tgt)
+            assert app._tool == tgt, (app._tool, tgt, app._tag)
     for size in ((80, 24), (100, 30), (120, 30), (120, 35)):
         asyncio.run(check_reach(size))
     # M4: the weekly agent update question is a Yes/No dialog before the TUI suspends. Yes is focused (Enter = Yes),
@@ -1711,6 +1717,7 @@ try:
             await pilot.pause()
             await wait_table(pilot, 1)
             app.suspend = contextlib.nullcontext
+            app._tool = "Codex"  # a project without a record shows Claude Code now, not the last global agent
             app._launch_project_now(proj)
             if not due:
                 await wait_until(pilot, lambda: got)

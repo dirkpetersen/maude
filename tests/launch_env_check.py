@@ -296,31 +296,46 @@ r = _sp.run([sys.executable, "-c", crash, sys.argv[1]], capture_output=True, tex
 outp = r.stdout + r.stderr
 check("crash screen shows the error but no local values", "boom" in outp and "sk-LEAKCHECK" not in outp, outp[-400:])
 
-# H: migration, Kiro / GH Copilot projects are Work and never get a Home tick (backend = claude login = Home).
-for who in ("Kiro CLI", "GitHub Copilot CLI", "Codex"):
+# H: migration: the global last-used agent (maude-tool) says nothing about a project. Every untagged project gets
+# Claude Code, the tag and provider of the Claude backend; a Home tick is never raised for Kiro / GH Copilot.
+def run_h(backend_state, names):
     for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
         if f.exists():
             f.unlink()
-    maude.save_tool(who)
-    ph = [home / "Maude" / "Projects" / ("h-" + who[:3] + str(i)) for i in range(2)]
+    maude.save_tool("Kiro CLI")
+    ph = [home / "Maude" / "Projects" / n for n in names]
     for p in ph:
         p.mkdir(parents=True, exist_ok=True)
-    stl = dict(maude.claude_state(), logged_in=True, rc={}, key="", parked=False)
-    rh = maude.migrate_workhome(lambda: ph, stl)
+    res = maude.migrate_workhome(lambda: ph, backend_state)
     recs = maude.load_projects()
-    tags = {recs[maude._project_key(p)].get("tag") for p in ph}
-    uh = maude.load_usage()
-    if who == "Codex":
-        check("H: other agents keep the backend tag (Home)", tags == {"home"} and rh["forced"] == 0 and rh["tag"] == "home", (tags, rh))
-        continue
-    check("H: %s projects are Work although the backend says Home" % who, tags == {"work"} and rh["forced"] == 2, (tags, rh))
-    check("H: %s Home tick not raised, Claude Home not raised for them" % who, not uh["agents"][who]["home"], uh["agents"][who])
-    nt = maude.workhome_notice_text(rh)
-    check("H: the notice says Work and the agent, not the backend", "2 existing projects got the tag Work because the agent is Kiro or GitHub Copilot" in nt
-          and "your Claude login" not in nt, nt)
-mixed = maude.workhome_notice_text({"count": 3, "forced": 1, "tag": "home", "backend": "login", "raised": []})
-check("H: mixed notice counts per tag", "Your 2 existing projects got the tag Home because you use your Claude login" in mixed
-      and "Also, 1 existing project got the tag Work" in mixed, mixed)
+    return res, [recs[maude._project_key(p)] for p in ph], maude.load_usage()
+
+
+stf = dict(maude.claude_state(), logged_in=False, rc={"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
+                                                     "ANTHROPIC_FOUNDRY_API_KEY": "fk"}, key="", parked=False)
+res_h, recs_h, uh = run_h(stf, ["h1", "h2", "h3"])
+check("H: global Kiro + Foundry: all Work, Claude Code, provider foundry",
+      all(r.get("tag") == "work" and r.get("agent") == "Claude Code" and r.get("provider") == "foundry" for r in recs_h), recs_h)
+check("H: Kiro Home tick not raised", not uh["agents"]["Kiro CLI"]["home"] and not uh["agents"]["GitHub Copilot CLI"]["home"], uh["agents"]["Kiro CLI"])
+check("H: result has no forced count and the notice names Foundry", res_h["count"] == 3 and "forced" not in res_h
+      and "tag Work because you use Azure Foundry" in maude.workhome_notice_text(res_h))
+stl = dict(maude.claude_state(), logged_in=True, rc={}, key="", parked=False)
+res_h, recs_h, uh = run_h(stl, ["l1", "l2"])
+check("H: global Kiro + login: all Home, Claude Code, provider login",
+      all(r.get("tag") == "home" and r.get("agent") == "Claude Code" and r.get("provider") == "login" for r in recs_h), recs_h)
+check("H: Kiro / Copilot Home ticks stay off", not uh["agents"]["Kiro CLI"]["home"] and not uh["agents"]["GitHub Copilot CLI"]["home"])
+old_forced = maude.workhome_notice_text({"count": 3, "forced": 1, "tag": "home", "backend": "login", "raised": []})
+check("H: an old stored record with forced still gives a notice", "Your 3 existing projects got the tag Home" in old_forced, old_forced)
+# a record that already has an agent keeps it
+for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
+    if f.exists():
+        f.unlink()
+pk = home / "Maude" / "Projects" / "keep"
+pk.mkdir(parents=True, exist_ok=True)
+maude.save_project(str(pk), agent="Codex")
+maude.migrate_workhome(lambda: [pk], stl)
+check("H: a record with an agent keeps it", maude.load_projects()[maude._project_key(pk)].get("agent") == "Codex")
+maude.save_tool("Claude Code")
 
 
 # I: Google. The key goes to OpenCode/Crush only as the selected provider; Antigravity's login never gets it.
