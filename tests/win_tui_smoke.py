@@ -1888,6 +1888,76 @@ try:
         kf.unlink()
     asyncio.run(check_kiro_user_file())
     maude.save_settings(dict(MARK)); maude.save_tool("Claude Code")
+    # Project context menu (right click, m) and Rename.
+    maude.save_settings({**MARK, "usage": {"agents": {"Claude Code": {"home": True, "work": True}}}})
+    pm1, pm2 = proj.parent / "menu1", proj.parent / "menu2"
+    pm1.mkdir(exist_ok=True); pm2.mkdir(exist_ok=True)
+    maude.save_project(pm1, tag="home", agent="Claude Code", provider="login", model="opus")
+    maude.creds_gate_precheck = lambda: False
+    async def check_menu():
+        opened = []
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            app = pilot.app
+            table = await wait_table(pilot, 5)
+            app._launch_project_now = lambda path, fresh=None: opened.append(path)
+            row_of = lambda p: [k.value for k in table.rows].index(str(p))
+            menu = lambda: isinstance(app.screen, maude.ProjectMenuScreen)
+            async def right_click(p):
+                await pilot.click("#projects-table", offset=(5, row_of(p) + 2), button=3)
+                await wait_until(pilot, menu)
+                assert menu(), app.screen
+            async def choose(oid):
+                ol = app.screen.query_one("#pmenu")
+                ol.highlighted = ol.get_option_index(oid)
+                ol.action_select()
+                await pilot.pause()
+            # right click selects the row and opens the menu; a second right click on the highlighted row must not open the project
+            await right_click(pm2)
+            assert app._selected_project() == pm2
+            assert [o.id for o in app.screen.query_one("#pmenu").options] == ["open", "home", "work", "rename", "delete"], "untagged: no Remove flag"
+            await pilot.press("escape"); await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            await right_click(pm2)
+            await pilot.pause(0.3)
+            assert not opened, opened
+            await choose("work")
+            await wait_until(pilot, lambda: maude.project_tag(pm2) == "work")
+            assert maude.project_tag(pm2) == "work" and maude.load_projects()[maude._project_key(pm2)].get("agent"), maude.load_projects()
+            # m opens it by keyboard; Remove flag drops the tag only
+            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            await pilot.press("m"); await wait_until(pilot, menu)
+            assert "unflag" in [o.id for o in app.screen.query_one("#pmenu").options]
+            await choose("unflag")
+            await wait_until(pilot, lambda: maude.project_tag(pm2) is None)
+            rec = maude.load_projects()[maude._project_key(pm2)]
+            assert maude.project_tag(pm2) is None and rec.get("agent") == "Claude Code" and "tag" not in rec, rec
+            # Rename: bad names keep the dialog open, a good one moves the folder, the Claude history dir, the record
+            maude.save_project(pm2, tag="work")
+            enc = lambda p: __import__("re").sub(r"[^A-Za-z0-9]", "-", str(p))
+            ch = home / ".claude" / "projects"
+            (ch / enc(pm2)).mkdir(parents=True); (ch / enc(pm2) / "s.jsonl").write_text("{}")
+            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            await right_click(pm2); await choose("rename")
+            await wait_until(pilot, lambda: isinstance(app.screen, maude.RenameProjectScreen))
+            scr = app.screen
+            scr.query_one("#new-input").value = "menu1"
+            scr.query_one("#btn-rename").press(); await pilot.pause()
+            assert isinstance(app.screen, maude.RenameProjectScreen) and "exists" in str(scr.query_one("#rename-err").render()), "clash must keep the dialog open"
+            scr.query_one("#new-input").value = "menu renamed"
+            scr.query_one("#btn-rename").press()
+            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            new = proj.parent / "menu-renamed"
+            await wait_until(pilot, lambda: new.is_dir())
+            assert new.is_dir() and not pm2.exists()
+            assert (ch / enc(new) / "s.jsonl").exists() and not (ch / enc(pm2)).exists()
+            assert maude.project_tag(new) == "work" and maude.project_tag(pm2) is None
+            await wait_until(pilot, lambda: app._selected_project() == new)
+            assert app._selected_project() == new and not opened
+            assert any("Other agents start a new session" in n.message for n in app._notifications)
+    try:
+        asyncio.run(check_menu())
+    finally:
+        del maude.creds_gate_precheck
+        maude.save_settings(dict(MARK))
     print("win_tui_smoke ok")
 finally:
     os.chdir(LIGHT)

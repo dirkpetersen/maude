@@ -4,6 +4,7 @@ Only the top-level names listed in WANT are executed (the state, model-list, set
 import __future__
 import ast
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -34,10 +35,11 @@ WANT = {
     "record_agent_update", "offer_agent_update", "agent_update_question", "AGENT_LIB", "sandbox_install_agent", "sandbox_agent_run",
     "USAGE_MODES", "KEY_ONLY_PLATFORMS", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "USAGE_HOME_TOO", "usage_defaults", "load_usage", "agent_allowed_in", "platform_allowed_in", "_pkey", "_write_private", "PROJECTS_FILE", "PROJECT_FIELDS", "AGENT_PROVIDERS", "LOGIN_PLATFORM", "CUSTOM_FIT", "PLATFORM_ENV", "ALWAYS_SCRUB_ENV", "_BEDROCK_PROFILE_RE", "_project_record", "_project_key", "load_projects", "_store_projects", "save_project", "forget_project", "project_tag", "provider_block", "allowed_providers", "allowed_agents", "valid_choice", "scrub_env", "detect_claude_backend", "migrate_tags",
     "KEY_VAR", "opencode_url_error", "CUSTOM_TYPES", "OC_PROVIDER_ID", "CUSTOM_PROVIDER_ID", "CUSTOM_KEY_VAR", "CRUSH_BASE_URL", "CRUSH_TYPE", "_custom_parts", "_anthropic_base", "_model_pick", "opencode_launch", "crush_launch", "_toml_str", "codex_launch", "grok_launch", "provider_models",
+    "slugify", "clear_project_tag", "claude_projects_dir", "claude_history_names", "move_claude_history", "move_project_record", "pplx_history_file", "move_pplx_history", "valid_project_name", "rename_project",
     "read_model", "read_effort", "save_model", "save_effort", "replace_retry", "_mac_has_claude_sessions",
 }
 src = open(sys.argv[1], encoding="utf-8").read()
-ns = {"os": os, "re": re, "json": json, "time": time, "tempfile": tempfile, "shutil": shutil,
+ns = {"hashlib": hashlib, "os": os, "re": re, "json": json, "time": time, "tempfile": tempfile, "shutil": shutil,
       "subprocess": subprocess, "urllib": urllib, "datetime": datetime.datetime, "Path": Path,
       "unicodedata": unicodedata, "IS_WIN": False, "IS_MAC": False, "NATIVE": False}
 flags = __future__.annotations.compiler_flag

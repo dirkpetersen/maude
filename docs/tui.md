@@ -72,6 +72,12 @@ When Maude starts an agent, it checks the ticks again, removes the keys of every
 
 After the update, existing projects get a tag once: Work if you use Azure Foundry or AWS Bedrock, Home if you use a Claude login or an Anthropic key. The agent, model and sign-in stay the same and nobody is asked. A one-time message explains this on all platforms. The Perplexity MCP checkbox is hidden.
 
+## Project menu
+
+Right click on a project, or press `m` (or Shift+F10), to open a small menu: **Open**, **Home**, **Work**, **Remove Home/Work flag** (the project is then untagged and keeps its agent, provider and model), **Rename...** and **Delete**. Escape closes it.
+
+Rename works for projects in the Maude Projects folder. The name follows the rules of New project (spaces become hyphens). It cannot hold a slash, start with a dot or match another project, and a git worktree (its `.git` is a file) is refused. Maude renames the folder and moves the Claude Code history, the Home/Work choice and the Perplexity chat with it. If Claude Code already has a history for the new name, both are kept and Maude warns. Other agents (Codex, Grok, Kiro, Copilot, OpenCode, Crush, Antigravity) keep their history inside their own files: they start a new session in the renamed folder.
+
 ## Buttons
 
 | Button | What it does |
@@ -90,6 +96,7 @@ After the update, existing projects get a tag once: Work if you use Azure Foundr
 | `Enter` | Open the selected project |
 | `n` | New project |
 | `t` | Change the tag of the selected project (Home or Work). The agent, provider and model shown are checked against the new tag and the allowed choice is saved. |
+| `m` or Shift+F10 | Open the project menu (also a right click on a project). |
 | `d` | Delete the selected project. It moves to `Projects/.deleted/`. |
 | `q` | Quit to the shell |
 

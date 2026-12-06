@@ -7,6 +7,7 @@ from __future__ import annotations  # macOS /usr/bin/python3 is 3.9: `X | None` 
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -33,8 +34,10 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical
 from textual.coordinate import Coordinate
+from textual.message import Message
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen
+from textual.widgets.option_list import Option
 from textual.widgets import (
     Button,
     Checkbox,
@@ -44,6 +47,7 @@ from textual.widgets import (
     Input,
     Label,
     Log,
+    OptionList,
     RichLog,
     RadioButton,
     RadioSet,
@@ -2217,6 +2221,160 @@ def forget_project(path) -> bool:
 def project_tag(path) -> str | None:
     """"home", "work" or None (untagged)."""
     return load_projects().get(_project_key(path), {}).get("tag")
+
+
+def clear_project_tag(path) -> bool:
+    """Make the folder untagged: drop only the tag. Agent, provider and model stay (an untagged project still shows
+    them); a record that holds nothing else is removed."""
+    projects = load_projects()
+    key = _project_key(path)
+    rec = projects.get(key)
+    if rec is None or "tag" not in rec:
+        return True
+    rec.pop("tag")
+    if rec:
+        projects[key] = rec
+    else:
+        del projects[key]
+    return _store_projects(projects)
+
+
+# ── Rename a project ───────────────────────────────────────────────────────
+# Per-folder state is keyed by the folder PATH: Claude Code's history dir, Maude's project-tags.json record and the
+# Perplexity CLI chat file. A rename moves these three. Other agents (Codex, Grok, Kiro, ...) keep their history
+# inside their own files; those are never rewritten.
+
+def claude_projects_dir(env: dict | None = None) -> Path:
+    e = env if env is not None else os.environ
+    return Path(e.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")) / "projects"
+
+
+def claude_history_names(path, env: dict | None = None) -> list:
+    """Dir names Claude Code uses under <config>/projects for the folder `path`: every character that is not A-Z, a-z
+    or 0-9 becomes "-", for the plain and for the resolved path. [] when the name is not predictable (over 200
+    characters, a character above U+FFFF, CLAUDE_CODE_PROJECT_DIR_NAME set). Same encoding as _has_claude_sessions.
+    shortcut: no NFC/NFD variants (macOS decomposed names); project names are ASCII slugs, so not needed."""
+    e = env if env is not None else os.environ
+    if e.get("CLAUDE_CODE_PROJECT_DIR_NAME"):
+        return []
+    names = []
+    for f in (os.path.abspath(path), os.path.realpath(path)):
+        if any(ord(c) > 0xFFFF for c in f):
+            return []
+        n = re.sub(r"[^A-Za-z0-9]", "-", f)
+        if len(n) > 200:
+            return []
+        if n not in names:
+            names.append(n)
+    return names
+
+
+def move_claude_history(old_names: list, new_names: list, env: dict | None = None) -> str:
+    """Move Claude Code's session dir old -> new, name by name. Never overwrites. Returns "moved", "clash" (a target
+    exists: both are kept), "none" (nothing to move) or "unknown" (names not predictable or the move failed)."""
+    if not old_names or len(old_names) != len(new_names):
+        return "unknown"
+    base = claude_projects_dir(env)
+    moved = clash = failed = False
+    for o, n in zip(old_names, new_names):
+        src, dst = base / o, base / n
+        if o == n or not os.path.lexists(src):
+            continue
+        if os.path.lexists(dst):
+            clash = True
+            continue
+        try:
+            os.rename(src, dst)
+            moved = True
+        except OSError:
+            failed = True
+    return "clash" if clash else "unknown" if failed else "moved" if moved else "none"
+
+
+def move_project_record(old_key: str, new_key: str) -> bool:
+    """Move the project-tags.json record (tag, agent, provider, model) to the new path key. True on success."""
+    projects = load_projects()
+    rec = projects.pop(old_key, None)
+    if rec is None:
+        return True
+    projects[new_key] = rec
+    return _store_projects(projects)
+
+
+def pplx_history_file(path, base: Path | None = None) -> Path:
+    """The Perplexity CLI chat file of a folder (same name as light/perplexity-tui.py history_file)."""
+    return (base or STATE_DIR / "perplexity") / (hashlib.sha256(os.path.realpath(path).encode()).hexdigest()[:16] + ".json")
+
+
+def move_pplx_history(old_path, new_path, base: Path | None = None) -> bool:
+    """Move the chat file of the old folder to the name of the new one. Never overwrites. False only on a failure."""
+    src, dst = pplx_history_file(old_path, base), pplx_history_file(new_path, base)
+    if src == dst or not os.path.lexists(src):
+        return True
+    if os.path.lexists(dst):
+        return False
+    try:
+        os.rename(src, dst)
+        return True
+    except OSError:
+        return False
+
+
+def valid_project_name(raw: str, parent, current: str = "") -> tuple:
+    """(name, "") or ("", reason). Same rules as New project: spaces become hyphens, other odd characters are
+    dropped (slugify); in addition no path separator, no leading dot, not the current name, no clash with another
+    entry of `parent` (compared case-insensitively; a change of case only is allowed)."""
+    raw = raw.strip()
+    if "/" in raw or "\\" in raw:
+        return "", "A name cannot contain / or \\."
+    name = slugify(raw)
+    if not name:
+        return "", "Enter a name (letters, digits, dot, dash, underscore)."
+    if name.startswith("."):
+        return "", "A name cannot start with a dot."
+    if name == current:
+        return "", "That is the current name."
+    try:
+        for e in os.listdir(parent):
+            if e.lower() == name.lower() and not (current and e == current and name != current):
+                return "", "'%s' exists already." % e
+    except OSError as err:
+        return "", "Cannot read the folder: %s" % err
+    return name, ""
+
+
+def rename_project(path, raw_name: str, projects_dir=None) -> tuple:
+    """Rename a share project folder and move its path-keyed state. Returns (new Path, message) or (None, reason).
+    Refused: a folder outside the Projects folder, a git worktree (its .git is a file). A running agent is not
+    detected: Maude suspends its own TUI while an agent runs, so only a second Maude window could race."""
+    path = Path(path)
+    base = Path(projects_dir) if projects_dir is not None else PROJECTS_DIR
+    if os.path.realpath(path.parent) != os.path.realpath(base):
+        return None, "Only projects in the Maude Projects folder can be renamed."
+    if (path / ".git").is_file():
+        return None, "This folder is a git worktree (.git is a file). Rename it with git."
+    name, err = valid_project_name(raw_name, path.parent, path.name)
+    if err:
+        return None, err
+    new = path.parent / name
+    old_names, old_key = claude_history_names(path), _project_key(path)
+    try:
+        os.rename(path, new)
+    except OSError as e:
+        return None, "Could not rename: %s" % e
+    notes = []
+    st = move_claude_history(old_names, claude_history_names(new))
+    if st == "clash":
+        notes.append("Claude Code history was not moved: a history folder for the new name exists already (both kept).")
+    elif st == "unknown":
+        notes.append("Claude Code history could not be moved.")
+    if not move_project_record(old_key, _project_key(new)):
+        notes.append("The Home/Work choice could not be moved: set it again.")
+    if not move_pplx_history(path, new):
+        notes.append("The Perplexity chat history was not moved.")
+    notes.append("Other agents start a new session in the renamed folder." if notes else
+                 "Claude Code keeps its history. Other agents start a new session in the renamed folder.")
+    return new, "Renamed to '%s'. %s" % (name, " ".join(notes))
 
 
 def provider_block(agent: str, provider: str, tag: str | None, usage: dict, custom: dict | None) -> str:
@@ -5925,6 +6083,26 @@ class _CredsValidation(Exception):
 SEP_KEY = "__sep__"  # key of the rule row between no-sandbox and share projects (Windows)
 
 
+class ProjectTable(DataTable):
+    """The projects list. A right click moves the cursor to the row under the mouse and posts RightClicked (the
+    plain DataTable would treat a click on the highlighted row as a selection, which opens the project)."""
+
+    class RightClicked(Message):
+        def __init__(self, x: int, y: int) -> None:
+            super().__init__()
+            self.x, self.y = x, y
+
+    async def _on_click(self, event: events.Click) -> None:
+        if event.button != 3:
+            return  # the DataTable's own handler runs
+        event.prevent_default()
+        event.stop()
+        row = event.style.meta.get("row", -1)
+        if row >= 0:
+            self.move_cursor(row=row)
+            self.post_message(self.RightClicked(event.screen_x, event.screen_y))
+
+
 class ConfirmDeleteScreen(ModalScreen[bool]):
     """Ask the user to confirm deletion."""
 
@@ -6160,6 +6338,93 @@ class HomeWorkScreen(ModalScreen[Optional[str]]):
     @on(Button.Pressed, "#btn-no")
     def no(self) -> None:
         self.dismiss(None)
+
+
+class ProjectMenuScreen(ModalScreen[Optional[str]]):
+    """Context menu of a project row (right click, or m / Shift+F10). Dismisses with the id of the chosen entry
+    (open, home, work, unflag, rename, delete) or None. `pos` = (x, y) of the mouse, None = near the top left."""
+
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+
+    def __init__(self, name: str, tag: str | None, can_rename: bool, pos: tuple | None = None) -> None:
+        super().__init__()
+        self.project_name = name
+        self.tag = tag
+        self.can_rename = can_rename
+        self.pos = pos
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def _entries(self) -> list:
+        mark = lambda t: " (now)" if self.tag == t else ""
+        out = [("open", "Open"), ("home", "Home" + mark("home")), ("work", "Work" + mark("work"))]
+        if self.tag:
+            out.append(("unflag", "Remove Home/Work flag"))
+        if self.can_rename:
+            out.append(("rename", "Rename\u2026"))
+        out.append(("delete", "Delete"))
+        return out
+
+    def compose(self) -> ComposeResult:
+        entries = self._entries()
+        box = OptionList(*[Option(Text(label), id=oid) for oid, label in entries], id="pmenu")
+        box.styles.height = len(entries) + 2
+        yield box
+
+    def on_mount(self) -> None:
+        box = self.query_one("#pmenu", OptionList)
+        w, h = self.app.size
+        x, y = self.pos if self.pos else (4, 4)
+        box.styles.offset = (max(0, min(x, w - 30)), max(0, min(y, h - (box.styles.height.value or 8))))
+        box.focus()
+
+    @on(OptionList.OptionSelected, "#pmenu")
+    def chosen(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(event.option.id)
+
+
+class RenameProjectScreen(ModalScreen[Optional[str]]):
+    """Ask for the new name of a share project. Checks it with valid_project_name and stays open with the reason
+    when it is not valid. Dismisses with the new name (slugified) or None."""
+
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self.path = path
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def compose(self) -> ComposeResult:
+        with Container(id="new-box"):
+            yield Label(Text("Rename '%s'" % self.path.name), id="new-title")
+            yield Label("Spaces are replaced with hyphens automatically.", id="new-sub")
+            yield Input(value=self.path.name, id="new-input")
+            yield Label("", id="rename-err")
+            with Horizontal(id="new-buttons"):
+                yield Button("Rename", variant="success", id="btn-rename")
+                yield Button("Cancel", variant="primary", id="btn-cancel")
+
+    def on_mount(self) -> None:
+        self.query_one("#new-input", Input).focus()
+
+    @on(Button.Pressed, "#btn-rename")
+    def rename(self) -> None:
+        name, err = valid_project_name(self.query_one("#new-input", Input).value, self.path.parent, self.path.name)
+        if err:
+            self.query_one("#rename-err", Label).update(Text(err))
+            return
+        self.dismiss(name)
+
+    @on(Button.Pressed, "#btn-cancel")
+    def cancel(self) -> None:
+        self.dismiss(None)
+
+    @on(Input.Submitted)
+    def submitted(self) -> None:
+        self.rename()
 
 
 class NoticeScreen(ModalScreen[None]):
@@ -7825,8 +8090,24 @@ class MaudeApp(App):
     }
 
     /* Modal: new project, Home or Work, notice */
-    NewProjectScreen, HomeWorkScreen, NoticeScreen {
+    NewProjectScreen, RenameProjectScreen, HomeWorkScreen, NoticeScreen {
         align: center middle;
+    }
+
+    #rename-err {
+        color: #e09090;
+        height: auto;
+        margin-bottom: 1;
+    }
+
+    ProjectMenuScreen {
+        align: left top;
+    }
+
+    #pmenu {
+        width: 30;
+        border: solid #b87878;
+        background: $surface;
     }
 
     #new-box {
@@ -8224,6 +8505,8 @@ class MaudeApp(App):
         Binding("n",     "new_project",   "New",  show=True),
         Binding("d",     "delete_selected","Delete",show=True),
         Binding("t",     "change_tag",    "Home/Work", show=True),
+        Binding("m",     "project_menu",  "Menu", show=True),
+        Binding("shift+f10", "project_menu", "Menu", show=False),
         Binding("q",     "quit_to_shell", "Quit", show=True),
     ]
 
@@ -8320,7 +8603,7 @@ class MaudeApp(App):
                 with Horizontal(id="main-header"):
                     yield Label("Projects", id="section-title")
                     yield Static("", id="kanna-url")
-                yield DataTable(id="projects-table", cursor_type="row",
+                yield ProjectTable(id="projects-table", cursor_type="row",
                                 zebra_stripes=True)
         with Horizontal(id="bottom-bar"):
             yield Button("Open Project",    id="btn-open")
@@ -8502,6 +8785,48 @@ class MaudeApp(App):
         self._clicked = False
         self._last_row = row + 1 if down else row - 1
         event.data_table.move_cursor(row=self._last_row)
+
+    @on(ProjectTable.RightClicked)
+    def _table_right_click(self, event: "ProjectTable.RightClicked") -> None:
+        self._open_project_menu((event.x, event.y))
+
+    def action_project_menu(self) -> None:
+        self._open_project_menu(None)
+
+    def _open_project_menu(self, pos: tuple | None) -> None:
+        path = self._selected_project()
+        if not path:
+            return
+        self.push_screen(ProjectMenuScreen(path.name, project_tag(path), not self._is_outside(path), pos),
+                         lambda c: self._on_project_menu(path, c))
+
+    def _on_project_menu(self, path: Path, choice: str | None) -> None:
+        if choice in USAGE_MODES:
+            self._set_tag(path, choice)  # the same code path as `t`
+        elif choice == "unflag":
+            if not clear_project_tag(path):
+                self.notify("Could not save the change.", severity="error")
+            self._refresh_table()
+            self._select_project(path)
+            self._apply_project(str(path))
+        elif choice == "rename":
+            self.push_screen(RenameProjectScreen(path), lambda n: self._on_rename(path, n))
+        elif choice == "open":
+            self._launch_project(path)
+        elif choice == "delete":
+            self.action_delete_selected()
+
+    def _on_rename(self, path: Path, name: str | None) -> None:
+        if not name:
+            return
+        new, msg = rename_project(path, name)
+        if new is None:
+            self.notify(msg, severity="error", timeout=10)
+            return
+        self.notify(msg, timeout=12)
+        self._refresh_table()
+        self._select_project(new)
+        self._apply_project(str(new))
 
     def _is_outside(self, path: Path) -> bool:
         return (IS_WIN or IS_MAC) and path.parent != PROJECTS_DIR
