@@ -175,9 +175,9 @@ try:
             dis = lambda: [back(str(b.label)) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
             assert dis() == [], dis()                                    # the union allows every agent
             assert get_on() == {"#agent-select": ["Claude Code"], "#model-select": ["opus"]}, get_on()
-            assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("login", "anthropic", "bedrock", "foundry", "fireworks", "openai", "openrouter", "xai", "custom")
+            assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("login", "anthropic", "bedrock", "foundry", "fireworks", "google", "openai", "openrouter", "xai", "custom")
             assert [str(b.label) for b in app.query_one("#provider-select").query(RadioButton)] == \
-                ["Own login", "Anthropic", "Bedrock", "Foundry", "Fireworks", "OpenAI", "OpenRouter", "xAI", "Custom"]
+                ["Own login", "Anthropic", "Bedrock", "Foundry", "Fireworks", "Google", "OpenAI", "OpenRouter", "xAI", "Custom"]
             plabels = lambda: labels("#provider-select")
             pon = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.value]
             pdis = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.display and b.disabled]
@@ -202,8 +202,8 @@ try:
             await wait_until(pilot, lambda: app._tool == "Kiro CLI" and app._model == "claude-opus-5.5")
             await pilot.click(rb("#agent-select", 7)); await pilot.pause()    # Crush: no own login; the first allowed provider
             await wait_until(pilot, lambda: app._tool == "Crush")
-            assert plabels() == ["Anthropic", "Fireworks", "OpenAI", "OpenRouter", "xAI", "Custom"] and pon() == ["Anthropic"], (plabels(), pon())
-            await pilot.click(rb("#provider-select", 7)); await pilot.pause()  # xAI
+            assert plabels() == ["Anthropic", "Fireworks", "Google", "OpenAI", "OpenRouter", "xAI", "Custom"] and pon() == ["Anthropic"], (plabels(), pon())
+            await pilot.click(rb("#provider-select", 8)); await pilot.pause()  # xAI
             await wait_until(pilot, lambda: app._provider == "xai")
             assert pon() == ["xAI"], pon()
             await pilot.click(rb("#agent-select", 0)); await pilot.pause()    # Claude Code again: xAI is not its provider, so the first one
@@ -825,14 +825,14 @@ try:
             app = pilot.app
             scr = await open_settings(pilot)
             assert str((await wait_query(pilot, lambda: scr, "#creds-title")).render()) == "Settings"
-            # Work/Home is the first tab and is selected; 8 agents + 9 platforms with the default ticks
+            # Work/Home is the first tab and is selected; 8 agents + 10 platforms with the default ticks
             assert [str(b.label) for b in scr.query_one("#creds-tabs").query(Button)] == ["Work/Home", "Keys/Auth", "Custom", "Paste"]
             assert scr.mode == "workhome" and scr.query_one("#creds-pane-workhome").display
             assert len(scr.query("#creds-native-only")) == 0
-            assert len(scr.query("#creds-pane-workhome Checkbox")) == 35
+            assert len(scr.query("#creds-pane-workhome Checkbox")) == 37
             tick = lambda sec, key, mode: scr.query_one("#" + scr._usage_box(sec, key, mode), Checkbox)
             for sec, rows in (("agents", maude.USAGE_AGENTS), ("platforms", maude.USAGE_PLATFORMS)):
-                assert len(rows) == (8 if sec == "agents" else 9)
+                assert len(rows) == (8 if sec == "agents" else 10)
                 for key, _ in rows:
                     work = key in maude.USAGE_WORK_BY_DEFAULT[sec]
                     hm = (not work) or key in maude.USAGE_HOME_TOO[sec]
@@ -1034,7 +1034,7 @@ try:
                 await press_mode(pilot, scr, start)
                 await press_mode(pilot, scr, "anthropic")
                 await settled("#creds-anthropic-key")
-            for plat in ("bedrock", "foundry", "fireworks", "openai", "openrouter", "perplexity", "xai"):
+            for plat in ("bedrock", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai"):
                 await press_mode(pilot, scr, plat)
                 await settled(scr._FOCUS[plat])
             await press_mode(pilot, scr, "paste")
@@ -1135,7 +1135,7 @@ try:
                 scr = app.screen
                 await wait_query(pilot, lambda: scr, "#btn-creds-save")
                 await wait_ui_ready(pilot, scr)
-                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 36
+                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 38
                 byp = scr.query_one("#creds-bypass", Checkbox)
                 assert byp.value is False and "Kiro" not in str(byp.label) and "Claude Code (bypassPermissions)" in str(byp.label)
                 kiro = scr.query_one("#creds-kiro", Checkbox)
@@ -1161,7 +1161,7 @@ try:
         # on Windows/macOS the box is not there at all
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             scr = await open_settings(pilot)
-            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 35
+            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 37
             warn = scr.query_one("#creds-kiro-warn")
             assert "Outside the sandbox Kiro then acts with your full user rights." in str(warn.render())
             scr.query_one("#creds-kiro", Checkbox).value = True        # the Kiro box works on every platform

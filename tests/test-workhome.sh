@@ -25,8 +25,8 @@ def prov(agent, tag, c=CA, u=None):
 for row in \
   "Claude Code|home|login,anthropic,custom" "Claude Code|work|bedrock,foundry" "Claude Code|None|login,anthropic,bedrock,foundry,custom" \
   "Codex|home|login,openai" "Antigravity|home|login" "Kiro CLI|home|" "GitHub Copilot CLI|home|" \
-  "Grok CLI|home|login,xai" "OpenCode|home|anthropic,openai,openrouter,fireworks,xai,custom" \
-  "Crush|home|anthropic,openai,openrouter,fireworks,xai,custom" \
+  "Grok CLI|home|login,xai" "OpenCode|home|anthropic,openai,openrouter,fireworks,google,xai,custom" \
+  "Crush|home|anthropic,openai,openrouter,fireworks,google,xai,custom" \
   "Kiro CLI|work|login" "GitHub Copilot CLI|work|login" "Kiro CLI|None|login" "Codex|work|" "Crush|work|" "Grok CLI|None|login,xai"; do
   IFS='|' read -r a t want <<< "$row"
   [[ $t == None ]] && tag=None || tag="'$t'"
@@ -113,6 +113,18 @@ assert_eq "foundry, openai, xai, perplexity, custom variables go when not kept (
 o = scrub_env(E, {'bedrock'}); sorted(k for k in o if k.startswith('CLAUDE') or k.startswith('ANTHROPIC') or k.startswith('AZURE') or k.startswith('OPENAI') or k.endswith('_KEY'))")"
 assert_eq "kept platforms keep their variables" "['CODEX_API_KEY', 'OPENAI_API_KEY', 'PERPLEXITY_API_KEY']" "$(py "$ENV
 o = scrub_env(E, {'openai', 'perplexity', 'bedrock'}); sorted(k for k in o if k.endswith('_KEY') and k != 'AWS_X')")"
+assert_eq "google: GEMINI/GOOGLE variables go unless google is kept; Vertex always" "(['PATH'], ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'PATH'])" "$(py "
+E = {'PATH': '/b', 'GEMINI_API_KEY': 'g', 'GOOGLE_API_KEY': 'g', 'GOOGLE_GENERATIVE_AI_API_KEY': 'g', 'GOOGLE_APPLICATION_CREDENTIALS': '/c', 'CLAUDE_CODE_USE_VERTEX': '1'}
+(sorted(scrub_env(E, {'anthropic'}, False)), sorted(scrub_env(E, {'google'}, False)))")"
+assert_eq "google platform: label, Home only by default, key file, Antigravity login follows it" "('Google', True, False, True, 'google')" "$(py "$PRE
+u = usage_defaults()['platforms']['google']
+(dict(USAGE_PLATFORMS)['google'], u['home'], u['work'], 'google' in KEY_ONLY_PLATFORMS, LOGIN_PLATFORM['Antigravity'])")"
+assert_eq "platform order stays alphabetical by label (Custom last)" "True" "$(py "$PRE
+l = [x for _, x in USAGE_PLATFORMS]; l[:-1] == sorted(l[:-1], key=str.lower) and l[-1] == 'Custom'")"
+assert_contains "Antigravity in Work needs the google tick" "Antigravity is not allowed for Work" "$(py "$PRE
+provider_block('Antigravity', 'login', 'work', U, CA)")"
+assert_eq "OpenCode and Crush can use google, Codex cannot" "(True, True, False)" "$(py "$PRE
+tuple('google' in AGENT_PROVIDERS[a] for a in ('OpenCode', 'Crush', 'Codex'))")"
 assert_eq "the input env is not changed" "True" "$(py "$ENV
 c = dict(E); scrub_env(E, set()); c == E")"
 assert_eq "Linux: names are case-sensitive" "['anthropic_api_key']" "$(py "

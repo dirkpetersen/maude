@@ -856,12 +856,12 @@ USAGE_AGENTS = (("Antigravity", "Antigravity"), ("Claude Code", "Claude Code"), 
                 ("GitHub Copilot CLI", "GitHub Copilot"), ("Grok CLI", "Grok"), ("Kiro CLI", "Kiro"),
                 ("OpenCode", "OpenCode"))
 USAGE_PLATFORMS = (("anthropic", "Anthropic"), ("bedrock", "AWS Bedrock"), ("foundry", "Azure Foundry"),
-                   ("fireworks", "Fireworks"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"),
+                   ("fireworks", "Fireworks"), ("google", "Google"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"),
                    ("perplexity", "Perplexity"), ("xai", "xAI"), ("custom", "Custom"))
 # Ticked for Work by default (Claude Code for Home too); every other row is ticked for Home only.
 USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI"), "platforms": ("bedrock", "foundry")}
 USAGE_HOME_TOO = {"agents": ("Claude Code",), "platforms": ()}  # ticked for Work AND Home by default
-KEY_ONLY_PLATFORMS = ("fireworks", "openai", "openrouter", "perplexity", "xai")  # one API key each, ~/.maude/keys/<id>
+KEY_ONLY_PLATFORMS = ("fireworks", "google", "openai", "openrouter", "perplexity", "xai")  # one API key each, ~/.maude/keys/<id>
 KEY_PLATFORMS = ("anthropic", "bedrock", "foundry") + KEY_ONLY_PLATFORMS  # the Keys/Auth tab ("custom" has its own)
 CUSTOM_TYPES = ("openai", "anthropic")  # Settings > Custom: OpenAI-compatible or Anthropic-compatible
 # Thinking level: Maude never passes an effort flag. An old ",<effort>" suffix in maude-model is still read (and ignored).
@@ -1769,6 +1769,12 @@ MODELS_FALLBACK_JSON = r'''{
           {"label": "qwen3.8", "id": "accounts/fireworks/models/qwen3p8-max"},
           {"label": "deepseek", "id": "accounts/fireworks/models/deepseek-v4p1-flash"}
         ],
+        "google": [
+          {"label": "4 argon", "id": "gemini-4-argon"},
+          {"label": "3.8 flash", "id": "gemini-3.8-flash"},
+          {"label": "3.5 flash", "id": "gemini-3.5-flash"},
+          {"label": "3.5 lite", "id": "gemini-3.5-flash-lite"}
+        ],
         "xai": [
           {"label": "grok 4.7", "id": "grok-4.7"},
           {"label": "grok 4.6", "id": "grok-4.6"},
@@ -1810,6 +1816,12 @@ MODELS_FALLBACK_JSON = r'''{
           {"label": "minimax", "id": "accounts/fireworks/models/minimax-m3"},
           {"label": "qwen3.8", "id": "accounts/fireworks/models/qwen3p8-max"},
           {"label": "deepseek", "id": "accounts/fireworks/models/deepseek-v4p1-flash"}
+        ],
+        "google": [
+          {"label": "4 argon", "id": "gemini-4-argon"},
+          {"label": "3.8 flash", "id": "gemini-3.8-flash"},
+          {"label": "3.5 flash", "id": "gemini-3.5-flash"},
+          {"label": "3.5 lite", "id": "gemini-3.5-flash-lite"}
         ],
         "xai": [
           {"label": "grok 4.7", "id": "grok-4.7"},
@@ -2094,9 +2106,9 @@ AGENT_PROVIDERS = {
     "Codex": ("login", "openai", "custom"),
     "Antigravity": ("login",), "Kiro CLI": ("login",), "GitHub Copilot CLI": ("login",),
     "Grok CLI": ("login", "xai"),
-    "OpenCode": ("anthropic", "openai", "openrouter", "fireworks", "xai", "custom"),
-    "Crush": ("anthropic", "openai", "openrouter", "fireworks", "xai", "custom")}
-LOGIN_PLATFORM = {"Claude Code": "anthropic", "Codex": "openai", "Grok CLI": "xai"}  # the others: agent tick only
+    "OpenCode": ("anthropic", "openai", "openrouter", "fireworks", "google", "xai", "custom"),
+    "Crush": ("anthropic", "openai", "openrouter", "fireworks", "google", "xai", "custom")}
+LOGIN_PLATFORM = {"Claude Code": "anthropic", "Codex": "openai", "Antigravity": "google", "Grok CLI": "xai"}  # the others: agent tick only
 CUSTOM_FIT = {"Claude Code": "anthropic", "Codex": "openai"}  # the endpoint type these two need
 # Variables of each platform: (exact names, name prefixes). perplexity is a platform, never a provider.
 PLATFORM_ENV = {
@@ -2107,6 +2119,7 @@ PLATFORM_ENV = {
     "openai": (("CODEX_API_KEY",), ("OPENAI_",)),
     "openrouter": (("OPENROUTER_API_KEY",), ()),
     "fireworks": (("FIREWORKS_API_KEY",), ()),
+    "google": (("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"), ()),
     "xai": (("XAI_API_KEY",), ()),
     "perplexity": (("PERPLEXITY_API_KEY",), ()),
     "custom": (("MAUDE_CUSTOM_KEY",), ())}
@@ -2267,11 +2280,11 @@ def migrate_tags(projects: dict, backend: str | None) -> dict:
 # ── Work/Home: what a launch gets (pure; launch_spec is the one place that builds an agent's argv and env) ──────
 
 PROVIDER_LABELS = {"login": "Own login", "anthropic": "Anthropic", "bedrock": "Bedrock", "foundry": "Foundry",
-                   "fireworks": "Fireworks", "openai": "OpenAI", "openrouter": "OpenRouter", "xai": "xAI",
+                   "fireworks": "Fireworks", "google": "Google", "openai": "OpenAI", "openrouter": "OpenRouter", "xai": "xAI",
                    "custom": "Custom"}
 PROVIDER_IDS = tuple(PROVIDER_LABELS)  # the fixed pool of the Provider column
 KEY_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY",
-           "fireworks": "FIREWORKS_API_KEY", "xai": "XAI_API_KEY", "perplexity": "PERPLEXITY_API_KEY"}
+           "fireworks": "FIREWORKS_API_KEY", "google": "GEMINI_API_KEY", "xai": "XAI_API_KEY", "perplexity": "PERPLEXITY_API_KEY"}
 
 
 def launch_keep(provider: str, tag: str | None, usage: dict) -> set:
@@ -2379,6 +2392,9 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
     else:
         argv = tool_command(agent, MODEL_AUTO if agent in ("OpenCode", "Crush") else model, fresh)
         env = scrub_env(ctx["environ"], keep, aws_files=(agent != "Kiro CLI"))
+        if provider == "google":  # three variable names read the same key: only the saved one is added below
+            for var in PLATFORM_ENV["google"][0]:
+                env.pop(var, None)
         if agent in PROVIDER_LAUNCH_AGENTS and provider != "login":
             extra_argv, extra_env, _ = _provider_launch(agent, provider, model, ctx, crush_dir(provider))
             argv = [argv[0], *extra_argv, *argv[1:]]
@@ -2402,16 +2418,17 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
 # additions, env additions and {path: content} for files the caller writes. An env value of None = "the caller fills
 # in the saved key of this provider" (the builders never read keys or the environment). Bad input raises ValueError.
 OC_PROVIDER_ID = {"anthropic": "anthropic", "openai": "openai", "openrouter": "openrouter", "fireworks": "fireworks-ai",
-                  "xai": "xai"}  # Maude id -> OpenCode id (models.dev); Crush uses the Maude ids
+                  "google": "google", "xai": "xai"}  # Maude id -> OpenCode id (models.dev); Crush uses the Maude ids
 CUSTOM_PROVIDER_ID = "maude-custom"
 CUSTOM_KEY_VAR = "MAUDE_CUSTOM_KEY"
 CRUSH_BASE_URL = {"anthropic": "https://api.anthropic.com/v1", "openai": "https://api.openai.com/v1",
                   "openrouter": "https://openrouter.ai/api/v1", "fireworks": "https://api.fireworks.ai/inference/v1",
-                  "xai": "https://api.x.ai/v1"}
+                  "google": "https://generativelanguage.googleapis.com/v1beta/openai", "xai": "https://api.x.ai/v1"}
+# shortcut: google = the OpenAI-compatible endpoint (catwalk lists gemini as type "completions"; Crush 0.105 has no "gemini" type); not run against a live key
 # shortcut: legacy Crush type names (openai-compat, anthropic, openai) are migrated by Crush 0.105 and still work on
 # older builds; switch to completions/messages/responses when older Crush need not be supported
 CRUSH_TYPE = {"anthropic": "anthropic", "openai": "openai", "openrouter": "openai-compat",
-              "fireworks": "openai-compat", "xai": "openai-compat"}
+              "fireworks": "openai-compat", "google": "openai-compat", "xai": "openai-compat"}
 
 
 def _custom_parts(custom: dict, model: str) -> tuple[str, str, str]:

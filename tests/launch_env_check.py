@@ -323,4 +323,21 @@ check("H: mixed notice counts per tag", "Your 2 existing projects got the tag Ho
       and "Also, 1 existing project got the tag Work" in mixed, mixed)
 
 
+# I: Google. The key goes to OpenCode/Crush only as the selected provider; Antigravity's login never gets it.
+os.environ.update(GEMINI_API_KEY="amb", GOOGLE_API_KEY="amb", GOOGLE_GENERATIVE_AI_API_KEY="amb")
+cg = dict(ctx0(), keys=dict(ctx0()["keys"], google="gk"))
+_, e = maude.launch_spec("OpenCode", "google", "auto", "home", False, cg)
+check("I: OpenCode google gets the saved key, not the ambient ones", e.get("GEMINI_API_KEY") == "gk"
+      and "GOOGLE_API_KEY" not in e and "GOOGLE_GENERATIVE_AI_API_KEY" not in e, {k: v for k, v in e.items() if "KEY" in k})
+cg["keys"]["openai"] = "ok"
+_, e = maude.launch_spec("OpenCode", "openai", "auto", "home", False, cg)
+check("I: another provider gets no Google variable", not any(k in e for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY")))
+_, e = maude.launch_spec("Antigravity", "login", "auto", "home", False, cg)
+check("I: Antigravity own login gets no Google key", not any(k in e for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY")))
+a, _ = maude.launch_spec("Crush", "google", "auto", "home", False, cg)
+check("I: Crush google starts crush", a[0] == "crush")
+for v in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"):
+    os.environ.pop(v, None)
+
+
 sys.exit(1 if fails else 0)

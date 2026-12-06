@@ -16,7 +16,7 @@ OAI="{'type': 'openai', 'url': 'https://gw.example.com/v1', 'model': 'm1'}"
 ANT="{'type': 'anthropic', 'url': 'https://gw.example.com', 'model': ''}"
 
 # ── OpenCode ──
-for p in anthropic openai openrouter fireworks xai; do
+for p in anthropic openai openrouter fireworks google xai; do
     assert_eq "opencode $p: only that provider enabled, key var left to the caller" "True" "$(py "
 a, e = opencode_launch('$p', 'some-model', None, '/k')
 c = json.loads(e['OPENCODE_CONFIG_CONTENT'])
@@ -57,7 +57,7 @@ except ValueError: r = 'refused'
 r")"
 
 # ── Crush ──
-for p in anthropic openai openrouter fireworks xai; do
+for p in anthropic openai openrouter fireworks google xai; do
     assert_eq "crush $p: one provider, defaults off, \$VAR key, model in models.large" "True" "$(py "
 a, e, f = crush_launch('$p', 'some-model', None, '/t/cr')
 (path, text), = f.items()
@@ -111,7 +111,7 @@ r")"
 
 # ── per-provider model lists ──
 assert_eq "every provider of OpenCode and Crush has models" "True" "$(py "
-all(provider_models(a, p) for a in ('OpenCode', 'Crush') for p in ('anthropic', 'openai', 'openrouter', 'fireworks', 'xai'))")"
+all(provider_models(a, p) for a in ('OpenCode', 'Crush') for p in ('anthropic', 'openai', 'openrouter', 'fireworks', 'google', 'xai'))")"
 assert_eq "Codex openai and Grok xai have models, custom none" "True" "$(py "
 provider_models('Codex', 'openai') and provider_models('Grok CLI', 'xai') and provider_models('Codex', 'custom') == []")"
 assert_eq "labels short and clean, ids valid" "True" "$(py "

@@ -97,6 +97,12 @@
           {"label": "qwen3.8", "id": "accounts/fireworks/models/qwen3p8-max"},
           {"label": "deepseek", "id": "accounts/fireworks/models/deepseek-v4p1-flash"}
         ],
+        "google": [
+          {"label": "4 argon", "id": "gemini-4-argon"},
+          {"label": "3.8 flash", "id": "gemini-3.8-flash"},
+          {"label": "3.5 flash", "id": "gemini-3.5-flash"},
+          {"label": "3.5 lite", "id": "gemini-3.5-flash-lite"}
+        ],
         "xai": [
           {"label": "grok 4.7", "id": "grok-4.7"},
           {"label": "grok 4.6", "id": "grok-4.6"},
@@ -138,6 +144,12 @@
           {"label": "minimax", "id": "accounts/fireworks/models/minimax-m3"},
           {"label": "qwen3.8", "id": "accounts/fireworks/models/qwen3p8-max"},
           {"label": "deepseek", "id": "accounts/fireworks/models/deepseek-v4p1-flash"}
+        ],
+        "google": [
+          {"label": "4 argon", "id": "gemini-4-argon"},
+          {"label": "3.8 flash", "id": "gemini-3.8-flash"},
+          {"label": "3.5 flash", "id": "gemini-3.5-flash"},
+          {"label": "3.5 lite", "id": "gemini-3.5-flash-lite"}
         ],
         "xai": [
           {"label": "grok 4.7", "id": "grok-4.7"},
