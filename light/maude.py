@@ -7447,6 +7447,16 @@ class MaudeApp(App):
         border: solid #b87878;
     }
 
+    /* Long notice text must wrap inside the box, not run past it. */
+    NoticeScreen #confirm-box {
+        width: 76;
+        max-width: 95%;
+    }
+
+    NoticeScreen #confirm-sub {
+        width: 100%;
+    }
+
     AgentUpdateScreen #confirm-title {
         color: #72c09a;
     }
