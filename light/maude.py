@@ -2427,13 +2427,13 @@ def allowed_agents(tag: str | None, usage: dict, custom: dict | None = None) -> 
 def valid_choice(tag: str | None, agent: str, provider: str, usage: dict, custom: dict | None, prefer: str = "") -> tuple:
     """(agent, provider) unchanged when allowed, else the agent with its first allowed provider, else the first
     allowed agent with its first provider. Nothing allowed: unchanged. `prefer` (the detected Claude backend) is taken
-    instead of the first provider when the snapped agent allows it, so a Foundry or Bedrock user never lands on AWS Kiro."""
+    instead of the first provider when the snapped agent allows it, else Own login when it is allowed (no key needed), so a Foundry or Bedrock user never lands on AWS Kiro."""
     if not provider_block(agent, provider, tag, usage, custom):
         return agent, provider
     for a in (agent,) + tuple(x for x in AGENTS if x != agent):
         provs = allowed_providers(a, tag, usage, custom)
         if provs:
-            return a, (prefer if prefer in provs else provs[0])
+            return a, (prefer if prefer in provs else "login" if "login" in provs else provs[0])
     return agent, provider
 
 
@@ -3310,7 +3310,10 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: s
     perplexity when the tag allows it) keeps its variables.
 
     Claude Code: `--continue` first (resume the previous session), then, only if the project has saved sessions,
-    `--resume`, and finally a fresh launch. fresh=True skips `--continue`. macOS: `--continue` only when
+    `--resume`, and finally a fresh launch. fresh=True skips `--continue`.
+
+    The project record (agent, provider, model) is saved as soon as the launch checks pass, before the binary is
+    looked for: a missing binary or a declined install still leaves it saved. macOS: `--continue` only when
     `_mac_has_claude_sessions()` says there may be sessions. Windows: `mx.has_claude_sessions()`, and a failed
     `--continue` is retried once without it."""
     ctx = launch_context()
@@ -9253,6 +9256,10 @@ class MaudeApp(App):
         model = rec.get("model") or (self._model if agent == self._tool else recall_model(agent))
         a, p = valid_choice(self._tag, agent, provider, self._usage, self._custom, prefer=self._hint)
         snapped = (a, p) != (agent, provider) and bool(rec.get("agent") or rec.get("provider"))
+        if (a, p) != (agent, provider):  # a blocked record: the snapped choice must be usable, else the first viable one
+            ctx = launch_context()
+            if launch_block(a, p, self._tag, ctx)[0]:
+                a, p = default_choice(self._tag, self._usage, self._custom, ctx, prefer=self._hint)
         if a != agent:
             model = recall_model(a)
         self._show_selection(a, p, model)

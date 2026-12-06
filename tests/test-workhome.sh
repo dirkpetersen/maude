@@ -90,17 +90,19 @@ assert_eq "a Work choice that is not allowed snaps to the first allowed provider
 valid_choice('work', 'Claude Code', 'anthropic', U, CA)")"
 assert_eq "kiro: not allowed in Home by default" "kiro is not allowed for Home." "$(py "$PRE
 provider_block('Claude Code', 'kiro', 'home', U, CA)")"
-assert_eq "kiro: a Home choice of kiro snaps to the first allowed provider" "('Claude Code', 'anthropic')" "$(py "$PRE
+assert_eq "kiro: a Home choice of kiro snaps to Own login" "('Claude Code', 'login')" "$(py "$PRE
 valid_choice('home', 'Claude Code', 'kiro', U, CA)")"
 assert_eq "kiro: only Claude Code can use it" "Kiro CLI cannot use kiro." "$(py "$PRE
 provider_block('Kiro CLI', 'kiro', 'work', U, CA)")"
 assert_eq "valid pair stays" "('Claude Code', 'anthropic')" "$(py "$PRE
 valid_choice('home', 'Claude Code', 'anthropic', U, CA)")"
-assert_eq "snaps to the first allowed provider" "('Claude Code', 'anthropic')" "$(py "$PRE
+assert_eq "snaps to Own login when allowed" "('Claude Code', 'login')" "$(py "$PRE
 valid_choice('home', 'Claude Code', 'foundry', U, CA)")"
+assert_eq "Codex in Home snaps to Own login" "('Codex', 'login')" "$(py "$PRE
+valid_choice('home', 'Codex', 'custom', U, CA)")"
 assert_eq "snaps to the first allowed agent" "('Claude Code', 'bedrock')" "$(py "$PRE
 valid_choice('work', 'Codex', 'login', U, CA)")"
-assert_eq "Home from Kiro goes to Claude Code" "('Claude Code', 'anthropic')" "$(py "$PRE
+assert_eq "Home from Kiro goes to Claude Code" "('Claude Code', 'login')" "$(py "$PRE
 valid_choice('home', 'Kiro CLI', 'login', U, CA)")"
 assert_eq "nothing allowed: unchanged" "('Codex', 'login')" "$(py "$PRE
 U['agents'] = {k: {'home': False, 'work': False} for k in U['agents']}

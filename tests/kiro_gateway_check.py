@@ -155,7 +155,7 @@ for be in ("foundry", "bedrock"):
           maude.valid_choice("work", "Crush", "anthropic", U, CU, prefer=be)[1] == be)
 check("no hint, Work: a snap takes the first allowed provider (Bedrock, alphabetical)", maude.valid_choice("work", "Claude Code", "xai", U, CU) == ("Claude Code", "bedrock"))
 check("hint that Work does not allow falls back to the first allowed", maude.valid_choice("work", "Claude Code", "xai", U, CU, prefer="anthropic")[1] == "bedrock")
-check("Home never gets kiro", maude.valid_choice("home", "Claude Code", "kiro", U, CU, prefer="kiro")[1] == "anthropic")
+check("Home never gets kiro", maude.valid_choice("home", "Claude Code", "kiro", U, CU, prefer="kiro")[1] == "login")
 
 # 5. Windows/macOS: a clear refusal
 maude.IS_WIN = True

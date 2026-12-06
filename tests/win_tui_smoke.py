@@ -1802,7 +1802,6 @@ try:
                           "ANTHROPIC_FOUNDRY_API_KEY": "kk"})
     maude.save_project(proj, tag="work", agent="Claude Code", provider="foundry", model="opus")
     maude.creds_gate_precheck = lambda: False
-    akf = maude.anthropic_key_file(); akf.parent.mkdir(parents=True, exist_ok=True); akf.write_text("sk-test\n")  # the Home snap lands on Anthropic: it needs a key to launch
     async def check_t_then_open():
         opened = []
         async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
@@ -1816,9 +1815,9 @@ try:
             await wait_until(pilot, lambda: isinstance(app.screen, maude.HomeWorkScreen))
             (await wait_query(pilot, lambda: app.screen, "#btn-home")).press()
             await wait_until(pilot, lambda: maude.project_tag(proj) == "home")
-            await wait_until(pilot, lambda: maude.load_projects()[maude._project_key(proj)].get("provider") == "anthropic")
+            await wait_until(pilot, lambda: maude.load_projects()[maude._project_key(proj)].get("provider") == "login")
             rec = maude.load_projects()[maude._project_key(proj)]
-            assert rec["provider"] == "anthropic" and rec["agent"] == "Claude Code", rec          # the snapped choice is stored
+            assert rec["provider"] == "login" and rec["agent"] == "Claude Code", rec          # the snapped choice is stored
             app._launch_project(proj)
             await wait_until(pilot, lambda: opened)
             assert opened == [proj] and len(app.screen_stack) == 1, (opened, app.screen_stack)   # Open launches
@@ -1827,16 +1826,15 @@ try:
                                                                       "platforms": {"anthropic": {"home": False, "work": True}}}})
             opened.clear()
             app.apply_policy()
-            await wait_until(pilot, lambda: not maude.valid_choice("home", "Claude Code", "anthropic", maude.load_usage(), maude.load_custom())[1] == "anthropic")
+            await wait_until(pilot, lambda: not maude.valid_choice("home", "Claude Code", "login", maude.load_usage(), maude.load_custom())[1] == "login")
             rec = maude.load_projects()[maude._project_key(proj)]
-            assert (rec["agent"], rec["provider"]) == (app._tool, app._provider) and (app._tool, app._provider) != ("Claude Code", "anthropic"), (rec, app._tool, app._provider)
+            assert (rec["agent"], rec["provider"]) == (app._tool, app._provider) and (app._tool, app._provider) != ("Claude Code", "login"), (rec, app._tool, app._provider)
             app._launch_project(proj)
             await pilot.pause()
             assert not [n for n in app._notifications if "not allowed for Home any more" in n.message], list(app._notifications)
     try:
         asyncio.run(check_t_then_open())
     finally:
-        akf.unlink(missing_ok=True)
         del maude.creds_gate_precheck
         maude.save_settings(dict(MARK))
         rc_file.unlink(missing_ok=True)
@@ -1925,7 +1923,7 @@ try:
     maude.save_settings({**MARK, "usage": {"agents": {"Claude Code": {"home": True, "work": True}}}})
     maude.save_tool("Kiro CLI")
     async def check_default_backend(rcvars, be):
-        rc_file.unlink(missing_ok=True); maude.forget_project(pn2)
+        rc_file.unlink(missing_ok=True); maude.forget_project(pn1); maude.forget_project(pn2)
         maude.write_clauderc(rcvars)
         maude.save_project(pn2, tag="work")                                   # tagged, no agent
         async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
@@ -1940,6 +1938,18 @@ try:
             app._select_project(pn2)
             await wait_until(pilot, lambda: app._selected_project() == pn2 and app._provider == be)
             assert (app._tool, app._provider) == ("Claude Code", be), (app._tool, app._provider)   # the stored record
+            # a blocked stored record shows the first VIABLE choice: the detected backend (Work), Own login (Home)
+            maude.save_project(pn2, tag="work", agent="Claude Code", provider="xai", model="opus")   # Claude Code cannot use xai
+            app._select_project(pn1); await wait_until(pilot, lambda: app._selected_project() == pn1)
+            app._select_project(pn2)
+            await wait_until(pilot, lambda: app._selected_project() == pn2 and app._provider == be)
+            assert (app._tool, app._provider) == ("Claude Code", be), ("blocked Work record", app._tool, app._provider)
+            for ag, pv in (("Claude Code", "foundry"), ("Codex", "xai")):   # Home does not allow Foundry; Codex cannot use xai
+                maude.save_project(pn1, tag="home", agent=ag, provider=pv, model="auto")
+                app._select_project(pn2); await wait_until(pilot, lambda: app._selected_project() == pn2)
+                app._select_project(pn1)
+                await wait_until(pilot, lambda: app._selected_project() == pn1 and app._tag == "home" and app._tool == ag and app._provider == "login")
+                assert (app._tool, app._provider) == (ag, "login"), ("blocked Home record", ag, app._tool, app._provider)
     try:
         asyncio.run(check_default_backend({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
                                            "ANTHROPIC_FOUNDRY_API_KEY": "kk"}, "foundry"))
