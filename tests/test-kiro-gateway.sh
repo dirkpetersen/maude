@@ -91,4 +91,20 @@ assert_eq "uv pin has two 64-hex checksums" "2" "$(grep -cE '^KG_UV_SHA256_[A-Z0
 assert_eq "commit pin is 40 hex" "1" "$(grep -cE '^KG_COMMIT=[0-9a-f]{40}$' "$LIB")"
 assert_eq "bootstrap fetches the lib" "1" "$(grep -c 'pplx.sh kiro-gateway.sh; do' "$REPO_ROOT/light/maude-bootstrap.sh")"
 
+# launch code (needs textual): fake gateway process, fake kiro-cli
+PY="${MAUDE_TEST_PY:-python3}"
+if "$PY" -c "import textual" 2>/dev/null; then
+    mkdir -p "$d/home"
+    out=$(HOME="$d/home" USERPROFILE="$d/home" "$PY" "$REPO_ROOT/tests/kiro_gateway_check.py" "$REPO_ROOT/light" 2>&1) && rc=0 || rc=$?
+    while IFS= read -r line; do
+        case "$line" in
+            *"  PASS "*) PASS=$((PASS+1)); echo "$line" ;;
+            *"  FAIL "*) FAIL=$((FAIL+1)); echo "$line" ;;
+        esac
+    done <<< "$out"
+    if [[ $rc -ne 0 ]] && ! grep -q "  FAIL " <<< "$out"; then FAIL=$((FAIL+1)); echo "  FAIL launch check crashed"; echo "$out" | tail -15; fi
+else
+    skip "textual not installed (set MAUDE_TEST_PY to a python with textual)"
+fi
+
 suite_summary

@@ -177,7 +177,7 @@ try:
             dis = lambda:[back(str(b.label)) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
             assert dis() == [], dis()                                    # the union allows every agent (Perplexity CLI: Work agent tick, Perplexity platform ticked for Work)
             assert get_on() == {"#agent-select": ["Claude Code"], "#model-select": ["opus"]}, get_on()
-            assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("login", "anthropic", "bedrock", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai", "custom")
+            assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("login", "kiro", "anthropic", "bedrock", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai", "custom")
             assert [str(b.label) for b in app.query_one("#provider-select").query(RadioButton)] == \
                 ["Own login", "Anthropic", "Bedrock", "Foundry", "Fireworks", "Google", "OpenAI", "OpenRouter", "Perplexity", "xAI", "Custom"]
             plabels = lambda: labels("#provider-select")

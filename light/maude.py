@@ -596,6 +596,12 @@ def claude_env_extra(st: dict) -> tuple[str, dict]:
     """Pure. (backend, env diff) for Claude Code: the backend rules, the active Anthropic key over them, the
     per-backend model ids, and, in the sandbox with the bypass setting on, the bypass variables."""
     sandbox = st["platform"] == "linux-sandbox"
+    k = st.get("kiro")
+    if k:  # provider AWS Kiro: only the local gateway; the token is ANTHROPIC_AUTH_TOKEN, never ANTHROPIC_API_KEY
+        extra = {"ANTHROPIC_BASE_URL": k["url"], "ANTHROPIC_API_KEY": None, "ANTHROPIC_AUTH_TOKEN": k["token"]}
+        if sandbox and st["bypass"]:
+            extra.update(BYPASS_ENV)
+        return "", extra
     c = st.get("custom")
     if c:  # provider Custom (Anthropic type): the endpoint and its token, added after the scrub; no model ids pinned
         extra = {"ANTHROPIC_BASE_URL": c["url"], "ANTHROPIC_API_KEY": None}
@@ -642,7 +648,12 @@ def claude_launch(st: dict, model: str, resume: str = "") -> tuple[list, dict]:
     env = apply_env(st["environ"], extra)
     argv = [st["exe"]]
     cm = (st.get("custom") or {}).get("model", "")
-    if st.get("custom") and model == MODEL_AUTO and cm and valid_model_id(cm):
+    if st.get("kiro"):
+        mid = kiro_model_id(model)
+        argv += ["--model", mid]
+        env.update({"ANTHROPIC_MODEL": mid, "ANTHROPIC_SMALL_FAST_MODEL": mid,
+                    **{f"ANTHROPIC_DEFAULT_{n}_MODEL": mid for n in CLAUDE_IDS}})  # background calls use the same model
+    elif st.get("custom") and model == MODEL_AUTO and cm and valid_model_id(cm):
         argv += ["--model", cm]  # the Custom endpoint's own model name
     elif model != MODEL_AUTO and claude_model_ok(model):
         alias = {"fable": "FABLE", "opus": "OPUS", "sonnet": "SONNET", "haiku": "HAIKU"}.get(model)
@@ -858,14 +869,14 @@ USAGE_MODES = ("home", "work")
 USAGE_AGENTS = (("Antigravity", "Antigravity"), ("Claude Code", "Claude Code"), ("Codex", "Codex"), ("Crush", "Crush"),
                 ("GitHub Copilot CLI", "GitHub Copilot"), ("Grok CLI", "Grok"), ("Kiro CLI", "Kiro CLI"),
                 ("OpenCode", "OpenCode"), ("Perplexity CLI", "Perplexity CLI"))
-USAGE_PLATFORMS = (("anthropic", "Anthropic"), ("bedrock", "AWS Bedrock"), ("foundry", "Azure Foundry"),
+USAGE_PLATFORMS = (("anthropic", "Anthropic"), ("bedrock", "AWS Bedrock"), ("kiro", "AWS Kiro"), ("foundry", "Azure Foundry"),
                    ("fireworks", "Fireworks"), ("google", "Google"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"),
                    ("perplexity", "Perplexity"), ("xai", "xAI"), ("custom", "Custom"))
 # Ticked for Work by default (Claude Code for Home too); every other row is ticked for Home only.
-USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI", "Perplexity CLI"), "platforms": ("bedrock", "foundry", "perplexity")}
+USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI", "Perplexity CLI"), "platforms": ("bedrock", "foundry", "perplexity", "kiro")}
 USAGE_HOME_TOO = {"agents": ("Claude Code",), "platforms": ()}  # ticked for Work AND Home by default
 KEY_ONLY_PLATFORMS = ("fireworks", "google", "openai", "openrouter", "perplexity", "xai")  # one API key each, ~/.maude/keys/<id>
-KEY_PLATFORMS = ("anthropic", "bedrock", "foundry") + KEY_ONLY_PLATFORMS  # the Keys/Auth tab ("custom" has its own)
+KEY_PLATFORMS = ("anthropic", "bedrock", "kiro", "foundry") + KEY_ONLY_PLATFORMS  # the Keys/Auth tab ("custom" has its own); kiro shows a note, no key
 CUSTOM_TYPES = ("openai", "anthropic")  # Settings > Custom: OpenAI-compatible or Anthropic-compatible
 # Thinking level: Maude never passes an effort flag. An old ",<effort>" suffix in maude-model is still read (and ignored).
 EFFORTS       = ("low", "medium", "high", "xhigh", "max")
@@ -2114,7 +2125,7 @@ PROJECT_FIELDS = ("tag", "agent", "provider", "model")
 WORK_ONLY_AGENTS = ("Kiro CLI", "GitHub Copilot CLI")  # the migration never ticks them for Home
 # Provider ids per agent. "login" = the agent's own sign-in. "custom" only fits the endpoint type in CUSTOM_FIT.
 AGENT_PROVIDERS = {
-    "Claude Code": ("login", "anthropic", "bedrock", "foundry", "custom"),
+    "Claude Code": ("kiro", "login", "anthropic", "bedrock", "foundry", "custom"),  # kiro first: valid_choice prefers it
     "Codex": ("login", "openai", "custom"),
     "Antigravity": ("login",), "Kiro CLI": ("login",), "GitHub Copilot CLI": ("login",),
     "Grok CLI": ("login", "xai"),
@@ -2128,6 +2139,8 @@ PLATFORM_ENV = {
     "anthropic": (("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
                    "CLAUDE_CODE_OAUTH_TOKEN"), ()),
     "bedrock": (("CLAUDE_CODE_USE_BEDROCK",), ("AWS_",)),
+    # the kiro-gateway settings (see KG_CONFIG_ENV); exact names only, so a Kiro CLI launch keeps its own KIRO_* variables
+    "kiro": (("KIRO_GATEWAY_API_KEY", "ACP_TRUST_TOOLS", "MCP_DISCOVERY", "TIKTOKEN_CACHE_DIR", "KIRO_MCP_SERVERS"), ()),
     "foundry": (("CLAUDE_CODE_USE_FOUNDRY",), ("ANTHROPIC_FOUNDRY_", "AZURE_")),
     "openai": (("CODEX_API_KEY",), ("OPENAI_",)),
     "openrouter": (("OPENROUTER_API_KEY",), ()),
@@ -2292,7 +2305,7 @@ def migrate_tags(projects: dict, backend: str | None) -> dict:
 
 # ── Work/Home: what a launch gets (pure; launch_spec is the one place that builds an agent's argv and env) ──────
 
-PROVIDER_LABELS = {"login": "Own login", "anthropic": "Anthropic", "bedrock": "Bedrock", "foundry": "Foundry",
+PROVIDER_LABELS = {"login": "Own login", "kiro": "AWS Kiro", "anthropic": "Anthropic", "bedrock": "Bedrock", "foundry": "Foundry",
                    "fireworks": "Fireworks", "google": "Google", "openai": "OpenAI", "openrouter": "OpenRouter", "perplexity": "Perplexity",
                    "xai": "xAI", "custom": "Custom"}
 PROVIDER_IDS = tuple(PROVIDER_LABELS)  # the fixed pool of the Provider column
@@ -2367,7 +2380,7 @@ def launch_block(agent: str, provider: str, tag: str | None, ctx: dict, model: s
     return "", ""
 
 
-def claude_provider_state(provider: str, base: dict, keep: set, keys: dict, custom: dict) -> dict:
+def claude_provider_state(provider: str, base: dict, keep: set, keys: dict, custom: dict, kiro: dict | None = None) -> dict:
     """Pure. A claude_state() `base` narrowed to one provider: the environment and the clauderc lose every variable
     of a platform that is not kept, the backend is forced (login: the claude.ai login; foundry, bedrock, anthropic:
     that one; custom: the Anthropic type endpoint, its URL and token are added after the scrub in claude_env_extra)."""
@@ -2385,6 +2398,8 @@ def claude_provider_state(provider: str, base: dict, keep: set, keys: dict, cust
     st["parked"] = bool(base.get("parked")) and provider == "bedrock"
     st["custom"] = ({"url": custom.get("url", ""), "key": keys.get("custom", ""), "model": custom.get("model", "")}
                     if provider == "custom" else None)
+    if provider == "kiro":  # the local gateway Maude started (url + token); launch_spec refuses it when it is missing
+        st["kiro"] = {"url": kiro["url"], "token": kiro["token"]}
     if provider == "login" and base["environ"].get("CLAUDE_CODE_OAUTH_TOKEN"):  # a token login is the own login
         st["environ"]["CLAUDE_CODE_OAUTH_TOKEN"] = base["environ"]["CLAUDE_CODE_OAUTH_TOKEN"]
     return st
@@ -2400,7 +2415,9 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
     keep = launch_keep(provider, tag, ctx["usage"])
     keys = ctx["keys"]
     if agent == DEFAULT_TOOL:
-        st = claude_provider_state(provider, ctx["claude"], keep, keys, ctx["custom"])
+        if provider == "kiro" and not ctx.get("kiro"):
+            raise ValueError("the AWS Kiro gateway is not running")
+        st = claude_provider_state(provider, ctx["claude"], keep, keys, ctx["custom"], ctx.get("kiro"))
         argv, env = claude_launch(st, model, resume)
     else:
         argv = tool_command(agent, MODEL_AUTO if agent in ("OpenCode", "Crush") else model, fresh)
@@ -2424,6 +2441,188 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
     if "perplexity" in keep and keys.get("perplexity"):
         env["PERPLEXITY_API_KEY"] = keys["perplexity"]
     return argv, env
+
+
+# ── AWS Kiro provider (Claude Code through the third-party kiro-gateway, sandbox only) ──────────────────────────
+# The gateway (pinned in lib/kiro-gateway.sh, AGPL-3.0, run as a separate process) is a local /v1/messages server that
+# talks to `kiro-cli acp`. Claude Code's own tools do NOT run through it: Kiro answers, ACP_TRUST_TOOLS=false keeps
+# Kiro's own agent from acting on the host. Env names checked in the pinned source (kiro/config.py, main.py).
+KG_DIR = Path.home() / ".local" / "share" / "maude" / "kiro-gateway"
+KG_STATE = STATE_DIR / "kiro-gateway.json"   # {"pid", "port", "token"}, mode 0600
+KG_LOG = STATE_DIR / "kiro-gateway.log"      # mode 0600, truncated at each start
+KG_WORKDIR = STATE_DIR / "kiro-gateway-ws"   # an empty folder: the gateway's own working directory
+KG_AUTO_MODEL = "claude-auto"                # the gateway lists it (the Anthropic-shaped name of Kiro's "auto")
+KG_START_TIMEOUT = 60
+# Every setting the gateway reads from the environment (from the pinned source): all removed, then ours are set.
+KG_CONFIG_ENV = ("ACP_ENABLED", "ACP_STDIO_MAX_BYTES", "ACP_SURFACE_THINKING", "ACP_SURFACE_TOOL_CALLS", "ACP_TIMEOUT",
+                 "ACP_TOOL_ALLOW", "ACP_TOOL_DENY", "ACP_TRUST_TOOLS", "ACP_WORKSPACE_DIR", "ANTHROPIC_SHIM_ENABLED",
+                 "COMPLIANCE_MODE", "DEBUG", "DEFAULT_MAX_INPUT_TOKENS", "DEFAULT_MAX_TOKENS", "DEFAULT_MODEL",
+                 "ENFORCE_MAX_TOKENS", "HIDDEN_MODELS", "HOST", "KIRO_ACP_AGENT", "KIRO_ACP_EFFORT", "KIRO_ACP_ENGINE",
+                 "KIRO_ACP_EXTRA_ARGS", "KIRO_ACP_MODE", "KIRO_ACP_MODEL", "KIRO_CLI_COMMAND", "KIRO_CLI_PATH",
+                 "KIRO_GATEWAY_API_KEY", "KIRO_MCP_CONFIG", "KIRO_MCP_SERVERS", "LOG_LEVEL", "MCP_DISCOVERY",
+                 "MCP_INIT_TIMEOUT", "MODEL_ALIASES", "MODEL_VALIDATION", "OPENAI_SHIM_ENABLED", "PORT",
+                 "SANITIZE_SYSTEM_PROMPTS", "SERVER_HOST", "SERVER_PORT", "SSE_KEEPALIVE_INTERVAL", "TIKTOKEN_CACHE_DIR")
+KIRO_TERMS_URL = "https://kiro.dev/faq/"
+
+
+def kiro_model_id(model: str) -> str:
+    """Pure. The model id Claude Code gets with provider AWS Kiro: only a full claude-* id (models.json) is passed
+    through, everything else (auto, opus, ...) is the gateway's auto model."""
+    # shortcut: Kiro's real model list is only known after a login, so aliases map to auto; map them when the list is checked
+    return model if model.startswith("claude-") and valid_model_id(model) else KG_AUTO_MODEL
+
+
+def kiro_gateway_installed() -> bool:
+    """True when lib/kiro-gateway.sh finished (marker file) and the venv python exists."""
+    return (KG_DIR / ".maude-ok").is_file() and (KG_DIR / ".venv" / "bin" / "python").exists()
+
+
+def kiro_gateway_env(environ: dict, token: str, kiro_exe: str) -> dict:
+    """Pure. The environment of the gateway process: the scrub of `environ` (no other platform's key; the AWS shared files
+    stay, kiro-cli's login may need ~/.aws/config), every gateway setting removed, then ours: the token, no tool
+    auto-approval, no MCP discovery (it would make kiro-cli start servers from ~/.claude/settings.json and the project's
+    .mcp.json), the pre-seeded tiktoken cache (no download), and kiro-cli by full path."""
+    env = {k: v for k, v in scrub_env(environ, set(), aws_files=False).items() if k not in KG_CONFIG_ENV}
+    env.update({"KIRO_GATEWAY_API_KEY": token, "ACP_TRUST_TOOLS": "false", "MCP_DISCOVERY": "off",
+                "TIKTOKEN_CACHE_DIR": str(KG_DIR / "tiktoken-cache"), "KIRO_CLI_PATH": kiro_exe,
+                "ACP_WORKSPACE_DIR": str(KG_WORKDIR), "PYTHONDONTWRITEBYTECODE": "1"})
+    return env
+
+
+def kiro_gateway_argv(port: int) -> list:
+    return [str(KG_DIR / ".venv" / "bin" / "python"), "main.py", "--host", "127.0.0.1", "--port", str(port)]
+
+
+def kiro_probe(port: int, token: str, timeout: float = 3.0) -> bool:
+    """True when a gateway answers on 127.0.0.1:port AND accepts the token. /health and /v1/models need no token, so the
+    token is checked with count_tokens (local, no Kiro call)."""
+    base = "http://127.0.0.1:%d" % port
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(base + "/health", timeout=timeout) as r:
+            if r.status != 200:
+                return False
+        body = json.dumps({"model": KG_AUTO_MODEL, "messages": [{"role": "user", "content": "hi"}]}).encode()
+        req = urllib.request.Request(base + "/v1/messages/count_tokens", data=body, headers={
+            "Authorization": "Bearer " + token, "Content-Type": "application/json", "anthropic-version": "2023-06-01"})
+        with opener.open(req, timeout=timeout) as r:
+            return r.status == 200
+    except (OSError, ValueError):  # URLError, HTTPError (401), timeouts, bad JSON are all subclasses
+        return False
+
+
+def _kg_read_state() -> dict:
+    try:
+        d = json.loads(KG_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    ok = (isinstance(d, dict) and isinstance(d.get("pid"), int) and isinstance(d.get("port"), int)
+          and isinstance(d.get("token"), str) and d["token"])
+    return d if ok else {}
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:  # EPERM: it exists
+        return True
+    return True
+
+
+def _free_port() -> int:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def kiro_gateway_ensure(environ: dict, kiro_exe: str, say=print, probe=kiro_probe, sleep=time.sleep,
+                        timeout: float = KG_START_TIMEOUT) -> dict | None:
+    """Start the gateway if it is not running, return {"url", "token"} or None (the reason was said). A running one is
+    reused when the pid in ~/.maude/kiro-gateway.json is alive and /health and the token answer. It is left running
+    between launches on purpose: its start takes seconds (kiro-cli handshake) and Claude Code sessions can overlap; it
+    only listens on 127.0.0.1 and wants the token, which only the 0600 state file and Claude's environment hold.
+    shortcut: a gateway whose pid is alive but does not answer is not killed (the pid may be recycled); stop it by hand."""
+    st = _kg_read_state()
+    if st and _pid_alive(st["pid"]) and probe(st["port"], st["token"]):
+        return {"url": "http://127.0.0.1:%d" % st["port"], "token": st["token"]}
+    import secrets
+    token, port = secrets.token_urlsafe(32), _free_port()
+    try:
+        maude_dir()
+        KG_WORKDIR.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(str(KG_LOG), os.O_WRONLY + os.O_CREAT + os.O_TRUNC, 0o600)
+        os.chmod(str(KG_LOG), 0o600)
+        with os.fdopen(fd, "wb") as log:
+            proc = subprocess.Popen(kiro_gateway_argv(port), cwd=str(KG_DIR), env=kiro_gateway_env(environ, token, kiro_exe),
+                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        _write_private(KG_STATE, json.dumps({"pid": proc.pid, "port": port, "token": token}).encode("utf-8"))
+    except OSError as err:
+        say("Could not start the AWS Kiro gateway: %s" % err)
+        return None
+    say("Starting the AWS Kiro gateway...")
+    waited = 0.0
+    while waited < timeout:
+        if probe(port, token):
+            return {"url": "http://127.0.0.1:%d" % port, "token": token}
+        if proc.poll() is not None:
+            break
+        sleep(0.5)
+        waited += 0.5
+    say("The AWS Kiro gateway did not become ready. See %s" % KG_LOG)
+    return None
+
+
+def kiro_prepare(ctx: dict, ask=input, say=print, install=None, ensure=kiro_gateway_ensure) -> bool:
+    """Before Claude Code starts with provider AWS Kiro: sandbox only; the gateway installed (offer the install);
+    kiro-cli installed and logged in (device flow, as for the Kiro agent); the gateway running. Sets ctx["kiro"].
+    False = refused (the reason was said)."""
+    if is_native():
+        say("AWS Kiro is not supported on Windows or macOS yet. Choose another provider.")
+        return False
+    if not kiro_gateway_installed():
+        try:
+            yes = ask("The AWS Kiro gateway is not installed. Install it now? [Y/n] ").strip().lower() in ("", "y", "yes")
+        except (EOFError, KeyboardInterrupt):
+            yes = False
+        if not yes or not (install or sandbox_kiro_gateway_install)(say) or not kiro_gateway_installed():
+            say("The AWS Kiro gateway is not installed, so Claude Code cannot use AWS Kiro.")
+            return False
+    exe = _agent_exe("Kiro CLI", False)  # offers the kiro-cli install; never the weekly update question
+    if not exe:
+        return False
+    env = scrub_env(ctx["environ"], set(), aws_files=False)
+    if subprocess.run([exe, "whoami"], capture_output=True, env=env).returncode != 0:
+        # Interop is off in the sandbox, so a browser cannot open: use the device code flow.
+        subprocess.run([exe, "login", "--use-device-flow"], check=False, env=env)
+        if subprocess.run([exe, "whoami"], capture_output=True, env=env).returncode != 0:
+            say("You are not logged in to Kiro. Run kiro-cli login --use-device-flow and try again.")
+            return False
+    gw = ensure(ctx["environ"], exe, say=say)
+    if not gw:
+        return False
+    ctx["kiro"] = gw
+    return True
+
+
+def sandbox_kiro_gateway_install(say=print, run=subprocess.run) -> bool:
+    """Run update_kiro_gateway from ~/.local/lib/maude/kiro-gateway.sh (the time limit is inside the lib). True = ok."""
+    lib = Path.home() / ".local" / "lib" / "maude" / "kiro-gateway.sh"
+    if not lib.is_file():
+        say("%s is missing; run 'maude update' once." % lib)
+        return False
+    say("Installing the AWS Kiro gateway (a few minutes the first time)...")
+    try:
+        r = run(["bash", "-c", '. "%s" && update_kiro_gateway' % lib], stdout=subprocess.PIPE, text=True)
+    except OSError as err:
+        say("Could not run the installer: %s" % err)
+        return False
+    for line in (r.stdout or "").splitlines():
+        if line.strip():
+            say("  " + line.strip())
+    return r.returncode == 0
 
 
 # ── Per-provider launch config (pure builders; the wiring into launch_spec comes later) ─────────────────────────
@@ -2837,6 +3036,9 @@ def _open_claude(path: Path, model: str, fresh: bool, provider: str, tag: str | 
         input("Press Enter to go back. ")
         return
     ctx["claude"]["exe"] = exe
+    if provider == "kiro" and not kiro_prepare(ctx):
+        input("Press Enter to go back. ")
+        return
     if not tag or platform_allowed_in(tag, "perplexity", ctx["usage"]):
         with _timed("sync_perplexity"):
             sync_perplexity()
@@ -5236,7 +5438,7 @@ class CredsEntryScreen(ModalScreen[bool]):
         self._focus_later(self._FOCUS[mode])
 
     _FOCUS = {"workhome": "#use-agents-antigravity-home", "paste": "#creds-text", "anthropic": "#creds-anthropic-key",
-              "bedrock": "#creds-aws-key", "foundry": "#creds-foundry-url", "custom": "#creds-oc-url",
+              "bedrock": "#creds-aws-key", "kiro": "#creds-platform", "foundry": "#creds-foundry-url", "custom": "#creds-oc-url",
               **{p: f"#creds-key-{p}" for p in KEY_ONLY_PLATFORMS}}
 
     def _focus_later(self, selector: str) -> None:
@@ -5336,6 +5538,10 @@ class CredsEntryScreen(ModalScreen[bool]):
                         id="creds-foundry-url")
             yield Label("ANTHROPIC_FOUNDRY_API_KEY:")
             yield Input(placeholder="api key", id="creds-foundry-key", password=True)
+        with Vertical(id="creds-pane-kiro", classes="creds-pane"):
+            yield Label("AWS Kiro uses your kiro-cli login: no key here. Maude starts a local gateway (kiro-gateway,")
+            yield Label("AGPL-3.0, 127.0.0.1 only) that lets Claude Code talk to Kiro. Claude Code's own tools do not")
+            yield Label("run through it. Check the Kiro terms before you use it: " + KIRO_TERMS_URL)
         for platform, label in USAGE_PLATFORMS:
             if platform in KEY_ONLY_PLATFORMS:
                 with Vertical(id=f"creds-pane-{platform}", classes="creds-pane"):

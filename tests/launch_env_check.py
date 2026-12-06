@@ -77,7 +77,7 @@ kd.mkdir(parents=True, exist_ok=True)
 _, e = maude.launch_spec("Codex", "openai", "auto", "home", False, ctx0())
 check("provider key added after the scrub", e.get("OPENAI_API_KEY") == "sk-own", e.get("OPENAI_API_KEY"))
 for agent in maude.AGENTS:
-    a, _ = maude.launch_spec(agent, maude.AGENT_PROVIDERS[agent][0], "auto", "home", False, ctx0())
+    a, _ = maude.launch_spec(agent, [p for p in maude.AGENT_PROVIDERS[agent] if p != "kiro"][0], "auto", "home", False, ctx0())
     check("%s: no effort flag" % agent, not any("effort" in x for x in a), a)
 check("Kiro in Home is blocked", maude.launch_block("Kiro CLI", "login", "home", ctx0())[1] == "workhome")
 
