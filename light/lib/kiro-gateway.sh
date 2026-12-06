@@ -53,7 +53,7 @@ update_kiro_gateway() {
     uv=$(_kg_ensure_uv) || { echo "cli: failed (uv)"; return 1; }
     # Python 3.14: an existing one (system or uv's) is used, else uv installs its own copy (user level).
     if ! "$uv" python find 3.14 >/dev/null 2>&1; then
-        timeout -k 10 "$t" "$uv" python install 3.14 </dev/null >/dev/null 2>&1 || { echo "cli: failed (python 3.14)"; return 1; }
+        UV_PYTHON_INSTALL_BIN=0 timeout -k 10 "$t" "$uv" python install 3.14 </dev/null >/dev/null 2>&1 || { echo "cli: failed (python 3.14)"; return 1; }
     fi
     if [[ -d "$dir/.git" ]]; then
         git -C "$dir" fetch --quiet origin "$KG_COMMIT" 2>/dev/null && git -C "$dir" checkout --quiet --force "$KG_COMMIT" 2>/dev/null \
@@ -76,6 +76,8 @@ update_kiro_gateway() {
     # The project itself is not built (no hatch-vcs needed): the gateway is run as `python main.py` from this folder.
     (cd "$dir" && timeout -k 10 "$t" "$uv" sync --frozen --no-dev --no-install-project --python 3.14 </dev/null >/dev/null 2>&1) \
         || { echo "cli: failed (uv sync)"; return 1; }
+    # main.py calls load_dotenv(), which walks up from this folder: an empty 0600 .env here stops it before ~/.local/share/maude/.env and ~/.env
+    ( umask 077; : > "$dir/.env" ) && chmod 600 "$dir/.env" || { echo "cli: failed (.env)"; return 1; }
     # tiktoken's cache file name is the SHA-1 of the URL.
     name=$(printf '%s' "$KG_VOCAB_URL" | sha1sum | cut -d' ' -f1)
     mkdir -p "$dir/tiktoken-cache" || return 1

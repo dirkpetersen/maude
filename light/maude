@@ -801,6 +801,8 @@ update_all() {
     . "$MAUDE_LIB_DIR/cli-tools.sh" 2>/dev/null || true
     # shellcheck source=/dev/null
     . "$MAUDE_LIB_DIR/pplx.sh" 2>/dev/null || true
+    # shellcheck source=/dev/null
+    . "$MAUDE_LIB_DIR/kiro-gateway.sh" 2>/dev/null || true
 
     if declare -F update_skills >/dev/null; then
         _alloc_job skills
@@ -823,6 +825,12 @@ update_all() {
         _alloc_job pplx
         ( update_pplx ) > "${JOUT[pplx]}" 2> "${JERR[pplx]}" 8>&- &
         JPID[pplx]=$!
+    fi
+    # AWS Kiro gateway: refreshed only when it is already installed (the TUI offers the first install).
+    if [[ -f "$HOME/.local/share/maude/kiro-gateway/.maude-ok" ]] && declare -F update_kiro_gateway >/dev/null; then
+        _alloc_job kirogw
+        ( update_kiro_gateway ) > "${JOUT[kirogw]}" 2> "${JERR[kirogw]}" 8>&- &
+        JPID[kirogw]=$!
     fi
 
     local _jname _pend=()
@@ -1032,6 +1040,18 @@ update_all() {
         rc=1
     fi
     echo ""
+    if [[ -n "${JPID[kirogw]:-}" ]]; then
+        echo -e "${BOLD}Updating the AWS Kiro gateway...${NC}"
+        while IFS= read -r _rline; do
+            [[ -z "$_rline" ]] && continue
+            if [[ "${JRC[kirogw]:-1}" -eq 0 ]]; then echo -e "${GREEN}  ✓ ${_rline}${NC}"; else echo -e "${YELLOW}  ${_rline}${NC}"; fi
+        done < "${JOUT[kirogw]}"
+        while IFS= read -r _eline; do
+            [[ -n "$_eline" ]] && echo -e "${YELLOW}  ! ${_eline}${NC}"
+        done < "${JERR[kirogw]}"
+        [[ "${JRC[kirogw]:-1}" -ne 0 ]] && rc=1
+        echo ""
+    fi
     # Idempotent: ~/.kiro/skills follows ~/.claude/skills (a no-op when Kiro is not installed).
     if declare -F link_kiro_skills >/dev/null && ! link_kiro_skills; then
         echo -e "${YELLOW}  ! could not link ~/.kiro/skills${NC}"

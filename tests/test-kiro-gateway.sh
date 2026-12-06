@@ -19,7 +19,7 @@ good=$(git -C "$d/src" rev-parse HEAD)
 
 cat > "$d/bin/uv" <<'EOS'
 #!/usr/bin/env bash
-echo "UV $*" >> "$FAKE_LOG"
+echo "UV $* BIN=${UV_PYTHON_INSTALL_BIN:-}" >> "$FAKE_LOG"
 case "$1 $2" in
   "python find") [[ "${FAKE_MODE:-}" == nopython ]] && exit 1; exit 0 ;;
   "python install") exit 0 ;;
@@ -54,6 +54,7 @@ assert_contains "install: status line" "cli: installed" "$RUN_OUT"
 assert_eq "install: pinned commit checked out" "$good" "$(git -C "$kg" rev-parse HEAD)"
 assert_file_exists "install: vocabulary seeded under the tiktoken name" "$kg/tiktoken-cache/$name"
 assert_file_exists "install: ok marker" "$kg/.maude-ok"
+assert_eq "install: empty 0600 .env stops load_dotenv" "0 600" "$(stat -c '%s %a' "$kg/.env")"
 assert_contains "install: uv sync frozen, no dev, no project build" "sync --frozen --no-dev --no-install-project --python 3.14" "$(cat "$d/log")"
 assert_eq "install: python 3.14 found, not installed" "0" "$(grep -c 'python install' "$d/log")"
 assert_eq "install: only the vocabulary was downloaded" "1" "$(grep -c '^CURL' "$d/log")"
@@ -64,7 +65,7 @@ assert_eq "second run: vocabulary not downloaded again" "0" "$(grep -c '^CURL' "
 
 mkdir -p "$d/h2"
 run "$d/h2" nopython
-assert_contains "no python 3.14: uv installs it" "UV python install 3.14" "$(cat "$d/log")"
+assert_contains "no python 3.14: uv installs it, without a bin shim" "UV python install 3.14 BIN=0" "$(cat "$d/log")"
 
 h="$d/h3"; mkdir -p "$h"
 run "$h" ok "0000000000000000000000000000000000000000"
@@ -90,6 +91,10 @@ assert_eq "_kg_download: bad file removed" "no" "$([[ -e "$d/f" ]] && echo yes |
 assert_eq "uv pin has two 64-hex checksums" "2" "$(grep -cE '^KG_UV_SHA256_[A-Z0-9_]+=[0-9a-f]{64}$' "$LIB")"
 assert_eq "commit pin is 40 hex" "1" "$(grep -cE '^KG_COMMIT=[0-9a-f]{40}$' "$LIB")"
 assert_eq "bootstrap fetches the lib" "1" "$(grep -c 'pplx.sh kiro-gateway.sh; do' "$REPO_ROOT/light/maude-bootstrap.sh")"
+
+assert_eq "maude update refreshes an installed gateway (background job)" "1" "$(grep -c '( update_kiro_gateway ) > ' "$REPO_ROOT/light/maude")"
+assert_eq "maude update: only when already installed" "1" "$(grep -c 'kiro-gateway/.maude-ok" \]\] && declare -F update_kiro_gateway' "$REPO_ROOT/light/maude")"
+assert_exit_zero "bash -n maude" bash -n "$REPO_ROOT/light/maude"
 
 # launch code (needs textual): fake gateway process, fake kiro-cli
 PY="${MAUDE_TEST_PY:-python3}"

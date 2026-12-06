@@ -102,6 +102,22 @@ try:
     st2 = json.loads(maude.KG_STATE.read_text())
     check("running gateway is reused (same pid, port, token, nothing said)", gw2 == c["kiro"] and st2 == st and not msgs, (gw2, msgs))
     check("probe: a wrong token is refused", not maude.kiro_probe(st["port"], "wrong"))
+    envf = KG / ".env"
+    check("empty 0600 .env in the gateway dir (stops load_dotenv)", envf.is_file() and envf.stat().st_size == 0
+          and stat.S_IMODE(envf.stat().st_mode) == 0o600)
+
+    # a recycled pid: the state names a live process that is not our gateway; the token must never be probed with
+    real_state = maude.KG_STATE.read_text()
+    maude.KG_STATE.write_text(json.dumps({"pid": os.getpid(), "port": st["port"], "token": "SECRET-OLD-TOKEN"}))
+    probed = []
+    gw3 = maude.kiro_gateway_ensure(c["environ"], str(kiro), say=say,
+                                    probe=lambda p, t: (probed.append(t), maude.kiro_probe(p, t))[1], timeout=20)
+    st3 = json.loads(maude.KG_STATE.read_text())
+    check("recycled pid: old token never sent, a new gateway started", "SECRET-OLD-TOKEN" not in probed and gw3
+          and st3["pid"] != os.getpid() and st3["token"] != "SECRET-OLD-TOKEN", (probed, st3))
+    os.kill(st["pid"], signal.SIGTERM)  # the first fake gateway
+    st = st3
+    c["kiro"] = gw3
 
     # 4. what Claude Code gets
     argv, env = maude.launch_spec("Claude Code", "kiro", "opus", "work", False, c, "continue")
@@ -122,6 +138,24 @@ finally:
         os.kill(json.loads(maude.KG_STATE.read_text())["pid"], signal.SIGTERM)  # the fake gateway, by its own pid
     except (OSError, ValueError, KeyError):
         pass
+
+# 4b. Kiro's "allow all actions" box makes AWS Kiro for Claude Code refuse
+cb = dict(ctx(), kiro_allow_all=True)
+blk = maude.launch_block("Claude Code", "kiro", "work", cb)
+check("kiro_allow_all on: launch refused with the Settings message",
+      blk == ("AWS Kiro for Claude Code needs 'Kiro: allow all actions' off in Settings.", "workhome"), blk)
+check("kiro_allow_all off: launch allowed", maude.launch_block("Claude Code", "kiro", "work", dict(cb, kiro_allow_all=False)) == ("", ""))
+
+# 4c. a Foundry/Bedrock user never snaps to AWS Kiro (prefer = the detected backend)
+U, CU = maude.load_usage(), maude.load_custom()
+for be in ("foundry", "bedrock"):
+    check("snap back to Claude Code with hint %s (Work) -> %s" % (be, be),
+          maude.valid_choice("work", "Claude Code", "xai", U, CU, prefer=be) == ("Claude Code", be))
+    check("snap from Crush to Claude Code with hint %s (Work) -> %s" % (be, be),
+          maude.valid_choice("work", "Crush", "anthropic", U, CU, prefer=be)[1] == be)
+check("no hint (nothing detected), Work: AWS Kiro is the default", maude.valid_choice("work", "Claude Code", "xai", U, CU) == ("Claude Code", "kiro"))
+check("hint that Work does not allow falls back to the first allowed", maude.valid_choice("work", "Claude Code", "xai", U, CU, prefer="anthropic")[1] == "kiro")
+check("Home never gets kiro", maude.valid_choice("home", "Claude Code", "kiro", U, CU, prefer="kiro")[1] == "login")
 
 # 5. Windows/macOS: a clear refusal
 maude.IS_WIN = True

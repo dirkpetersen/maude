@@ -2249,15 +2249,16 @@ def allowed_agents(tag: str | None, usage: dict, custom: dict | None = None) -> 
     return tuple(a for a in AGENTS if allowed_providers(a, tag, usage, custom))
 
 
-def valid_choice(tag: str | None, agent: str, provider: str, usage: dict, custom: dict | None) -> tuple:
+def valid_choice(tag: str | None, agent: str, provider: str, usage: dict, custom: dict | None, prefer: str = "") -> tuple:
     """(agent, provider) unchanged when allowed, else the agent with its first allowed provider, else the first
-    allowed agent with its first provider. Nothing allowed: unchanged."""
+    allowed agent with its first provider. Nothing allowed: unchanged. `prefer` (the detected Claude backend) is taken
+    instead of the first provider when the snapped agent allows it, so a Foundry or Bedrock user never lands on AWS Kiro."""
     if not provider_block(agent, provider, tag, usage, custom):
         return agent, provider
     for a in (agent,) + tuple(x for x in AGENTS if x != agent):
         provs = allowed_providers(a, tag, usage, custom)
         if provs:
-            return a, provs[0]
+            return a, (prefer if prefer in provs else provs[0])
     return agent, provider
 
 
@@ -2374,6 +2375,8 @@ def launch_block(agent: str, provider: str, tag: str | None, ctx: dict, model: s
     why = provider_block(agent, provider, tag, ctx["usage"], ctx["custom"])
     if why:
         return why + " Change it in Settings > Work/Home.", "workhome"
+    if provider == "kiro" and ctx.get("kiro_allow_all"):  # Kiro's own tools would run with no questions under `kiro-cli acp`
+        return "AWS Kiro for Claude Code needs 'Kiro: allow all actions' off in Settings.", "workhome"
     page = provider_missing(agent, provider, ctx, model)
     if page:
         return "%s has no saved key or login for %s yet." % (agent, PROVIDER_LABELS.get(provider, provider)), page
@@ -2521,14 +2524,12 @@ def _kg_read_state() -> dict:
     return d if ok else {}
 
 
-def _pid_alive(pid: int) -> bool:
+def _pid_cmdline(pid: int) -> list:
+    """argv of a running process from /proc ([] when it is gone or unreadable). Linux only, which is all the gateway supports."""
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:  # EPERM: it exists
-        return True
-    return True
+        return Path("/proc/%d/cmdline" % pid).read_bytes().rstrip(b"\0").decode("utf-8", "replace").split("\0")
+    except OSError:
+        return []
 
 
 def _free_port() -> int:
@@ -2546,13 +2547,16 @@ def kiro_gateway_ensure(environ: dict, kiro_exe: str, say=print, probe=kiro_prob
     only listens on 127.0.0.1 and wants the token, which only the 0600 state file and Claude's environment hold.
     shortcut: a gateway whose pid is alive but does not answer is not killed (the pid may be recycled); stop it by hand."""
     st = _kg_read_state()
-    if st and _pid_alive(st["pid"]) and probe(st["port"], st["token"]):
+    # the pid must still be OUR gateway (a recycled pid must never get the token): its command line is exactly ours
+    if st and _pid_cmdline(st["pid"]) == kiro_gateway_argv(st["port"]) and probe(st["port"], st["token"]):
         return {"url": "http://127.0.0.1:%d" % st["port"], "token": st["token"]}
     import secrets
     token, port = secrets.token_urlsafe(32), _free_port()
     try:
         maude_dir()
         KG_WORKDIR.mkdir(mode=0o700, exist_ok=True)
+        if not (KG_DIR / ".env").exists():  # an empty .env stops the gateway's load_dotenv() walk up the folders
+            os.close(os.open(str(KG_DIR / ".env"), os.O_WRONLY + os.O_CREAT, 0o600))
         fd = os.open(str(KG_LOG), os.O_WRONLY + os.O_CREAT + os.O_TRUNC, 0o600)
         os.chmod(str(KG_LOG), 0o600)
         with os.fdopen(fd, "wb") as log:
@@ -2849,7 +2853,8 @@ def write_launch_files(agent: str, provider: str, model: str, ctx: dict) -> None
 def launch_context() -> dict:
     """The impure inputs of launch_spec for this machine."""
     return {"environ": dict(os.environ), "usage": load_usage(), "custom": load_custom(), "keys": launch_keys(),
-            "bypass": claude_bypass_on(), "platform": current_platform(), "claude": claude_state()}
+            "bypass": claude_bypass_on(), "platform": current_platform(), "claude": claude_state(),
+            "kiro_allow_all": load_settings().get("kiro_allow_all") is True}
 
 
 BACKEND_WORDS = {"foundry": "Azure Foundry", "bedrock": "AWS Bedrock", "login": "your Claude login",
@@ -8227,7 +8232,7 @@ class MaudeApp(App):
             pass
         self._hint = hint  # the Claude backend in use: the provider of Claude Code for a project without a record
         self._tool, self._provider = valid_choice(None, self._tool, hint if self._tool == DEFAULT_TOOL else "login",
-                                                  self._usage, self._custom)
+                                                  self._usage, self._custom, prefer=hint)
         self._migration = migrate_workhome(lambda: [p["path"] for p in list_projects(self._extra)] + [f for f in plat_outside_projects() if os.path.isdir(f)])
 
     def compose(self) -> ComposeResult:
@@ -8834,7 +8839,7 @@ class MaudeApp(App):
         provider = rec.get("provider") or (self._provider if agent == self._tool
                                            else (self._hint if agent == DEFAULT_TOOL else "login"))
         model = rec.get("model") or (self._model if agent == self._tool else recall_model(agent))
-        a, p = valid_choice(self._tag, agent, provider, self._usage, self._custom)
+        a, p = valid_choice(self._tag, agent, provider, self._usage, self._custom, prefer=self._hint)
         snapped = (a, p) != (agent, provider) and bool(rec.get("agent") or rec.get("provider"))
         if a != agent:
             model = recall_model(a)
@@ -8857,7 +8862,7 @@ class MaudeApp(App):
             self._save_snapped(path)
         else:
             self._tag = None
-            self._show_selection(*valid_choice(None, self._tool, self._provider, self._usage, self._custom), self._model)
+            self._show_selection(*valid_choice(None, self._tool, self._provider, self._usage, self._custom, prefer=self._hint), self._model)
 
     def _switch_agent(self, new: str, press: bool = True, persist: bool = True) -> None:
         """Select an agent and show its models and providers. The model is the one used last with it (Claude Code:
@@ -8866,7 +8871,7 @@ class MaudeApp(App):
         self._tool = new
         if persist:
             save_tool(new)
-        self._tool, self._provider = valid_choice(self._tag, new, self._provider, self._usage, self._custom)
+        self._tool, self._provider = valid_choice(self._tag, new, self._provider, self._usage, self._custom, prefer=self._hint)
         self._model = resolve_model(new, self._model, recall_model(new), cfg=self._cfg, provider=self._provider, custom_model=self._custom.get("model", ""))
         if press:
             self._press("#agent-select", AGENTS, new)
@@ -8968,7 +8973,7 @@ class MaudeApp(App):
         if tag not in USAGE_MODES:
             return
         cur = (self._tool, self._provider)
-        a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom)
+        a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom, prefer=self._hint)
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
         self._refresh_table()
@@ -9093,7 +9098,7 @@ class MaudeApp(App):
         except FileNotFoundError:  # Git for Windows / Command Line Tools missing
             self.notify("git not found: project created without git init", severity="warning")
         cur = (self._tool, self._provider)
-        a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom)
+        a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom, prefer=self._hint)
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
         self._refresh_table()

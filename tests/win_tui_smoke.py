@@ -209,8 +209,8 @@ try:
             await wait_until(pilot, lambda: app._provider == "xai")
             assert pon() == ["xAI"], pon()
             await pilot.click(rb("#agent-select", 0)); await pilot.pause()    # Claude Code again: xAI is not its provider, so the first one
-            await wait_until(pilot, lambda: app._tool == "Claude Code" and app._provider == "kiro")
-            assert pon() == ["AWS Kiro"] and get_on()["#agent-select"] == ["Claude Code"], (pon(), get_on())
+            await wait_until(pilot, lambda: app._tool == "Claude Code" and app._provider == "login")
+            assert pon() == ["Own login"] and get_on()["#agent-select"] == ["Claude Code"], (pon(), get_on())
             # PowerShell button (Windows): suspends, runs powershell.exe -NoLogo in the selected
             # project's folder (else home) and comes back to the TUI; it must NOT exit the app.
             import contextlib
