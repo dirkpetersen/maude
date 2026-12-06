@@ -660,7 +660,8 @@ def claude_launch(st: dict, model: str, resume: str = "") -> tuple[list, dict]:
 
 
 def claude_bypass_on(settings: dict | None = None, platform: str | None = None) -> bool:
-    """The sandbox-only "skip permission prompts" setting (Claude Code bypassPermissions, Kiro --trust-all-tools).
+    """The sandbox-only "skip permission prompts" setting (Claude Code bypassPermissions only; Kiro has its own box,
+    kiro_allow_all).
     False on Windows/macOS even when settings.json says true."""
     if (platform or current_platform()) != "linux-sandbox":
         return False
@@ -846,7 +847,7 @@ AGENT_UPDATES_FILE = STATE_DIR / "agent-updates.json"  # {"<agent>": <epoch seco
 AGENT_UPDATE_SECS = 7 * 86400  # a non-Claude agent is offered an update at most once per 7 days, when it is opened
 AGENT_MODELS_FILE = STATE_DIR / "agent-models.json"  # {"<agent>": "<model id>"}: the model last used per agent
 SETTINGS_FILE = STATE_DIR / "settings.json"
-SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False}  # claude_bypass: sandbox only; native_only_approved is no longer used (kept so an old file loads)
+SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False}  # claude_bypass: sandbox only; native_only_approved is no longer used (kept so an old file loads)
 # Settings > Work/Home: which agents and AI platforms may be used for Home and for Work projects. Stored in
 # settings.json as "usage": {"agents": {name: {"home": bool, "work": bool}}, "platforms": {id: {...}}}.
 # Not enforced yet. (key, label) rows in table order.
@@ -4022,6 +4023,40 @@ def _write_private(path: Path, data: bytes) -> None:
         raise
 
 
+KIRO_MARK = "# managed by maude"
+KIRO_RULES = KIRO_MARK + "\nrules:\n  - capability: all\n    effect: allow\n"
+
+
+def kiro_permissions_path() -> Path:
+    """Kiro's permissions file. Verified for Linux/the sandbox only (kiro.dev/docs/permissions); on Windows and macOS
+    the same ~/.kiro/settings/permissions.yaml under the user profile is assumed and not verified."""
+    return Path.home() / ".kiro" / "settings" / "permissions.yaml"
+
+
+def apply_kiro_allow_all(on: bool, path: Path | None = None) -> str:
+    """Switch the Kiro "allow all actions" rule on or off in permissions.yaml. Only a file that starts with the
+    marker `# managed by maude` is ever rewritten or deleted; a file of the user without it is never touched.
+    Returns "" or a short note for the user. Raises OSError when the write fails."""
+    path = path or kiro_permissions_path()
+    try:
+        first = path.read_text(encoding="utf-8", errors="replace").split("\n", 1)[0].strip()
+        exists = True
+    except FileNotFoundError:
+        first, exists = "", False
+    mine = exists and first == KIRO_MARK
+    if exists and not mine:
+        return "Kiro: %s is your own file, so Maude did not change it." % path if on else ""
+    if not on:
+        if mine:
+            path.unlink()
+        return ""
+    for d in (path.parent.parent, path.parent):  # new folders are private (0700); existing ones are left alone
+        if not d.exists():
+            d.mkdir(mode=0o700)
+    _write_private(path, KIRO_RULES.encode("utf-8"))
+    return ""
+
+
 def write_clauderc(values: dict[str, str], path: Path | None = None) -> None:
     """Write env vars to clauderc_path() (or `path`) as `export KEY='VALUE'` lines (mode 0600 from creation)."""
     path = path or clauderc_path(create=True)
@@ -4757,8 +4792,14 @@ class CredsEntryScreen(ModalScreen[bool]):
             if not is_native():  # sandbox only: never offered on Windows/macOS
                 self._bypass_at_open = claude_bypass_on()
                 yield Label("─" * 32)
-                yield Checkbox("Skip permission prompts (Claude Code bypassPermissions, Kiro --trust-all-tools)",
+                yield Checkbox("Skip permission prompts for Claude Code (bypassPermissions)",
                                id="creds-bypass", value=self._bypass_at_open)
+            self._kiro_at_open = load_settings().get("kiro_allow_all") is True
+            yield Label("─" * 32)
+            yield Checkbox("Kiro: allow all actions without asking (permissions.yaml)",
+                           id="creds-kiro", value=self._kiro_at_open)
+            if is_native():
+                yield Label("Outside the sandbox Kiro then acts with your full user rights.", id="creds-kiro-warn")
         with Vertical(id="creds-pane-keys", classes="creds-pane"):
             yield Label("Platform:")
             yield Select([(label, key) for key, label in USAGE_PLATFORMS if key in KEY_PLATFORMS],
@@ -4880,6 +4921,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                 self._save_platform_keys()
                 self._save_usage()
                 self._save_bypass()
+                self._save_kiro()
             except OSError as err:
                 # Everything above is already applied: say so, and still show the provider note.
                 if note:
@@ -4937,6 +4979,24 @@ class CredsEntryScreen(ModalScreen[bool]):
         if not save_settings(s):
             raise OSError("the permission setting (could not write ~/.maude/settings.json)")
         self._bypass_at_open = on
+
+    def _save_kiro(self) -> None:
+        """All platforms: store the Kiro "allow all" tick (only when it changed) and write or remove the managed
+        ~/.kiro/settings/permissions.yaml now."""
+        on = self.query_one("#creds-kiro", Checkbox).value
+        if on == self._kiro_at_open:
+            return
+        try:
+            note = apply_kiro_allow_all(on)
+        except OSError as err:
+            raise OSError(f"the Kiro permission file ({err})") from None
+        s = load_settings()
+        s["kiro_allow_all"] = on
+        if not save_settings(s):
+            raise OSError("the Kiro setting (could not write ~/.maude/settings.json)")
+        self._kiro_at_open = on
+        if note:
+            self.app.notify(note, timeout=10)
 
     def _save_anthropic(self) -> None:
         key = self.query_one("#creds-anthropic-key", Input).value.strip()

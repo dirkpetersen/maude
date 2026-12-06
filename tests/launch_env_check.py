@@ -80,4 +80,28 @@ for agent in maude.AGENTS:
     a, _ = maude.launch_spec(agent, maude.AGENT_PROVIDERS[agent][0], "auto", "home", False, ctx0())
     check("%s: no effort flag" % agent, not any("effort" in x for x in a), a)
 check("Kiro in Home is blocked", maude.launch_block("Kiro CLI", "login", "home", ctx0())[1] == "workhome")
+
+# C: Kiro permissions.yaml (marker file, user file never touched)
+kp = maude.kiro_permissions_path()
+check("kiro path is under the home", kp == home / ".kiro" / "settings" / "permissions.yaml", kp)
+check("create on", maude.apply_kiro_allow_all(True) == "" and kp.read_text() == maude.KIRO_RULES
+      and kp.read_text().startswith("# managed by maude\n") and "capability: all" in kp.read_text() and "effect: allow" in kp.read_text())
+if os.name == "posix":
+    check("modes 0600 file, 0700 folders", (kp.stat().st_mode & 0o777) == 0o600 and (kp.parent.stat().st_mode & 0o777) == 0o700
+          and (kp.parent.parent.stat().st_mode & 0o777) == 0o700)
+kp.write_text("# managed by maude\nrules: []\n")
+maude.apply_kiro_allow_all(True)
+check("rewrite of a managed file", kp.read_text() == maude.KIRO_RULES)
+check("off removes a managed file", maude.apply_kiro_allow_all(False) == "" and not kp.exists())
+check("off with no file is fine", maude.apply_kiro_allow_all(False) == "")
+kp.write_text("rules:\n  - capability: read\n    effect: allow\n")
+mine = kp.read_text()
+note = maude.apply_kiro_allow_all(True)
+check("user file: on leaves it and gives a note", kp.read_text() == mine and "your own file" in note, note)
+check("user file: off leaves it", maude.apply_kiro_allow_all(False) == "" and kp.read_text() == mine)
+kp.unlink()
+check("Claude bypass never native", not maude.claude_bypass_on({"claude_bypass": True}, "windows") and not maude.claude_bypass_on({"claude_bypass": True}, "macos")
+      and maude.claude_bypass_on({"claude_bypass": True}, "linux-sandbox"))
+check("kiro box does not turn Claude bypass on", not maude.claude_bypass_on({"kiro_allow_all": True}, "linux-sandbox"))
+check("no --trust-all-tools anywhere", not any("trust" in x for a in maude.AGENTS for x in maude.tool_command(a, "auto", False)))
 sys.exit(1 if fails else 0)

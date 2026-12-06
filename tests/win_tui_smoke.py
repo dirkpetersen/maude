@@ -825,7 +825,7 @@ try:
             assert [str(b.label) for b in scr.query_one("#creds-tabs").query(Button)] == ["Work/Home", "Keys/Auth", "Custom", "Paste"]
             assert scr.mode == "workhome" and scr.query_one("#creds-pane-workhome").display
             assert len(scr.query("#creds-native-only")) == 0
-            assert len(scr.query("#creds-pane-workhome Checkbox")) == 34
+            assert len(scr.query("#creds-pane-workhome Checkbox")) == 35
             tick = lambda sec, key, mode: scr.query_one("#" + scr._usage_box(sec, key, mode), Checkbox)
             for sec, rows in (("agents", maude.USAGE_AGENTS), ("platforms", maude.USAGE_PLATFORMS)):
                 assert len(rows) == (8 if sec == "agents" else 9)
@@ -1110,7 +1110,7 @@ try:
             await save_and_close(pilot, scr)
         assert maude.load_settings()["anthropic_key_active"] is True and inactive_file.exists() and not rc_file.exists()
     # Sandbox: API key mode works like on Windows/macOS (field and box enabled, no note), and the sandbox-only
-    # "skip permission prompts" box (Claude Code bypassPermissions, Kiro --trust-all-tools) is there, off by default,
+    # "skip permission prompts" box (Claude Code bypassPermissions) is there, off by default, next to the Kiro box,
     # and when saved also merges permissions.defaultMode into ~/.claude/settings.json (other keys kept).
     async def check_sandbox_settings():
         akey_file, azure_rc = home / ".maude" / "anthropic-key", home / ".azure" / "clauderc"
@@ -1129,9 +1129,11 @@ try:
                 scr = app.screen
                 await wait_query(pilot, lambda: scr, "#btn-creds-save")
                 await wait_ui_ready(pilot, scr)
-                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 35
+                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 36
                 byp = scr.query_one("#creds-bypass", Checkbox)
-                assert byp.value is False and "Kiro --trust-all-tools" in str(byp.label) and "bypassPermissions" in str(byp.label)
+                assert byp.value is False and "Kiro" not in str(byp.label) and "Claude Code (bypassPermissions)" in str(byp.label)
+                kiro = scr.query_one("#creds-kiro", Checkbox)
+                assert kiro.value is False and "permissions.yaml" in str(kiro.label) and not scr.query("#creds-kiro-warn")
                 byp.value = True
                 await press_mode(pilot, scr, "anthropic")
                 key, use = scr.query_one("#creds-anthropic-key"), scr.query_one("#creds-anthropic-use", Checkbox)
@@ -1145,15 +1147,29 @@ try:
             finally:
                 maude.IS_WIN = True
         assert maude.load_settings().get("anthropic_key_active") is False and akey_file.read_text() == "sk-ant-stale"
-        assert maude.load_settings()["claude_bypass"] is True
+        assert maude.load_settings()["claude_bypass"] is True and maude.load_settings().get("kiro_allow_all") is False
+        assert not (home / ".kiro").exists(), "the Claude box alone never writes the Kiro file"
         assert json.loads(claude_settings.read_text()) == {"statusLine": {"type": "command"},
                                                            "permissions": {"defaultMode": "bypassPermissions"}}
         assert not azure_rc.exists() and not rc_file.exists()
         # on Windows/macOS the box is not there at all
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             scr = await open_settings(pilot)
-            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 34
-            await pilot.press("escape")
+            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 35
+            warn = scr.query_one("#creds-kiro-warn")
+            assert "Outside the sandbox Kiro then acts with your full user rights." in str(warn.render())
+            scr.query_one("#creds-kiro", Checkbox).value = True        # the Kiro box works on every platform
+            scr.query_one("#btn-creds-save").press(); await pilot.pause()
+            await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
+            kf = home / ".kiro" / "settings" / "permissions.yaml"
+            assert kf.read_text().startswith("# managed by maude\n") and maude.load_settings()["kiro_allow_all"] is True
+            assert not maude.claude_bypass_on(maude.load_settings(), "windows"), "Claude bypass is never native"
+            scr = await open_settings(pilot)
+            assert scr.query_one("#creds-kiro", Checkbox).value is True
+            scr.query_one("#creds-kiro", Checkbox).value = False
+            scr.query_one("#btn-creds-save").press(); await pilot.pause()
+            await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
+            assert not kf.exists() and maude.load_settings()["kiro_allow_all"] is False
         akey_file.unlink()
         s = maude.load_settings(); s.pop("anthropic_key_active", None); s.pop("claude_bypass", None); maude.save_settings(s)
         claude_settings.unlink()
@@ -1720,7 +1736,7 @@ try:
             app = pilot.app
             await wait_until(pilot, lambda: isinstance(app.screen, maude.NoticeScreen))
             assert isinstance(app.screen, maude.NoticeScreen), app.screen
-            app.screen.query_one("#btn-ok").press()
+            (await wait_query(pilot, lambda: app.screen, "#btn-ok")).press()
             await wait_until(pilot, lambda: len(app.screen_stack) == 1)
             table = await wait_table(pilot, 3)
             assert maude.load_settings().get("workhome_notice") == 1 and maude.load_settings().get("projects_migrated") == 1
