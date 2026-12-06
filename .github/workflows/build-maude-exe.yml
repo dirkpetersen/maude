@@ -31,7 +31,6 @@ jobs:
       - run: >-
           pyinstaller --onefile --console --name maude --paths light
           --hidden-import maude --hidden-import maude_exe
-          --hidden-import argparse --hidden-import hashlib
           --add-data "light/perplexity-tui.py;."
           --collect-submodules textual --collect-data textual
           --collect-submodules rich --collect-data rich

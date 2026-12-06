@@ -54,6 +54,16 @@ def http_post(body: dict, key: str, timeout: int = 300) -> dict:
 def parse_answer(obj) -> tuple:
     """(text, [(title, url), ...]) of a chat completion. Sources come from search_results, else citations, else
     url_citation annotations."""
+    if isinstance(obj, dict) and "output" in obj and "choices" not in obj:  # Agent API shape (Sonar is rerouted to it)
+        text = obj.get("output_text")
+        if not isinstance(text, str):
+            text = "".join(c.get("text", "") for it in obj.get("output") or [] if isinstance(it, dict) and it.get("type") == "message"
+                           for c in it.get("content") or [] if isinstance(c, dict) and isinstance(c.get("text"), str))
+        found = [(str(r.get("title") or r["url"]), r["url"]) for it in obj.get("output") or []
+                 if isinstance(it, dict) and it.get("type") == "search_results"
+                 for r in it.get("results") or [] if isinstance(r, dict) and isinstance(r.get("url"), str)]
+        if text:
+            return text, found
     try:
         msg = obj["choices"][0]["message"]
         text = msg["content"]
@@ -87,7 +97,7 @@ def run_search(query: str, which=shutil.which, run=subprocess.run) -> str:
     """`pplx search web <query>` as Markdown. Raises ChatError."""
     exe = which("pplx")
     if not exe:
-        raise ChatError("pplx is not installed (run 'maude update')")
+        raise ChatError("pplx is not installed" + (" (run 'maude update')" if sys.platform == "linux" else ""))
     if not query or query.startswith("-"):
         raise ChatError("usage: /search <query>")
     try:

@@ -1050,6 +1050,9 @@ def maybe_self_update() -> None:
                 tmp.unlink()
             except OSError:
                 pass
+        pplx = target.with_name(PPLX_SCRIPT)  # keep the Perplexity CLI in step with maude.py
+        if pplx.is_file() and not FROZEN:
+            fetch_pplx_tui(pplx, say=lambda m: None)
         UPDATE_STAMP.write_text(today)
     except Exception as err:
         print(f"maude: update check failed ({err}); using cached version",
@@ -2120,7 +2123,7 @@ AGENT_PROVIDERS = {
     "Perplexity CLI": ("perplexity",)}
 LOGIN_PLATFORM = {"Claude Code": "anthropic", "Codex": "openai", "Antigravity": "google", "Grok CLI": "xai"}  # the others: agent tick only
 CUSTOM_FIT = {"Claude Code": "anthropic", "Codex": "openai"}  # the endpoint type these two need
-# Variables of each platform: (exact names, name prefixes). perplexity is a platform, never a provider.
+# Variables of each platform: (exact names, name prefixes).
 PLATFORM_ENV = {
     "anthropic": (("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
                    "CLAUDE_CODE_OAUTH_TOKEN"), ()),
@@ -8601,6 +8604,7 @@ class MaudeApp(App):
         ok = allowed_agents(self._tag, self._usage, self._custom)
         for a, b in zip(AGENTS, self.query_one("#agent-select", RadioSet).query(RadioButton)):
             b.disabled = a not in ok
+            b.tooltip = None if a in ok else (provider_block(a, AGENT_PROVIDERS[a][0], self._tag, self._usage, self._custom) or None)
 
     def _show_selection(self, agent: str, provider: str, model: str) -> None:
         """Show (agent, provider, model) in the three columns. Nothing is saved."""

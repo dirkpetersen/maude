@@ -65,6 +65,11 @@ def post_net(body, key): raise OSError("connection refused " + key)
 e = m.Session("sonar", KEY, None, post=post_net).handle("q")
 r("net_err_no_key", KEY not in e and e.startswith("Error: request failed"))
 def post_bad(body, key): return {"nope": 1}
+agent = {"output_text": "Agent **answer**", "output": [{"type": "search_results", "results": [{"id": 1, "title": "S", "url": "https://s.example"}]}]}
+r("agent_shape", m.parse_answer(agent))
+agent2 = {"output": [{"type": "message", "content": [{"type": "output_text", "text": "Part A "}, {"type": "output_text", "text": "B"}]}]}
+r("agent_shape_parts", m.parse_answer(agent2))
+r("agent_empty", m.Session("sonar", KEY, None, post=lambda b, k: {"output": []}).handle("q"))
 r("bad_shape", m.Session("sonar", KEY, None, post=post_bad).handle("q"))
 
 calls = []
@@ -110,6 +115,9 @@ assert_eq "HTTP error: no newline" "True" "$(get http_err_oneline)"
 assert_eq "HTTP error: no key"    "True" "$(get http_err_no_key)"
 assert_eq "failed turn leaves the history unchanged" "[]" "$(get http_err_history)"
 assert_eq "network error: no key" "True" "$(get net_err_no_key)"
+assert_eq "Agent API shape: output_text + search_results" "('Agent **answer**', [('S', 'https://s.example')])" "$(get agent_shape)"
+assert_eq "Agent API shape: text from message parts" "('Part A B', [])" "$(get agent_shape_parts)"
+assert_eq "Agent API shape without text is an error" "Error: unexpected answer from the API" "$(get agent_empty)"
 assert_eq "bad answer shape"      "Error: unexpected answer from the API" "$(get bad_shape)"
 assert_eq "/search argv, no shell" "['/x/pplx', 'search', 'web', 'python  textual']" "$(get search_argv)"
 assert_eq "/search result"        "**T**  |https://u  |S" "$(get search_md)"
