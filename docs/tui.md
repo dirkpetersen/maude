@@ -23,7 +23,7 @@ Projects are sorted by last change, newest first. After you close a project, the
 | Model | The models of the chosen agent. The first entry is always `auto`: Maude passes no model flag and the agent uses its own default. The list changes when you pick another agent (see below). A new user starts on Claude Code with `opus`; every other agent starts on `auto`. Claude Code's choice is saved in `~/.maude/maude-model` together with the thinking level (`opus,high`; `,high` means Claude Code `auto`). The model of every other agent is saved in `~/.maude/agent-models.json`, and comes back when you pick that agent again. |
 | Thinking | `auto` (default, the agent decides), `low`, `medium`, `high`, `xhigh` or `max`. Only for agents with a reasoning-effort setting: Claude Code, Antigravity and Kiro CLI (`--effort`) and Codex (`-c model_reasoning_effort=...`; Codex has no `max`, so Maude sends `xhigh`). For the other agents the column is greyed out. Saved as the second field of `~/.maude/maude-model`. |
 
-Claude Code `auto` in the sandbox means no model word, and then the `~/bin/claude` wrapper picks its own default (haiku), which is not the same as `opus`.
+Claude Code `auto` means no model flag, so Claude Code picks its own default, which is not the same as `opus`. Maude starts Claude Code itself (`~/.local/bin/claude`, never the `~/bin/claude` wrapper) with `--permission-mode auto`.
 
 The columns are in the order Agent, Model, Thinking. With eight agents the left side is tall. It fits a terminal of about 35 rows or more. In a smaller one (80x24, or the Windows Terminal default 120x30) it has a scrollbar: use the mouse wheel, or move with Tab and the arrow keys, which scroll the focused control into view.
 

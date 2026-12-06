@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# tests/test-claude-launch.sh - Maude starts Claude Code itself (light/maude.py claude_launch), no dok wrapper.
+# Migration proof: a sandbox user with a Foundry clauderc gets the argv model, env and ~/.claude.json approval the
+# old ~/bin/claude wrapper produced (expected values taken from a real run of claude-wrapper.sh v1.52 with a fake
+# claude: --model claude-opus-5-5[1m], ANTHROPIC_API_KEY=sk-ant-dummy, ANTHROPIC_BASE_URL=<foundry url>, the four
+# ANTHROPIC_DEFAULT_*_MODEL ids, ANTHROPIC_SMALL_FAST_MODEL, ANTHROPIC_MODEL, USE_BEDROCK=0, USE_FOUNDRY=1,
+# customApiKeyResponses.approved=["sk-ant-dummy"]). Also: login, Bedrock, custom URL, Anthropic key, permission flags.
+# Temp HOME only; cleanup removes only the mktemp directory.
+set -o errexit -o nounset -o pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/lib.sh"
+suite_header "maude.py claude_launch (no wrapper)"
+
+MAUDE_PY="${SCRIPT_DIR}/../light/maude.py"
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+mkdir -p "$d/home"
+
+cat > "$d/run.py" <<'PY'
+import ast, json, os, re, shutil, subprocess, sys, tempfile, time, types
+from pathlib import Path
+
+src = open(sys.argv[1], encoding="utf-8").read()
+tree = ast.parse(src, feature_version=(3, 9))
+want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform", "is_native", "STATE_DIR",
+        "maude_dir", "_BEDROCK_PROFILE_RE", "_DUMMY_API_KEY", "claude_backend", "claude_env_extra", "claude_model_ids",
+        "apply_env", "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV", "claude_bypass_on",
+        "seed_claude_json", "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok",
+        "effort_args", "effort_for", "EFFORTS", "EFFORT_AGENTS", "DEFAULT_TOOL", "with_active_anthropic_key",
+        "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "load_settings", "_parse_settings", "_decode_state", "SETTINGS_FILE",
+        "SETTINGS_DEFAULTS", "replace_retry", "set_claude_default_mode", "tool_command", "AGENT_BIN", "AGENT_BINARIES",
+        "MODEL_ID_RE", "model_ok", "valid_model_id"}
+ns = {"os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time, "tempfile": tempfile,
+      "Path": Path, "sys": types.SimpleNamespace(platform="linux")}
+for n in tree.body:
+    names = {t.id for t in getattr(n, "targets", []) if isinstance(t, ast.Name)} | {getattr(n, "name", "")}
+    if names & want:
+        exec(compile(ast.Module([n], []), "maude.py", "exec"), ns)
+
+home = Path(os.environ["HOME"])
+FOUNDRY = {"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://res.services.ai.azure.com/anthropic",
+           "ANTHROPIC_FOUNDRY_API_KEY": "fk-secret"}
+
+
+def out(k, v):
+    print(f"{k}={v}")
+
+
+def st(platform="linux-sandbox", rc=None, logged_in=False, aws="", key="", bypass=False, environ=None):
+    return {"exe": "/h/.local/bin/claude", "rc": rc or {}, "environ": environ or {"PATH": "/usr/bin"}, "logged_in": logged_in,
+            "aws": aws, "parked": False, "key": key, "platform": platform, "bypass": bypass}
+
+
+def models(env):
+    return ",".join(env.get(k, "-") for k in ("ANTHROPIC_DEFAULT_FABLE_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                                              "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                                              "ANTHROPIC_SMALL_FAST_MODEL"))
+
+
+L = ns["claude_launch"]
+
+# ── Foundry migration: what the wrapper produced ──
+argv, env = L(st(rc=FOUNDRY), "opus", "", "continue")
+out("f.argv", argv)
+out("f.key", env["ANTHROPIC_API_KEY"])
+out("f.url", env["ANTHROPIC_BASE_URL"])
+out("f.flags", f'{env["CLAUDE_CODE_USE_FOUNDRY"]}{env["CLAUDE_CODE_USE_BEDROCK"]}')
+out("f.fkey", env["ANTHROPIC_FOUNDRY_API_KEY"])
+out("f.models", models(env))
+out("f.model", env["ANTHROPIC_MODEL"])
+# a model the user pinned in clauderc wins (the wrapper's ${VAR:-default}); [1m] is not added twice
+argv, env = L(st(rc={**FOUNDRY, "ANTHROPIC_DEFAULT_OPUS_MODEL": "my-opus[1m]", "ANTHROPIC_DEFAULT_SONNET_MODEL": "my-sonnet"}), "sonnet", "", "")
+out("f.pinned", f'{argv[1:3]} {env["ANTHROPIC_DEFAULT_OPUS_MODEL"]}')
+# the approval seed: a missing ~/.claude.json is created like the wrapper did
+ns["seed_claude_json"](env)
+cj = home / ".claude.json"
+out("seed.new", json.loads(cj.read_text()))
+# an existing file keeps every other key, gets the approval added only, and a second run changes nothing
+cj.write_text(json.dumps({"projects": {"/x": {"a": 1}}, "customApiKeyResponses": {"approved": ["old"], "rejected": ["r"]}}))
+ns["seed_claude_json"]({"ANTHROPIC_API_KEY": "sk-ant-dummy"})
+first = cj.read_text()
+ns["seed_claude_json"]({"ANTHROPIC_API_KEY": "sk-ant-dummy"})
+out("seed.merge", json.loads(first))
+out("seed.idempotent", first == cj.read_text())
+# last 20 characters (Claude's own format) for a real key; a file that is not an object is left alone
+ns["seed_claude_json"]({"ANTHROPIC_API_KEY": "sk-ant-api03-" + "x" * 30 + "TAIL12345678901234567"})
+out("seed.key20", json.loads(cj.read_text())["customApiKeyResponses"]["approved"][-1])
+cj.write_text("[1]")
+ns["seed_claude_json"]({"ANTHROPIC_API_KEY": "sk-ant-dummy"})
+out("seed.notobject", cj.read_text())
+cj.write_text("{broken")
+ns["seed_claude_json"]({"ANTHROPIC_API_KEY": "sk-ant-dummy"})
+out("seed.corrupt", cj.read_text())
+
+# ── login (sandbox): key and url removed, plain ids, sonnet without [1m] ──
+argv, env = L(st(rc=FOUNDRY, logged_in=True, environ={"PATH": "/p", "ANTHROPIC_API_KEY": "sk-ant-zz"}), "opus", "", "")
+out("l.argv", argv)
+out("l.env", f'{"ANTHROPIC_API_KEY" in env} {"ANTHROPIC_BASE_URL" in env} {env["CLAUDE_CODE_USE_FOUNDRY"]}{env["CLAUDE_CODE_USE_BEDROCK"]}')
+out("l.models", models(env))
+# no clauderc at all in the sandbox with a login: still plain ids, flags 0
+argv, env = L(st(logged_in=True), "haiku", "", "")
+out("l2", f'{argv[1:3]} {env["CLAUDE_CODE_USE_BEDROCK"]}{env["CLAUDE_CODE_USE_FOUNDRY"]}')
+
+# ── Bedrock: ambient [bedrock] profile selects it in the sandbox, prefixed ids, key dropped, region/profile ──
+argv, env = L(st(aws="[profile bedrock]\nregion=us-west-2\n", environ={"PATH": "/p", "ANTHROPIC_API_KEY": "sk-ant-zz"}), "opus", "", "")
+out("b.argv", argv)
+out("b.env", f'{env["CLAUDE_CODE_USE_BEDROCK"]}{env["CLAUDE_CODE_USE_FOUNDRY"]} {env["AWS_PROFILE"]} {env["AWS_DEFAULT_REGION"]} {"ANTHROPIC_API_KEY" in env}')
+out("b.models", models(env))
+# on Windows/macOS the same ambient profile alone changes nothing (only a saved Bedrock does)
+argv, env = L(st(platform="windows", aws="[profile bedrock]\n"), "opus", "", "")
+out("b.native.ambient", f'{argv} {"CLAUDE_CODE_USE_BEDROCK" in env}')
+
+# ── custom ANTHROPIC_BASE_URL: dummy key, prefixed ids, no [1m]; with a Bearer token no dummy key ──
+argv, env = L(st(rc={"ANTHROPIC_BASE_URL": "https://llm.example/v1"}), "opus", "", "")
+out("c", f'{env["ANTHROPIC_API_KEY"]} {models(env)}')
+argv, env = L(st(rc={"ANTHROPIC_BASE_URL": "https://llm.example/v1", "ANTHROPIC_AUTH_TOKEN": "tok"}), "opus", "", "")
+out("c.token", f'{"ANTHROPIC_API_KEY" in env} {env["ANTHROPIC_AUTH_TOKEN"]}')
+
+# ── Anthropic key (all platforms): wins over a login; key in env, flags off, plain ids ──
+for plat in ("linux-sandbox", "windows", "macos"):
+    argv, env = L(st(platform=plat, logged_in=True, key="sk-ant-api03-abc", rc=FOUNDRY), "opus", "", "")
+    out(f"k.{plat}", f'{env["ANTHROPIC_API_KEY"]} {"ANTHROPIC_BASE_URL" in env} {env["CLAUDE_CODE_USE_FOUNDRY"]} {env["ANTHROPIC_DEFAULT_OPUS_MODEL"]} {env["ANTHROPIC_DEFAULT_SONNET_MODEL"]}')
+
+# ── model flag: auto = none, alias without a backend stays an alias, claude-* id as is, junk dropped ──
+a1 = L(st(platform="windows"), "auto", "", "continue")[0]
+a2 = L(st(platform="windows"), "opus", "high", "continue")[0]
+a3 = L(st(platform="windows"), "claude-sonnet-5-5", "", "resume")[0]
+a4 = L(st(platform="windows"), "update", "", "")[0]
+out("m", f"{a1}|{a2}|{a3}|{a4}")
+
+# ── permissions ──
+sb = L(st(bypass=False, rc=FOUNDRY), "opus", "", "")
+out("p.sandbox.default", f'{sb[0][-2:]} {"IS_SANDBOX" in sb[1]}')
+sb = L(st(bypass=True, rc=FOUNDRY), "opus", "", "")
+out("p.sandbox.bypass", f'{sb[0][-2:]} {sb[1]["IS_SANDBOX"]}{sb[1]["CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT"]}{sb[1]["CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT"]}')
+sb = L(st(bypass=True, environ={"PATH": "/p", "IS_SANDBOX": "7"}), "opus", "", "")
+out("p.sandbox.userwins", sb[1]["IS_SANDBOX"])
+for plat in ("windows", "macos"):
+    n = L(st(platform=plat, bypass=True), "opus", "", "")  # a hand-edited settings.json must not matter
+    out(f"p.{plat}", f'{n[0]} {"IS_SANDBOX" in n[1]}')
+out("p.never.skip", any("--dangerously" in x for p in ("linux-sandbox", "windows") for x in L(st(platform=p, bypass=True), "opus", "", "")[0]))
+# the setting reader: settings.json true counts in the sandbox only
+out("p.reader", f'{ns["claude_bypass_on"]({"claude_bypass": True}, "linux-sandbox")} {ns["claude_bypass_on"]({"claude_bypass": True}, "windows")} '
+                f'{ns["claude_bypass_on"]({"claude_bypass": True}, "macos")} {ns["claude_bypass_on"]({"claude_bypass": "yes"}, "linux-sandbox")} '
+                f'{ns["claude_bypass_on"]({}, "linux-sandbox")}')
+out("p.default.off", ns["SETTINGS_DEFAULTS"]["claude_bypass"])
+
+# ── Kiro --trust-all-tools only when asked, only Kiro ──
+out("kiro", f'{ns["tool_command"]("Kiro CLI", "auto", False)} {ns["tool_command"]("Kiro CLI", "auto", True, "", True)} '
+            f'{ns["tool_command"]("Codex", "auto", True, "", True)}')
+
+# ── ~/.claude/settings.json defaultMode merge: other keys untouched, corrupt file refused ──
+cs = home / ".claude" / "settings.json"
+cs.parent.mkdir(parents=True)
+cs.write_text(json.dumps({"statusLine": {"type": "command"}, "permissions": {"allow": ["Bash(ls)"], "defaultMode": "auto"}, "skipDangerousModePermissionPrompt": True}))
+ns["set_claude_default_mode"]("bypassPermissions")
+out("dm.merge", json.loads(cs.read_text()))
+cs.unlink()
+ns["set_claude_default_mode"]("auto")
+out("dm.new", json.loads(cs.read_text()))
+cs.write_text("{nope")
+try:
+    ns["set_claude_default_mode"]("auto")
+    out("dm.corrupt", "no error")
+except OSError:
+    out("dm.corrupt", "refused " + cs.read_text())
+PY
+
+if ! res=$(env -i HOME="$d/home" PATH="$PATH" python3 "$d/run.py" "$MAUDE_PY" 2>&1); then
+    echo "$res"; FAIL=$((FAIL+1)); echo "  FAIL: run.py crashed"; suite_summary; exit 1
+fi
+val() { printf '%s\n' "$res" | sed -n "s/^$1=//p" | head -1; }
+
+OPUS_F="claude-opus-5-5[1m]"
+assert_eq "foundry: argv model is the wrapper's full id, permission auto, continue" \
+    "['/h/.local/bin/claude', '--model', '$OPUS_F', '--permission-mode', 'auto', '--continue']" "$(val f.argv)"
+assert_eq "foundry: dummy API key, as the wrapper" "sk-ant-dummy" "$(val f.key)"
+assert_eq "foundry: base url = the Foundry url" "https://res.services.ai.azure.com/anthropic" "$(val f.url)"
+assert_eq "foundry: USE_FOUNDRY=1, USE_BEDROCK=0 (clauderc exports kept)" "10" "$(val f.flags)"
+assert_eq "foundry: the Foundry key is still passed" "fk-secret" "$(val f.fkey)"
+assert_eq "foundry: model ids, [1m] on fable/opus/sonnet, small-fast = haiku" \
+    "claude-fable-5-1[1m],$OPUS_F,claude-sonnet-5-5[1m],claude-haiku-5-5,claude-haiku-5-5" "$(val f.models)"
+assert_eq "foundry: ANTHROPIC_MODEL = the chosen id" "$OPUS_F" "$(val f.model)"
+assert_eq "foundry: a model set in clauderc wins, [1m] not doubled, sonnet gets [1m]" \
+    "['--model', 'my-sonnet[1m]'] my-opus[1m]" "$(val f.pinned)"
+assert_eq "seed: missing ~/.claude.json created like the wrapper" \
+    "{'numStartups': 1, 'customApiKeyResponses': {'approved': ['sk-ant-dummy'], 'rejected': []}}" "$(val seed.new)"
+assert_eq "seed: existing keys kept, approval added only" \
+    "{'projects': {'/x': {'a': 1}}, 'customApiKeyResponses': {'approved': ['old', 'sk-ant-dummy'], 'rejected': ['r']}}" "$(val seed.merge)"
+assert_eq "seed: second run changes nothing" "True" "$(val seed.idempotent)"
+assert_eq "seed: a real key is approved by its last 20 characters" "AIL12345678901234567" "$(val seed.key20)"
+assert_eq "seed: a file that is not an object is left alone" "[1]" "$(val seed.notobject)"
+assert_eq "seed: a corrupt file is left alone" "{broken" "$(val seed.corrupt)"
+
+assert_eq "login: argv (plain id, auto permission)" "['/h/.local/bin/claude', '--model', '$OPUS_F', '--permission-mode', 'auto']" "$(val l.argv)"
+assert_eq "login: key and base url removed, flags 0" "False False 00" "$(val l.env)"
+assert_eq "login: plain ids, sonnet without [1m]" \
+    "claude-fable-5-1[1m],$OPUS_F,claude-sonnet-5-5,claude-haiku-5-5,claude-haiku-5-5" "$(val l.models)"
+assert_eq "login without any clauderc (sandbox): haiku id, flags 0" "['--model', 'claude-haiku-5-5'] 00" "$(val l2)"
+
+assert_eq "bedrock: prefixed id" "['/h/.local/bin/claude', '--model', 'global.anthropic.claude-opus-5-5[1m]', '--permission-mode', 'auto']" "$(val b.argv)"
+assert_eq "bedrock: flags, profile, region, key dropped" "10 bedrock us-west-2 False" "$(val b.env)"
+assert_eq "bedrock: prefixed ids with [1m]" \
+    "global.anthropic.claude-fable-5-1[1m],global.anthropic.claude-opus-5-5[1m],global.anthropic.claude-sonnet-5-5[1m],global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val b.models)"
+assert_eq "native: an ambient [bedrock] profile alone selects nothing" \
+    "['/h/.local/bin/claude', '--model', 'opus', '--permission-mode', 'auto'] False" "$(val b.native.ambient)"
+
+assert_eq "custom url: dummy key, prefixed ids, no [1m]" \
+    "sk-ant-dummy global.anthropic.claude-fable-5-1,global.anthropic.claude-opus-5-5,global.anthropic.claude-sonnet-5-5,global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val c)"
+assert_eq "custom url with a Bearer token: no dummy key" "False tok" "$(val c.token)"
+for p in linux-sandbox windows macos; do
+    assert_eq "anthropic key ($p): key wins over a login and Foundry, plain ids" \
+        "sk-ant-api03-abc False 0 $OPUS_F claude-sonnet-5-5" "$(val k.$p)"
+done
+assert_eq "model flag: auto none, alias kept without backend, id kept, junk dropped" \
+    "['/h/.local/bin/claude', '--permission-mode', 'auto', '--continue']|['/h/.local/bin/claude', '--model', 'opus', '--permission-mode', 'auto', '--effort', 'high', '--continue']|['/h/.local/bin/claude', '--model', 'claude-sonnet-5-5', '--permission-mode', 'auto', '--resume']|['/h/.local/bin/claude', '--permission-mode', 'auto']" "$(val m)"
+
+assert_eq "sandbox, setting off: --permission-mode auto, no bypass variables" "['--permission-mode', 'auto'] False" "$(val p.sandbox.default)"
+assert_eq "sandbox, setting on: bypassPermissions + IS_SANDBOX + both rm-prompt variables" "['--permission-mode', 'bypassPermissions'] 111" "$(val p.sandbox.bypass)"
+assert_eq "sandbox bypass: a user's own IS_SANDBOX wins" "7" "$(val p.sandbox.userwins)"
+for p in windows macos; do
+    assert_eq "$p: never bypass, even with the setting on" "['/h/.local/bin/claude', '--model', 'opus', '--permission-mode', 'auto'] False" "$(val p.$p)"
+done
+assert_eq "never --dangerously-skip-permissions" "False" "$(val p.never.skip)"
+assert_eq "bypass setting counts in the sandbox only, only for true" "True False False False False" "$(val p.reader)"
+assert_eq "bypass setting is off by default" "False" "$(val p.default.off)"
+assert_eq "kiro: --trust-all-tools only when asked, other agents never" \
+    "['kiro-cli', 'chat', '--resume'] ['kiro-cli', 'chat', '--trust-all-tools'] ['codex']" "$(val kiro)"
+assert_eq "defaultMode merge touches no other key" \
+    "{'statusLine': {'type': 'command'}, 'permissions': {'allow': ['Bash(ls)'], 'defaultMode': 'bypassPermissions'}, 'skipDangerousModePermissionPrompt': True}" "$(val dm.merge)"
+assert_eq "defaultMode: a missing settings.json is created" "{'permissions': {'defaultMode': 'auto'}}" "$(val dm.new)"
+assert_eq "defaultMode: a corrupt settings.json is refused and kept" "refused {nope" "$(val dm.corrupt)"
+
+suite_summary

@@ -259,13 +259,15 @@ def plat_tool(name: str) -> str | None:
 
 
 def plat_real_claude() -> str:
-    """The real claude binary (never the ~/bin/claude sandbox wrapper). Falls back to plain "claude"."""
+    """The real claude binary, never the ~/bin/claude dok wrapper. Sandbox: always ~/.local/bin/claude (the
+    path even when it is missing: callers check os.access and offer the install, so a bare "claude" can never
+    find the wrapper). macOS: plat_tool or "claude" when not found. Windows: mx.find_claude or "claude"."""
     if IS_WIN:
         return mx.find_claude(os.environ["USERPROFILE"]) or "claude"
     real = Path.home() / ".local" / "bin" / "claude"
-    if os.access(real, os.X_OK):
+    if os.access(real, os.X_OK) or not IS_MAC:
         return str(real)
-    return (plat_tool("claude") or "claude") if IS_MAC else "claude"
+    return plat_tool("claude") or "claude"
 
 
 # ── macOS: offer to install a missing tool (never sudo, always asks, user level) ──
@@ -476,20 +478,19 @@ _BEDROCK_PROFILE_RE = re.compile(r"^\[(profile\s+)?bedrock\]", re.MULTILINE)
 _DUMMY_API_KEY = "sk-ant-dummy"
 
 
-def claude_env_from(rc: dict, environ, logged_in: bool, aws_config: str, parked_bedrock: bool = False) -> dict:
-    """The environment the ~/bin/claude wrapper would give Claude Code, for Windows/macOS (no wrapper).
-    Pure. `rc` = parsed clauderc, `environ` = ambient env, `logged_in` = a native claude.ai login
-    exists, `aws_config` = text of ~/.aws/config, `parked_bedrock` = clauderc is parked as .inactive
-    because the user made Bedrock the default (that is a Maude-saved state too). Result: the clauderc
-    exports plus what the wrapper sets in the same order of precedence (custom ANTHROPIC_BASE_URL,
-    native login, Foundry, Bedrock). Applies ONLY to a Maude-saved state: with no clauderc (and nothing
-    parked) the result is {} and the child inherits the environment unchanged; ambient files alone
-    (~/.aws/config, a login whose Keychain token cannot be read) never select a backend. Bedrock counts
-    only when the user saved it through Settings (CLAUDE_CODE_USE_BEDROCK=1 in the clauderc, or parked).
-    A value of None means "remove this variable". Model ids are not set: the wrapper pins ids that
-    change with every release, Claude Code's own defaults apply."""
-    if not rc and not parked_bedrock:
-        return {}
+def claude_backend(rc: dict, environ, logged_in: bool, aws_config: str, parked_bedrock: bool = False,
+                   sandbox: bool = False) -> tuple[str, dict]:
+    """(backend, env). Pure. backend is "custom", "login", "foundry", "bedrock", "anthropic" or "" (unknown: the
+    child inherits the environment). env is what the ~/bin/claude dok wrapper would add for it, in the wrapper's
+    order of precedence (custom ANTHROPIC_BASE_URL, claude.ai login, Foundry, Bedrock); a None value = remove the
+    variable. `rc` = parsed clauderc, `environ` = ambient env, `logged_in` = a claude.ai login exists, `aws_config`
+    = text of ~/.aws/config, `parked_bedrock` = clauderc is parked as .inactive ("Default to AWS Bedrock").
+    sandbox=True is the wrapper's own world: it applies without any clauderc, sets the 0 flags always, and an
+    ambient [bedrock] profile in ~/.aws/config selects Bedrock even without the flag (so an existing sandbox user
+    of any backend keeps it). Windows/macOS (sandbox=False): applies only to a Maude-saved state, ambient files
+    alone never select a backend; with no clauderc a login is reported (model ids) but changes no variable."""
+    if not rc and not parked_bedrock and not sandbox:
+        return ("login" if logged_in else ""), {}
     env: dict = dict(rc)
     merged = {**environ, **rc}  # the wrapper sources clauderc over the environment
 
@@ -500,29 +501,203 @@ def claude_env_from(rc: dict, environ, logged_in: bool, aws_config: str, parked_
         else:
             env[k] = v
 
+    def zero(*names: str) -> None:
+        for k in names:
+            if sandbox or k in merged:
+                env[k] = "0"
+
+    backend = ""
     if merged.get("ANTHROPIC_BASE_URL"):  # custom endpoint: no cloud backend
-        for k in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY"):
-            if k in merged:
-                set_(k, "0")
-        if not str(merged.get("ANTHROPIC_API_KEY", "")).startswith("sk-ant-"):
+        backend = "custom"
+        zero("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY")
+        # The dummy key only skips the key approval prompt; an ANTHROPIC_AUTH_TOKEN (Bearer) is the real credential.
+        if not merged.get("ANTHROPIC_AUTH_TOKEN") and not str(merged.get("ANTHROPIC_API_KEY", "")).startswith("sk-ant-"):
             env["ANTHROPIC_API_KEY"] = _DUMMY_API_KEY
-    elif logged_in:  # native login wins: clear every cloud setting
+    elif logged_in:  # login wins: clear every cloud setting
+        backend = "login"
         for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
             set_(k, None)
-        for k in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY"):
-            if k in merged:
-                set_(k, "0")
+        zero("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY")
     elif merged.get("CLAUDE_CODE_USE_FOUNDRY") == "1":
         url, key = merged.get("ANTHROPIC_FOUNDRY_BASE_URL"), merged.get("ANTHROPIC_FOUNDRY_API_KEY")
         if url and key:  # incomplete: the wrapper would refuse to start, we just add nothing
+            backend = "foundry"
             env["ANTHROPIC_BASE_URL"] = url
             env["ANTHROPIC_API_KEY"] = _DUMMY_API_KEY
             env["CLAUDE_CODE_USE_BEDROCK"] = "0"
-    elif (rc.get("CLAUDE_CODE_USE_BEDROCK") == "1" or parked_bedrock) and _BEDROCK_PROFILE_RE.search(aws_config):
+    elif ((rc.get("CLAUDE_CODE_USE_BEDROCK") == "1" or parked_bedrock or sandbox)
+          and _BEDROCK_PROFILE_RE.search(aws_config)):
+        backend = "bedrock"
         env.update(CLAUDE_CODE_USE_BEDROCK="1", CLAUDE_CODE_USE_FOUNDRY="0",
                    AWS_DEFAULT_REGION="us-west-2", AWS_PROFILE="bedrock")
         set_("ANTHROPIC_API_KEY", None)
+    elif merged.get("ANTHROPIC_API_KEY"):
+        backend = "anthropic"
+    return backend, env
+
+
+def claude_env_from(rc: dict, environ, logged_in: bool, aws_config: str, parked_bedrock: bool = False) -> dict:
+    """The Windows/macOS environment diff of claude_backend (kept for its callers and tests)."""
+    return claude_backend(rc, environ, logged_in, aws_config, parked_bedrock)[1]
+
+
+# Model ids per backend, copied from the dok claude-wrapper (v1.52, "Model Configuration"). Login, Foundry and the
+# Anthropic key use the plain ids, Bedrock and a custom endpoint the "global.anthropic." ones. A value already set in
+# clauderc or the environment wins (the wrapper's ${VAR:-default}).
+CLAUDE_IDS = {"FABLE": "claude-fable-5-1", "OPUS": "claude-opus-5-5", "SONNET": "claude-sonnet-5-5",
+              "HAIKU": "claude-haiku-5-5"}
+CLAUDE_PREFIXED_BACKENDS = ("bedrock", "custom")
+BEDROCK_ID_PREFIX = "global.anthropic."
+# What the wrapper sets for a bypass (IS_SANDBOX=1 declares a sandbox; the two silence the rm prompts that still
+# fire under a bypass). A value the user already has wins.
+BYPASS_ENV = {"IS_SANDBOX": "1", "CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT": "1",
+              "CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT": "1"}
+
+
+def claude_model_ids(backend: str, merged: dict) -> dict:
+    """Pure. The ANTHROPIC_DEFAULT_*_MODEL and ANTHROPIC_SMALL_FAST_MODEL values the wrapper exports for a backend
+    ({} for an unknown one). Opus and fable get the 1M "[1m]" suffix (once), sonnet too except with a login or the
+    Anthropic key (1M is not in the plan), none for a custom endpoint."""
+    if not backend:
+        return {}
+    prefix = BEDROCK_ID_PREFIX if backend in CLAUDE_PREFIXED_BACKENDS else ""
+    ids = {}
+    for name, base in CLAUDE_IDS.items():
+        k = f"ANTHROPIC_DEFAULT_{name}_MODEL"
+        v = merged.get(k) or prefix + base
+        one_m = (backend != "custom" and name != "HAIKU"
+                 and not (name == "SONNET" and backend in ("login", "anthropic")))
+        if one_m and not v.endswith("[1m]"):
+            v += "[1m]"
+        ids[k] = v
+    ids["ANTHROPIC_SMALL_FAST_MODEL"] = ids["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
+    return ids
+
+
+def claude_state() -> dict:
+    """Everything claude_launch needs from this machine (the only impure step)."""
+    rc = read_clauderc()
+    parked = bool(bedrock_parked_state()
+                  and read_clauderc(clauderc_inactive_path()).get("CLAUDE_CODE_USE_BEDROCK") == "1")
+    try:
+        aws = AWS_CONFIG_PATH.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        aws = ""
+    return {"exe": plat_real_claude(), "rc": rc, "environ": dict(os.environ), "logged_in": have_claude_login(),
+            "aws": aws, "parked": parked, "key": active_anthropic_key(), "platform": current_platform(),
+            "bypass": claude_bypass_on()}
+
+
+def claude_env_extra(st: dict) -> tuple[str, dict]:
+    """Pure. (backend, env diff) for Claude Code: the backend rules, the active Anthropic key over them, the
+    per-backend model ids, and, in the sandbox with the bypass setting on, the bypass variables."""
+    sandbox = st["platform"] == "linux-sandbox"
+    backend, extra = claude_backend(st["rc"], st["environ"], st["logged_in"], st["aws"], st["parked"], sandbox)
+    if st["key"]:  # Settings > Keys/Auth > Anthropic > "Use this API key" wins over everything
+        extra = with_active_anthropic_key(extra, st["key"], st["environ"])
+        backend = "anthropic"
+    merged = {**st["environ"], **{k: v for k, v in extra.items() if v is not None}}
+    extra.update(claude_model_ids(backend, merged))
+    if sandbox and st["bypass"]:
+        for k, v in BYPASS_ENV.items():
+            if not merged.get(k):
+                extra[k] = v
+    return backend, extra
+
+
+def apply_env(base, extra: dict) -> dict:
+    """base environment with `extra` applied (None = remove). Windows names are case-insensitive: a
+    differently-cased twin is dropped."""
+    env = dict(base)
+    for k, v in extra.items():
+        if IS_WIN:
+            for e in [e for e in env if e.upper() == k.upper()]:
+                del env[e]
+        else:
+            env.pop(k, None)
+        if v is not None:
+            env[k] = v
     return env
+
+
+def claude_launch(st: dict, model: str, effort: str = "", resume: str = "") -> tuple[list, dict]:
+    """Pure. (argv, env) to start Claude Code, the same on every platform. `st` = claude_state(). model: an alias,
+    a claude-* id or "auto" (no flag); with a known backend an alias becomes the wrapper's full id (and
+    ANTHROPIC_MODEL is set, as the wrapper did). resume: "continue", "resume" or "" (fresh). Permissions: always
+    --permission-mode auto; --permission-mode bypassPermissions only in the sandbox and only with the "claude_bypass"
+    setting (st["bypass"]), never on Windows/macOS, whatever settings.json says. Never --dangerously-skip-permissions."""
+    backend, extra = claude_env_extra(st)
+    env = apply_env(st["environ"], extra)
+    argv = [st["exe"]]
+    if model != MODEL_AUTO and claude_model_ok(model):
+        alias = {"fable": "FABLE", "opus": "OPUS", "sonnet": "SONNET", "haiku": "HAIKU"}.get(model)
+        full = env.get(f"ANTHROPIC_DEFAULT_{alias}_MODEL", model) if (alias and backend) else model
+        argv += ["--model", full]
+        if backend:
+            env["ANTHROPIC_MODEL"] = full
+    bypass = st["platform"] == "linux-sandbox" and bool(st["bypass"])
+    argv += ["--permission-mode", "bypassPermissions" if bypass else "auto", *effort_args(effort)]
+    if resume == "continue":
+        argv.append("--continue")
+    elif resume == "resume":
+        argv.append("--resume")
+    return argv, env
+
+
+def claude_bypass_on(settings: dict | None = None, platform: str | None = None) -> bool:
+    """The sandbox-only "skip permission prompts" setting (Claude Code bypassPermissions, Kiro --trust-all-tools).
+    False on Windows/macOS even when settings.json says true."""
+    if (platform or current_platform()) != "linux-sandbox":
+        return False
+    return (load_settings() if settings is None else settings).get("claude_bypass") is True
+
+
+def seed_claude_json(env: dict) -> None:
+    """Claude Code asks once to approve an ANTHROPIC_API_KEY it has not seen (the Foundry and custom-endpoint dummy
+    key, the saved Anthropic key). The wrapper pre-approved its dummy key in ~/.claude.json; do the same: add the
+    last 20 characters of the key (Claude's own format) to customApiKeyResponses.approved. Only ever adds, keeps
+    every other key, atomic write, a missing file is created like the wrapper did, a file that is not a JSON
+    object is left alone. Best effort, never raises."""
+    key = str(env.get("ANTHROPIC_API_KEY") or "").strip()
+    if not key:
+        return
+    entry = key[-20:]
+    try:
+        path = os.path.realpath(Path.home() / ".claude.json")
+        try:
+            with open(path, "rb") as fh:
+                data = json.loads(_decode_state(fh.read()))
+            if not isinstance(data, dict):
+                return
+            mode = os.stat(path).st_mode & 0o777
+        except FileNotFoundError:
+            data, mode = {"numStartups": 1}, 0o600
+        resp = data.get("customApiKeyResponses")
+        if not isinstance(resp, dict):
+            resp = {}
+        approved = resp.get("approved")
+        if not isinstance(approved, list):
+            approved = []
+        if entry in approved:
+            return
+        resp["approved"] = approved + [entry]
+        resp.setdefault("rejected", [])
+        data["customApiKeyResponses"] = resp
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".claude-json-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+                f.write("\n")
+            os.chmod(tmp, mode)
+            replace_retry(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception:
+        pass
 
 
 def _decode_text_strict(raw: bytes) -> str:
@@ -543,25 +718,10 @@ def read_clauderc(path: Path | None = None) -> dict:
 
 
 def plat_claude_env() -> dict:
-    """Extra environment for Claude Code (None value = remove the variable).
-    Sandbox: {} (the ~/bin/claude wrapper does this). Windows/macOS: clauderc + wrapper rules,
-    only when a clauderc exists (see claude_env_from)."""
-    if current_platform() == "linux-sandbox":
-        return {}
-    rc = read_clauderc()
-    parked = False
-    if bedrock_parked_state():  # inactive present and the active file (if any) selects no other backend
-        parked = read_clauderc(clauderc_inactive_path()).get("CLAUDE_CODE_USE_BEDROCK") == "1"
-        # (an active file next to it, e.g. only AWS_REGION, still contributes its variables through rc)
-    env: dict = {}
-    if rc or parked:
-        try:
-            aws = AWS_CONFIG_PATH.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            aws = ""
-        env = claude_env_from(rc, os.environ, have_claude_login(), aws, parked)
-    key = active_anthropic_key()  # Settings > Keys/Auth > Anthropic > "Use this API key": wins over a login, Bedrock, Foundry
-    return with_active_anthropic_key(env, key, os.environ) if key else env
+    """Extra environment for Claude Code (None value = remove the variable), all platforms: the backend rules of the
+    old dok wrapper (claude_backend), the active Anthropic key, per-backend model ids, and the sandbox bypass
+    variables. Windows/macOS add nothing for a state Maude did not save (see claude_backend)."""
+    return claude_env_extra(claude_state())[1]
 
 
 KEY_AGENTS = ("OpenCode", "Crush")  # the agents that may use the Anthropic API key (Settings > Keys/Auth > Anthropic)
@@ -570,9 +730,11 @@ KEY_AGENTS = ("OpenCode", "Crush")  # the agents that may use the Anthropic API 
 def plat_tool_env(tool: str | None = None) -> dict:
     """Extra environment for the non-Claude tools (Kiro, OpenCode, Crush): the raw clauderc exports
     only, no wrapper rewrites (no dummy key, no login stripping). OpenCode and Crush (KEY_AGENTS) also get the
-    active Anthropic API key of Settings > Keys/Auth > Anthropic; the other agents (Kiro, Copilot, ...) never do. Sandbox: nothing."""
+    active Anthropic API key of Settings > Keys/Auth > Anthropic; the other agents (Kiro, Copilot, ...) never do. Sandbox:
+    only that key (the sandbox tools read clauderc themselves)."""
     if current_platform() == "linux-sandbox":
-        return {}
+        key = active_anthropic_key() if tool in KEY_AGENTS else ""
+        return {"ANTHROPIC_API_KEY": key} if key else {}
     env = read_clauderc()
     key = active_anthropic_key() if tool in KEY_AGENTS else ""
     return {**env, "ANTHROPIC_API_KEY": key} if key else env
@@ -594,15 +756,9 @@ def _child_env(tools: bool = False, tool: str | None = None) -> dict | None:
     extra = plat_tool_env(tool) if tools else plat_claude_env()
     if not extra:
         return None
-    env = dict(os.environ)
-    for k, v in extra.items():
-        if IS_WIN:  # Windows names are case-insensitive: drop any differently-cased twin
-            for e in [e for e in env if e.upper() == k.upper()]:
-                del env[e]
-        else:
-            env.pop(k, None)
-        if v is not None:
-            env[k] = v
+    env = apply_env(os.environ, extra)
+    if not tools:
+        seed_claude_json(env)
     return env
 
 if IS_WIN:
@@ -636,7 +792,7 @@ MODEL_AUTO    = "auto"          # built-in first model of every agent: pass no m
 # Default model when nothing is saved: Claude Code opus (what it always was; "auto" there means the
 # ~/bin/claude wrapper's own default, which is haiku), every other agent auto.
 DEFAULT_MODEL = "opus"
-CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")  # what the sandbox claude wrapper takes as model word
+CLAUDE_ALIASES = ("fable", "opus", "sonnet", "haiku")  # Claude Code model aliases
 STATE_DIR     = Path.home() / ".maude"
 # ~/.maude/maude-model is CLAUDE CODE ONLY: "<claude model>[,<effort>]" ("opus", "opus,high"; "" or no file = opus;
 # an EMPTY model field, "," or ",high", is Claude Code "auto": no model word, the wrapper's own default. An old
@@ -671,7 +827,7 @@ AGENT_MODELS_FILE = STATE_DIR / "agent-models.json"  # {"<agent>": "<model id>"}
 NATIVE_APPROVED_AGENTS = ("Kiro CLI", "GitHub Copilot CLI")
 FALLBACK_AGENT = "Kiro CLI"
 SETTINGS_FILE = STATE_DIR / "settings.json"
-SETTINGS_DEFAULTS = {"native_only_approved": True}
+SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False}  # claude_bypass: sandbox only
 # Settings > Work/Home: which agents and AI platforms may be used for Home and for Work projects. Stored in
 # settings.json as "usage": {"agents": {name: {"home": bool, "work": bool}}, "platforms": {id: {...}}}.
 # Not enforced yet. (key, label) rows in table order.
@@ -910,17 +1066,12 @@ def stop_kanna(proc: subprocess.Popen | None) -> None:
 
 
 def kanna_env() -> dict[str, str]:
-    """Build the environment for kanna: point it at the maude claude wrapper.
-
-    The wrapper at ~/bin/claude sets the right auth env vars
-    (Foundry/Azure/Bedrock/direct) per launch, so we only need to tell
-    kanna where it is. Falls back to plain `claude` on PATH if the
-    wrapper isn't installed yet.
-    """
+    """Build the environment for kanna: point it at the real Claude Code binary (never the ~/bin/claude wrapper).
+    The backend env (login, Foundry, Bedrock, Anthropic key, model ids) comes from _child_env() at the call site."""
     extra: dict[str, str] = {"KANNA_DISABLE_SELF_UPDATE": "1"}  # pinned; self-update fails (no bun in its PATH)
-    wrapper = Path.home() / "bin" / "claude"
-    if wrapper.is_file() and os.access(wrapper, os.X_OK):
-        extra["CLAUDE_EXECUTABLE"] = str(wrapper)
+    real = plat_real_claude()
+    if os.access(real, os.X_OK):
+        extra["CLAUDE_EXECUTABLE"] = real
     return extra
 
 
@@ -1436,13 +1587,14 @@ def effort_args(effort: str, tool: str = DEFAULT_TOOL) -> list[str]:
     return ["--effort", e]
 
 
-def tool_command(tool: str, model: str, fresh: bool, effort: str = "") -> list[str]:
+def tool_command(tool: str, model: str, fresh: bool, effort: str = "", trust_all: bool = False) -> list[str]:
     """Command line of an agent. model "auto" (or anything not acceptable for the agent) passes no model, so the
     agent starts on its own default. `fresh` starts without resuming the previous session. The binary names come
     from AGENT_BIN. Flags: Claude Code `claude [model] --effort --continue`; Codex `codex -m M -c .. [resume
     --last]`; Antigravity `agy --model M --effort E -c`; Grok `grok -m M -c`; Kiro `kiro-cli chat --model M
     --effort E --resume`; Copilot `copilot --model M --continue`; OpenCode `opencode --model P/M --continue`;
-    Crush `crush --model P/M --continue`."""
+    Crush `crush --model P/M --continue`. trust_all (the sandbox-only bypass setting) adds Kiro's `--trust-all-tools`;
+    no other agent has an option for it. Claude Code is started by claude_launch, not from here."""
     m = model if (model != MODEL_AUTO and model_ok(tool, model)) else ""
     eff = effort_args(effort, tool)
     cont = [] if fresh else ["--continue"]
@@ -1458,7 +1610,9 @@ def tool_command(tool: str, model: str, fresh: bool, effort: str = "") -> list[s
     if tool == "Grok CLI":
         return [exe, *opt("-m"), *([] if fresh else ["-c"])]
     if tool == "Kiro CLI":
-        return [exe, "chat", *opt("--model"), *eff, *([] if fresh else ["--resume"])]
+        # shortcut: --trust-all-tools in interactive kiro chat is not documented, test on a machine with kiro-cli
+        return [exe, "chat", *(["--trust-all-tools"] if trust_all else []), *opt("--model"), *eff,
+                *([] if fresh else ["--resume"])]
     return [exe, *opt("--model"), *cont]  # GitHub Copilot CLI, OpenCode, Crush
 
 
@@ -2036,14 +2190,14 @@ def _after_agent(tool: str, model: str, fresh: bool, effort: str, ret: int, reru
     if agent_quit_normally(ret):
         return
     if agent_retry_fresh(tool, fresh, ret):
-        ret = rerun(tool_command(tool, model, True, effort))
+        ret = rerun(tool_command(tool, model, True, effort, trust_all=claude_bypass_on()))
         if agent_quit_normally(ret):
             return
     _pause(agent_exit_note(tool, model, ret, effort))
 
 
 def _open_other_tool(tool: str, model: str, fresh: bool, effort: str = "", update_answer: bool | None = None) -> None:
-    cmd = tool_command(tool, model, fresh, effort)
+    cmd = tool_command(tool, model, fresh, effort, trust_all=claude_bypass_on())  # sandbox + setting only
     env = _child_env(tools=True, tool=tool)  # raw clauderc exports only
     if IS_MAC:  # offer the install (y/N, never sudo); the TUI is suspended here
         was = _mac_find(cmd[0])
@@ -2156,28 +2310,88 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False,
     if tool != DEFAULT_TOOL:
         _open_other_tool(tool, model, fresh, effort, update_answer)
         return
-    mw = [model] if (model != MODEL_AUTO and claude_model_ok(model)) else []  # auto: no model argument at all
-    head, env = ["claude", *mw], _child_env()  # sandbox: the ~/bin/claude wrapper takes the model as a word
-    if IS_MAC:  # no wrapper outside the sandbox: the real claude (--model) with Maude's env
+    if IS_MAC:
         mac_offer("git")
         mac_offer("gh")
-        real = plat_real_claude()
-        if real == "claude":  # not found anywhere: offer the official per-user installer
-            if not mac_ensure_tool("claude"):
-                input("Press Enter to go back. ")
-                return
-            real = plat_real_claude()
-        head = [real, *(["--model", model] if mw else [])]
+    st = claude_state()
+    if not os.access(st["exe"], os.X_OK) and not shutil.which(st["exe"]):  # not installed: offer the installer
+        if not ensure_claude(st["exe"]):
+            input("Press Enter to go back. ")
+            return
+        st = claude_state()
     sync_perplexity()
-    eff = effort_args(effort)
-    if fresh or (IS_MAC and not _mac_has_claude_sessions(project_path, env)):  # mac: no session, so --continue would only fail and start claude twice
-        subprocess.run([*head, *eff], check=False, env=env)
+
+    def run(mode: str) -> int:
+        argv, env = claude_launch(st, model, effort, mode)
+        seed_claude_json(env)
+        return subprocess.run(argv, check=False, env=env).returncode
+
+    if fresh or (IS_MAC and not _mac_has_claude_sessions(project_path, claude_launch(st, model, effort)[1])):
+        run("")  # mac: no session, so --continue would only fail and start claude twice
         return
-    ret = subprocess.run([*head, *eff, "--continue"], check=False, env=env).returncode
+    ret = run("continue")
     if ret != 0 and _has_claude_sessions(project_path):
-        ret = subprocess.run([*head, *eff, "--resume"], check=False, env=env).returncode
+        ret = run("resume")
     if ret != 0:
-        subprocess.run([*head, *eff], check=False, env=env)
+        run("")
+
+
+SANDBOX_CLAUDE_INSTALL = "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"
+
+
+def ensure_claude(exe: str, ask=input, say=print, run=subprocess.run) -> bool:
+    """Claude Code is missing at `exe`: offer the official per-user installer (it puts the binary in
+    ~/.local/bin). True = installed now. Windows has mx.ensure_tool; macOS mac_ensure_tool; the sandbox asks here."""
+    if IS_MAC:
+        return bool(mac_ensure_tool("claude"))
+    try:
+        yes = ask("Claude Code is not installed. Install it now? [Y/n] ").strip().lower() in ("", "y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        yes = False
+    if not yes:
+        return False
+    try:
+        rc = run(["bash", "-c", SANDBOX_CLAUDE_INSTALL], check=False).returncode
+    except (OSError, KeyboardInterrupt) as err:
+        say(f"Could not run the Claude Code installer: {err}")
+        return False
+    if rc or not os.access(exe, os.X_OK):
+        say(f"The Claude Code install failed (exit code {rc}).")
+        return False
+    return True
+
+
+def set_claude_default_mode(mode: str, home: Path | None = None) -> None:
+    """Sandbox: merge permissions.defaultMode ("auto" or "bypassPermissions") into ~/.claude/settings.json and
+    touch no other key (so the Web UI and a hand-run claude follow the Settings checkbox). Atomic write. A missing
+    file is created; a file that is not a JSON object is left alone (OSError says so)."""
+    path = (home or Path.home()) / ".claude" / "settings.json"
+    try:
+        data = json.loads(_decode_state(path.read_bytes()))
+    except FileNotFoundError:
+        data = {}
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise OSError(f"{path} is not a JSON object; left unchanged")
+    perms = data.get("permissions")
+    if not isinstance(perms, dict):
+        perms = {}
+    perms["defaultMode"] = mode
+    data["permissions"] = perms
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".settings-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        replace_retry(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def maude_dir() -> Path:
@@ -3787,9 +4001,8 @@ def remove_secret(path: Path) -> None:
 
 
 def active_anthropic_key() -> str:
-    """The Anthropic API key when "Use this API key" is on (settings.json flag + ~/.maude/anthropic-key), else "".
-    Windows/macOS only: in the sandbox a flag in settings.json is ignored."""
-    if is_native() and load_settings().get(ANTHROPIC_ACTIVE_SETTING) is True:
+    """The Anthropic API key when "Use this API key" is on (settings.json flag + ~/.maude/anthropic-key), else ""."""
+    if load_settings().get(ANTHROPIC_ACTIVE_SETTING) is True:
         return read_secret(anthropic_key_file())
     return ""
 
@@ -3811,14 +4024,12 @@ def with_active_anthropic_key(env: dict, key: str, ambient) -> dict:
 
 
 def apply_anthropic_key(new_key: str, active: bool) -> None:
-    """Settings > Keys/Auth > Anthropic (Windows/macOS only; a no-op in the sandbox). Stores the key in ~/.maude/anthropic-key
+    """Settings > Keys/Auth > Anthropic (all platforms). Stores the key in ~/.maude/anthropic-key
     (0600) and sets the flag in settings.json; plat_claude_env() injects the key when the flag is on (it wins over a
     login, Bedrock and Foundry), nothing is added to clauderc. A clauderc ANTHROPIC_API_KEY equal to the key is moved
     into the key file (a different key of the user's is never removed). new_key "" = keep the stored key file,
     else take the one exported in clauderc (a stored key is never overwritten by a clauderc key). ValueError (message
     for the user) when activating with no key; OSError when a file cannot be written."""
-    if not is_native():
-        return
     rc = read_clauderc()
     key = _one_line(new_key) or read_secret(anthropic_key_file()) or rc.get("ANTHROPIC_API_KEY", "")
     if not key:
@@ -4195,7 +4406,7 @@ class CredsEntryScreen(ModalScreen[bool]):
             self._update_default_checkbox()
         except NoMatches:  # screen already closed
             return
-        if is_native() and have_claude_login():
+        if have_claude_login():
             if active_anthropic_key():
                 self._set_status("[yellow]A Claude login exists, but the API key of Settings > Keys/Auth is in use "
                                  "(it wins). Uncheck \"Use this API key\" to use the login.[/]")
@@ -4341,6 +4552,11 @@ class CredsEntryScreen(ModalScreen[bool]):
             yield from self._compose_usage("agents", "AI agent", USAGE_AGENTS)
             yield Label("─" * 32)
             yield from self._compose_usage("platforms", "AI platform", USAGE_PLATFORMS)
+            if not is_native():  # sandbox only: never offered on Windows/macOS
+                self._bypass_at_open = claude_bypass_on()
+                yield Label("─" * 32)
+                yield Checkbox("Skip permission prompts (Claude Code bypassPermissions, Kiro --trust-all-tools)",
+                               id="creds-bypass", value=self._bypass_at_open)
         with Vertical(id="creds-pane-keys", classes="creds-pane"):
             yield Label("Platform:")
             yield Select([(label, key) for key, label in USAGE_PLATFORMS if key in KEY_PLATFORMS],
@@ -4363,17 +4579,12 @@ class CredsEntryScreen(ModalScreen[bool]):
             yield Label("ANTHROPIC_API_KEY:")
             has_key = bool(read_secret(anthropic_key_file()) or read_clauderc().get("ANTHROPIC_API_KEY"))
             # State when the screen opened: Save changes nothing unless the field or the checkbox differs from it.
-            native = is_native()  # API key mode is Windows/macOS only for now: in the sandbox both are disabled
-            self._anth_initial_use = native and bool(active_anthropic_key())  # the flag + key file only, not a pasted key
+            self._anth_initial_use = bool(active_anthropic_key())  # the flag + key file only, not a pasted key
             yield Input(placeholder="saved (leave empty to keep it)" if has_key else "sk-ant-...",
-                        id="creds-anthropic-key", password=True, disabled=not native)
-            yield Checkbox("Use this API key", id="creds-anthropic-use", value=self._anth_initial_use, disabled=not native)
-            if native:
-                yield Label("Checked: Maude starts Claude with this key, even if you are logged in. "
-                            "Unchecked: Claude Login / Bedrock / Foundry are used.")
-            else:
-                yield Label("API key mode is not available in the sandbox yet. Use Claude Login, or Paste an "
-                            "`export ANTHROPIC_API_KEY=...` line.", id="creds-anthropic-note")
+                        id="creds-anthropic-key", password=True)
+            yield Checkbox("Use this API key", id="creds-anthropic-use", value=self._anth_initial_use)
+            yield Label("Checked: Maude starts Claude with this key, even if you are logged in. "
+                        "Unchecked: Claude Login / Bedrock / Foundry are used.")
         with Vertical(id="creds-pane-bedrock", classes="creds-pane"):
             yield Label("AWS Bedrock — region defaults to us-west-2.")
             yield Label("AWS_ACCESS_KEY_ID:")
@@ -4466,6 +4677,7 @@ class CredsEntryScreen(ModalScreen[bool]):
             try:
                 self._save_platform_keys()
                 self._save_usage()
+                self._save_bypass()
             except OSError as err:
                 # Everything above is already applied: say so, and still show the provider note.
                 if note:
@@ -4506,9 +4718,25 @@ class CredsEntryScreen(ModalScreen[bool]):
         if not save_settings(s):
             raise OSError("the Work/Home ticks (could not write ~/.maude/settings.json)")
 
+    def _save_bypass(self) -> None:
+        """Sandbox: store the "skip permission prompts" tick, only when it changed, and make ~/.claude/settings.json
+        defaultMode follow it (the Web UI and a hand-run claude pass no Maude flag)."""
+        if is_native():
+            return
+        on = self.query_one("#creds-bypass", Checkbox).value
+        if on == self._bypass_at_open:
+            return
+        try:
+            set_claude_default_mode("bypassPermissions" if on else "auto")
+        except OSError as err:
+            raise OSError(f"the permission setting ({err})") from None
+        s = load_settings()
+        s["claude_bypass"] = on
+        if not save_settings(s):
+            raise OSError("the permission setting (could not write ~/.maude/settings.json)")
+        self._bypass_at_open = on
+
     def _save_anthropic(self) -> None:
-        if not is_native():
-            return  # sandbox: the key field and the checkbox are disabled, this pane saves nothing
         key = self.query_one("#creds-anthropic-key", Input).value.strip()
         use = self.query_one("#creds-anthropic-use", Checkbox).value
         if not key and use == self._anth_initial_use:
@@ -7208,7 +7436,7 @@ class MaudeApp(App):
             pass
         # Make sure the port isn't held by a stale instance before launching.
         kill_port(KANNA_PORT)
-        env = {**os.environ, **kanna_env()}
+        env = {**(_child_env() or os.environ), **kanna_env()}
         # Send kanna's output to a temp log so we can surface errors if it
         # dies on startup. start_new_session detaches kanna from the TUI's
         # controlling terminal: kanna 0.88 touches the tty, and as a background
@@ -7669,7 +7897,46 @@ def run_wizard_only() -> int:
     return _WizardApp().run() or 0
 
 
+def headless_open(args: list[str]) -> int:
+    """`maude.py --open <dir> [--fresh] [--model M]`: open a project with the saved agent, model and thinking level,
+    through open_project (the same code as the TUI's Open Project), without the TUI. Used by `maude <name>` and by
+    maude.exe's Explorer route into the sandbox. --model applies when it is valid for the saved agent."""
+    path, fresh, model = None, False, ""
+    it = iter(args)
+    for a in it:
+        if a == "--fresh":
+            fresh = True
+        elif a == "--model":
+            model = next(it, "")
+        elif path is None and not a.startswith("--"):
+            path = a
+        else:
+            print("usage: maude.py --open <dir> [--fresh] [--model M]", file=sys.stderr)
+            return 2
+    if not path or not os.path.isdir(path):
+        print(f"maude: not a folder: {path or ''}", file=sys.stderr)
+        return 2
+    tool, saved = initial_selection(read_tool(), read_model(), read_agent_models())
+    open_project(Path(os.path.realpath(path)), model if (model and model_ok(tool, model)) else saved,
+                 fresh=fresh, tool=tool, effort=read_effort())
+    return 0
+
+
+def print_claude_env() -> int:
+    """`maude.py --claude-env`: shell lines (export / unset) of the Claude Code environment, for `maude web`."""
+    env = _child_env()
+    if env:
+        seed_claude_json(env)
+    for k, v in sorted(plat_claude_env().items()):
+        print(f"unset {k}" if v is None else f"export {k}={shlex.quote(v)}")
+    return 0
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--open":
+        sys.exit(headless_open(sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] == "--claude-env":
+        sys.exit(print_claude_env())
     if len(sys.argv) > 1 and sys.argv[1] == "--github":
         sys.exit(run_wizard_only())
     if len(sys.argv) > 1 and sys.argv[1] == "--fix-bashrc":

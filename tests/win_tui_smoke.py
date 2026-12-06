@@ -597,33 +597,33 @@ try:
     maude.open_project(proj, "sonnet", fresh=False)
     assert os.getcwd() == cwd0  # TUI must not hold the project folder
     maude.open_project(proj, "sonnet", fresh=True)
-    assert calls == [(["C:/c.exe", "--model", "sonnet", "--continue"], str(proj)),
-                     (["C:/c.exe", "--model", "sonnet"], str(proj))], calls
+    assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto", "--continue"], str(proj)),
+                     (["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     calls.clear()
     maude.open_project(proj, "sonnet", fresh=False, effort="high")
     maude.open_project(proj, "sonnet", fresh=True, effort="x;id")
-    assert calls == [(["C:/c.exe", "--model", "sonnet", "--effort", "high", "--continue"], str(proj)),
-                     (["C:/c.exe", "--model", "sonnet"], str(proj))], calls
+    assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto", "--effort", "high", "--continue"], str(proj)),
+                     (["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     calls[:] = [calls[0], calls[1]]
     assert not any("skip" in a or "bypass" in a for c, _ in calls for a in c)
     calls.clear()
     maude.open_project(proj, "auto", fresh=False, effort="low")  # auto: no --model flag at all
-    assert calls == [(["C:/c.exe", "--effort", "low", "--continue"], str(proj))], calls
+    assert calls == [(["C:/c.exe", "--permission-mode", "auto", "--effort", "low", "--continue"], str(proj))], calls
     calls.clear()
     mx.has_claude_sessions = lambda *a, **k: False  # no saved session: no --continue, claude starts once
     maude.open_project(proj, "sonnet", fresh=False)
-    assert calls == [(["C:/c.exe", "--model", "sonnet"], str(proj))], calls
+    assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     # retry rules with a failing agent: no sessions = exactly one run; sessions = --continue, then one retry without it
     real_run = mx._run
     mx._run = lambda cmd, **kw: calls.append((cmd, kw.get("cwd"))) or 1
     calls.clear()
     maude.open_project(proj, "sonnet", fresh=False)
-    assert calls == [(["C:/c.exe", "--model", "sonnet"], str(proj))], calls
+    assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     mx.has_claude_sessions = lambda *a, **k: True
     calls.clear()
     maude.open_project(proj, "sonnet", fresh=False)
-    assert calls == [(["C:/c.exe", "--model", "sonnet", "--continue"], str(proj)),
-                     (["C:/c.exe", "--model", "sonnet"], str(proj))], calls
+    assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto", "--continue"], str(proj)),
+                     (["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     mx._run = real_run
     # the session check gets the env Claude runs with (a clauderc may set CLAUDE_CONFIG_DIR), else os.environ
     seen, real_ce = [], mx._creds_env
@@ -1162,13 +1162,16 @@ try:
             await wait_until(pilot, lambda: cb4.display and cb4.value is True and scr._default_bedrock_initial is True)
             await save_and_close(pilot, scr)
         assert maude.load_settings()["anthropic_key_active"] is True and inactive_file.exists() and not rc_file.exists()
-    # Sandbox: API key mode is not available yet: the key field and the checkbox are disabled with a note and the
-    # Anthropic pane saves nothing (only this screen runs with the sandbox flags; a stale flag in settings.json is ignored)
+    # Sandbox: API key mode works like on Windows/macOS (field and box enabled, no note), and the sandbox-only
+    # "skip permission prompts" box (Claude Code bypassPermissions, Kiro --trust-all-tools) is there, off by default,
+    # and when saved also merges permissions.defaultMode into ~/.claude/settings.json (other keys kept).
     async def check_sandbox_settings():
         akey_file, azure_rc = home / ".maude" / "anthropic-key", home / ".azure" / "clauderc"
+        claude_settings = home / ".claude" / "settings.json"
+        claude_settings.parent.mkdir(exist_ok=True)
+        claude_settings.write_text(json.dumps({"statusLine": {"type": "command"}, "permissions": {"defaultMode": "auto"}}))
         s = maude.load_settings(); s["anthropic_key_active"] = True; maude.save_settings(s)
         maude.write_secret(akey_file, "sk-ant-stale")
-        before = settings_file.read_text()
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             app = pilot.app
             await wait_table(pilot)
@@ -1179,23 +1182,34 @@ try:
                 scr = app.screen
                 await wait_query(pilot, lambda: scr, "#btn-creds-save")
                 await wait_ui_ready(pilot, scr)
-                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 34
+                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 35
+                byp = scr.query_one("#creds-bypass", Checkbox)
+                assert byp.value is False and "Kiro --trust-all-tools" in str(byp.label) and "bypassPermissions" in str(byp.label)
+                byp.value = True
                 await press_mode(pilot, scr, "anthropic")
                 key, use = scr.query_one("#creds-anthropic-key"), scr.query_one("#creds-anthropic-use", Checkbox)
-                assert key.disabled and use.disabled and use.value is False, (key.disabled, use.disabled, use.value)
-                note = str(scr.query_one("#creds-anthropic-note").render())
-                assert "not available in the sandbox yet" in note and "Claude Login" in note and "Paste" in note, note
+                assert not key.disabled and not use.disabled and use.value is True, (key.disabled, use.disabled, use.value)
+                assert not scr.query("#creds-anthropic-note")
                 assert not scr.query_one("#btn-creds-login", Button).disabled
-                key.value = "sk-ant-typed"; use.value = True       # set in code: Save must still write nothing
+                use.value = False
                 scr.query_one("#btn-creds-save").press(); await pilot.pause()
                 await wait_until(pilot, lambda: len(app.screen_stack) == 1)
                 assert len(app.screen_stack) == 1, (app.screen_stack, str(scr.query_one("#creds-status").render()))
             finally:
                 maude.IS_WIN = True
-        assert settings_file.read_text() == before and akey_file.read_text() == "sk-ant-stale", "sandbox save wrote something"
+        assert maude.load_settings().get("anthropic_key_active") is False and akey_file.read_text() == "sk-ant-stale"
+        assert maude.load_settings()["claude_bypass"] is True
+        assert json.loads(claude_settings.read_text()) == {"statusLine": {"type": "command"},
+                                                           "permissions": {"defaultMode": "bypassPermissions"}}
         assert not azure_rc.exists() and not rc_file.exists()
+        # on Windows/macOS the box is not there at all
+        async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
+            scr = await open_settings(pilot)
+            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 34
+            await pilot.press("escape")
         akey_file.unlink()
-        s = maude.load_settings(); s.pop("anthropic_key_active", None); maude.save_settings(s)
+        s = maude.load_settings(); s.pop("anthropic_key_active", None); s.pop("claude_bypass", None); maude.save_settings(s)
+        claude_settings.unlink()
     asyncio.run(check_sandbox_settings())
     saved_env = dict(os.environ)
     try:

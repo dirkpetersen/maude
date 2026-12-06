@@ -18,7 +18,7 @@ or a simple CLI
 ## What you get
 
 - **Sandboxed Ubuntu 26.04** (or 24.04 with `-Noble`) — Windows drive automount is disabled; only one folder (`~/Maude`) is shared with the host via drvfs
-- **Claude Code in yolo mode** — all tool permissions auto-approved (safe inside the sandbox)
+- **Claude Code with `--permission-mode auto`** — fewer prompts; an optional Settings box skips all permission prompts (sandbox only, off by default)
 - **Pre-installed dev tools** — Python, Node.js 24, Go, Rust, build-essential, git, GitHub CLI, ripgrep, and [90+ packages](../packages/ubuntu-packages.yaml)
 - **[mom](https://github.com/dirkpetersen/mom)** — install additional system packages without sudo (`mom install <pkg>`)
 - **[Claude Code skills](https://github.com/anthropics/skills)** — pdf, docx, xlsx, pptx, and more pre-linked
@@ -242,7 +242,7 @@ wsl -d Maude -u root -e bash -c 'V=0.2.22; . /etc/os-release; T=ubuntu-${VERSION
 
 Dev mode sets Maude back to standard WSL behavior. Windows drives are mounted at `/mnt/c` and so on, Windows programs can run, the Windows PATH is added to PATH, and the Maude user gets full `sudo`. Every `sudo` command asks for the user's password, including `reboot` and `shutdown`. The first time you run the script, it asks you to set that password.
 
-**Warning:** Claude Code runs in bypassPermissions mode in Maude. In dev mode the AI agent can read, change and delete files on all your Windows drives. The sudo password does not stop the agent: it runs as the same Linux user, so it can capture the password or use `sudo` right after you did. Treat dev mode as giving the agent root.
+**Warning:** If you tick "Skip permission prompts" in Settings, Claude Code runs in bypassPermissions mode. In dev mode the AI agent can read, change and delete files on all your Windows drives. The sudo password does not stop the agent: it runs as the same Linux user, so it can capture the password or use `sudo` right after you did. Treat dev mode as giving the agent root.
 
 Close all open Maude terminals first, because `wsl --terminate Maude` ends every open Maude terminal and running Claude session.
 
@@ -343,7 +343,7 @@ Click the **Web UI** button again to confirm it's idle. The TUI runs a 1.5s post
 
 - No LLM credentials configured. Click **Settings** and paste `export ANTHROPIC_API_KEY=…` (or AWS / Foundry / Azure equivalents).
 - Port 3210 still held by a previous run. The TUI runs `fuser -k 3210/tcp` before each launch as a backstop, but a wedged kanna from outside the TUI may need `fuser -k 3210/tcp` manually.
-- Wrapper at `~/bin/claude` missing. The TUI sets `CLAUDE_EXECUTABLE` to that path so kanna inherits Maude's auth; if the wrapper is gone, kanna falls back to plain `claude` on PATH and may fail to authenticate.
+- `~/.local/bin/claude` missing. The TUI sets `CLAUDE_EXECUTABLE` to that path and gives kanna Maude's auth environment; install Claude Code (the TUI offers it) if it is gone.
 
 ### `mom upgrade` fails with `dpkg: error processing package openssh-server (--configure)`
 

@@ -660,8 +660,8 @@ update_all() {
     echo ""
 
     _alloc_job claude
-    ( if command -v claude >/dev/null 2>&1; then
-          claude update
+    ( if [[ -x "$HOME/.local/bin/claude" ]]; then
+          "$HOME/.local/bin/claude" update
       else
           echo "claude is not installed; skipping"
           exit 1
@@ -1173,11 +1173,14 @@ launch_web() {
         ensure_tool_symlinks
     fi
 
-    # Point kanna at the maude-installed claude wrapper, which sets the
-    # appropriate auth env vars (Foundry/Azure/Bedrock/direct) per launch.
-    # Falls back to plain `claude` on PATH if the wrapper is missing.
-    if [[ -x "$HOME/bin/claude" ]]; then
-        export CLAUDE_EXECUTABLE="$HOME/bin/claude"
+    # Point kanna at the real Claude Code binary (never the ~/bin/claude wrapper) and give it the same backend
+    # environment the TUI gives Claude Code (login, Foundry, Bedrock, Anthropic key, model ids).
+    if [[ -x "$HOME/.local/bin/claude" ]]; then
+        export CLAUDE_EXECUTABLE="$HOME/.local/bin/claude"
+    fi
+    if [[ -f "$MAUDE_PY" ]]; then
+        _cenv=$(python3 "$MAUDE_PY" --claude-env 2>/dev/null) && eval "$_cenv"
+        unset _cenv
     fi
 
     # kanna crashes if ~/.kanna is missing — guarantee the dir + seed defaults.
@@ -1259,7 +1262,7 @@ PROJECT_PATH="$PROJECTS_DIR/$PROJECT_NAME"
 mkdir -p "$PROJECTS_DIR"
 
 # ── Ensure Claude Code is installed ──────────────────────────────────
-if ! command -v claude >/dev/null 2>&1; then
+if [[ ! -x "$HOME/.local/bin/claude" ]]; then
     echo -e "${YELLOW}Claude Code is not installed.${NC}"
     echo ""
     read -r -p "Install it now? [Y/n] " answer
@@ -1272,7 +1275,7 @@ if ! command -v claude >/dev/null 2>&1; then
             echo "Installing Claude Code..."
             curl -fsSL https://claude.ai/install.sh | bash -s -- -y
             export PATH="$HOME/.claude/bin:$HOME/.local/bin:$PATH"
-            if ! command -v claude >/dev/null 2>&1; then
+            if [[ ! -x "$HOME/.local/bin/claude" ]]; then
                 echo -e "${RED}Installation failed. Please install manually:${NC}"
                 echo "  curl -fsSL https://claude.ai/install.sh | bash"
                 exit 1
@@ -1330,38 +1333,25 @@ claude_maybe_update() {
     local week=$((7 * 24 * 60 * 60))
     if [[ $((now - last)) -ge $week ]]; then
         echo -e "${CYAN}Checking for Claude Code updates...${NC}"
-        claude update 2>/dev/null || true
+        "$HOME/.local/bin/claude" update 2>/dev/null || true
         echo "$now" > "$stamp"
     fi
 }
 
 # ── Auto-run 'maude update' once a week ──────────────────────────────
-# Resolve which `claude` to launch. Maude installs a wrapper at ~/bin/claude
-# that sets auth env vars per provider; if the wrapper is broken (e.g. dead
-# symlink from a partial dev-station install), fall back to the next claude
-# on PATH so the user isn't stuck.
-resolve_claude_cmd() {
-    if [[ -x "$HOME/bin/claude" ]]; then
-        # Quick smoke test — broken wrappers tend to fail trivially.
-        if "$HOME/bin/claude" --version >/dev/null 2>&1; then
-            printf '%s\n' "$HOME/bin/claude"
-            return 0
-        fi
-        echo -e "${YELLOW}Warning: ~/bin/claude wrapper failed --version; falling back.${NC}" >&2
+# Open a project: maude.py --open starts the saved agent (Claude Code by default) with the saved model and
+# thinking level, the backend environment (login, Foundry, Bedrock, Anthropic key) and --permission-mode auto.
+# It runs ~/.local/bin/claude by full path: this never goes through the ~/bin/claude wrapper.
+open_in_agent() {
+    ensure_textual
+    if [[ ! -f "$MAUDE_PY" ]]; then
+        echo -e "${CYAN}Downloading maude TUI...${NC}"
+        _fetch_maude_py || {
+            echo -e "${RED}Error: could not download a valid maude.py${NC}" >&2
+            exit 1
+        }
     fi
-    local alt
-    alt=$(PATH="${PATH//$HOME\/bin:/}" command -v claude 2>/dev/null)
-    if [[ -n "$alt" ]]; then
-        printf '%s\n' "$alt"
-        return 0
-    fi
-    printf '%s\n' "claude"   # last resort, lets the shell error out cleanly
-}
-
-# True if Claude Code has saved sessions for the current dir. Sessions live in
-# ~/.claude/projects/<resolved cwd, non-alphanumerics -> '-'>/*.jsonl.
-has_claude_sessions() {
-    compgen -G "$HOME/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')/*.jsonl" >/dev/null
+    exec python3 "$MAUDE_PY" --open "$@"
 }
 
 # Check if project already exists
@@ -1372,10 +1362,7 @@ if [[ -d "$PROJECT_PATH" ]]; then
     refresh_claude_md
     cd "$PROJECT_PATH"
     echo ""
-    CLAUDE_CMD=$(resolve_claude_cmd)
-    # --continue can fail asking for `--resume` (multiple sessions); try the picker before a fresh start.
-    # Only when sessions exist: with none, --resume opens an empty picker that blocks until Esc.
-    "$CLAUDE_CMD" opus --continue || { has_claude_sessions && "$CLAUDE_CMD" opus --resume; } || exec "$CLAUDE_CMD" opus
+    open_in_agent "$PROJECT_PATH"
 else
     # New project → create, git init, fresh start
     echo -e "${CYAN}Creating new project:${NC} $PROJECT_NAME"
@@ -1386,6 +1373,5 @@ else
     echo -e "${GREEN}  Initialized git repo${NC}"
     refresh_claude_md
     echo ""
-    CLAUDE_CMD=$(resolve_claude_cmd)
-    cd "$PROJECT_PATH" && exec "$CLAUDE_CMD" opus
+    open_in_agent "$PROJECT_PATH" --fresh
 fi

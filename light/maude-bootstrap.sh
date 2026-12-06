@@ -92,18 +92,18 @@ curl -fsSL "$GH_RAW/statusline.sh" -o "$HOME/.claude/statusline.sh"
 chmod +x "$HOME/.claude/statusline.sh"
 echo "Claude Code: statusline.sh installed."
 
-# ── Claude Code: settings.json (bypassPermissions + statusLine) ──────
+# ── Claude Code: settings.json (defaultMode auto + statusLine) ──────
 # Merge with jq so existing user customisations are preserved.
 SETTINGS="$HOME/.claude/settings.json"
 [[ -s "$SETTINGS" ]] || echo '{}' > "$SETTINGS"
 jq --arg cmd "$HOME/.claude/statusline.sh" '
-    .permissions.defaultMode = "bypassPermissions"
+    .permissions.defaultMode = "auto"
     | .skipDangerousModePermissionPrompt = true
     | .statusLine = {type: "command", command: $cmd}
 ' "$SETTINGS" > "$SETTINGS.tmp" && mv "$SETTINGS.tmp" "$SETTINGS"
-echo "Claude Code: settings.json updated (bypassPermissions + statusLine)."
+echo "Claude Code: settings.json updated (defaultMode auto + statusLine)."
 
-# ── Claude Code: enable YOLO mode marker file ────────────────────────
+# ── YOLO marker: read only by the dok claude wrapper (hand-run `claude`), not by Maude's own launches ───────────────────────
 if [[ ! -f "$HOME/.claude/yolo-mode" ]]; then
     echo "Remove this file to disable YOLO mode for Maude" > "$HOME/.claude/yolo-mode"
     echo "Claude Code: yolo-mode marker created."

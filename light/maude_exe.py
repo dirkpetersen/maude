@@ -30,21 +30,11 @@ VERSION = "dev"  # CI replaces this line with the release tag
 DISTRO = "Maude"
 KEYS = (r"Software\Classes\Directory\shell\OpenInMaude",
         r"Software\Classes\Directory\Background\shell\OpenInMaude")
-# Claude Code in the sandbox: continue the last session, else start a new one.
-# $1 = model override (may be empty); else the model in ~/.maude/maude-model ("<claude model>[,<effort>]", old
-# ~/.maude-model as fallback). No file / empty = opus. An EMPTY model field ("," or ",high") = "auto": no model
-# word (an older maude.exe's OPEN_SH rejects an empty model and runs opus, so it never sees "claude auto").
-# Only fable|opus|sonnet|haiku or a claude-* id is ever given to claude (never e.g. "update"); anything else =
-# opus. The effort (low|medium|high|xhigh|max) becomes --effort.
-OPEN_SH = ('v="$(cat ~/.maude/maude-model 2>/dev/null || cat ~/.maude-model 2>/dev/null)"; '
-           'v="${v//[[:space:]]/}"; '
-           'm="$1"; if [[ -z "$m" ]]; then if [[ -z "$v" ]]; then m=opus; elif [[ "$v" == ,* ]]; then m=auto; '
-           'else m="${v%%,*}"; fi; fi; '
-           'e=""; [[ "$v" == *,* ]] && e="${v#*,}"; '
-           '[[ "$m" == auto || "$m" =~ ^(fable|opus|sonnet|haiku|claude-[A-Za-z0-9][A-Za-z0-9._-]{0,70})$ ]] || m=opus; '
-           '[[ "$m" == auto ]] && m=() || m=("$m"); '
-           'case "$e" in low|medium|high|xhigh|max) x=(--effort "$e");; *) x=();; esac; '
-           'claude "${m[@]}" "${x[@]}" --continue || claude "${m[@]}" "${x[@]}"')
+# Claude Code in the sandbox: maude.py opens the project itself (headless, no TUI): it reads the saved agent, model
+# and thinking level (~/.maude/...), builds the Claude Code command line and environment, and starts the agent. $1 =
+# model override (may be empty; maude.py checks it). An older maude.exe still carries the previous script, which
+# runs `claude <model> --continue` through the ~/bin/claude wrapper: that keeps working while the wrapper is installed.
+OPEN_SH = 'exec python3 ~/.local/bin/maude.py --open "$PWD" ${1:+--model "$1"}'
 INSTALL_HINT = "Install Claude Code for Windows: irm https://claude.ai/install.ps1 | iex   (run in PowerShell)"
 
 
@@ -193,8 +183,9 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")  # Claude Code --effort; "" 
 
 
 def windows_cmd(claude: str, model: str, cont: bool, effort: str = "") -> list[str]:
-    # No bypass or yolo flag here: default permission mode only.
+    # Permission mode auto, never a bypass or --dangerously-skip-permissions outside the sandbox.
     return ([claude] + (["--model", model] if model and model != "auto" else [])  # auto: no model flag
+            + ["--permission-mode", "auto"]
             + (["--effort", effort] if effort in EFFORTS else [])
             + (["--continue"] if cont else []))
 

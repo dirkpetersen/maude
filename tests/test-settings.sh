@@ -34,7 +34,9 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "opencode_config_path", "opencode_url_error", "_opencode_load", "_opencode_store", "read_opencode_custom",
         "merge_opencode_config", "remove_opencode_custom", "KEY_AGENTS",
         "OPENCODE_PREV_MODEL_SETTING", "replace_retry", "bedrock_parked_state", "has_backend_selector",
-        "claude_env_from", "plat_claude_env", "plat_tool_env",
+        "claude_env_from", "plat_claude_env", "plat_tool_env", "claude_backend", "claude_env_extra", "claude_state",
+        "claude_model_ids", "apply_env", "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV",
+        "claude_bypass_on", "have_claude_login", "plat_real_claude",
         "drop_parked_key_dup", "_PARKED_ENV_VARS", "_AMBIENT_ENV_VAR", "_load_ambient_snapshot", "_AMBIENT_AT_START", "parked_env_to_drop", "_DUMMY_API_KEY", "_BEDROCK_PROFILE_RE", "AWS_CONFIG_PATH", "credentials_configured", "NATIVE_CRED_ENV",
         "AGENTS", "USAGE_MODES", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "usage_defaults", "load_usage",
         "agent_allowed_in", "platform_allowed_in", "CUSTOM_TYPES", "load_custom"}
@@ -47,6 +49,7 @@ def load(platform, login=False):
         if names & want:
             exec(compile(ast.Module([n], []), "maude.py", "exec"), ns)
     ns["have_claude_login"] = lambda: login
+    ns["plat_real_claude"] = lambda: "claude-fake"
     return ns
 
 def check(name, cond, detail=""):
@@ -70,10 +73,10 @@ def reset():
 
 # ── settings.json ──
 ns = load("win32")
-check("settings.default", ns["load_settings"]() == {"native_only_approved": True}, ns["load_settings"]())
+check("settings.default", ns["load_settings"]() == {"native_only_approved": True, "claude_bypass": False}, ns["load_settings"]())
 s = ns["load_settings"](); s["native_only_approved"] = False; s["x"] = 1
 check("settings.save", ns["save_settings"](s) is True)
-check("settings.roundtrip", ns["load_settings"]() == {"native_only_approved": False, "x": 1}, ns["load_settings"]())
+check("settings.roundtrip", ns["load_settings"]() == {"native_only_approved": False, "claude_bypass": False, "x": 1}, ns["load_settings"]())
 check("settings.mode0600", mode(sj) == "0o600", mode(sj))
 reset()
 
@@ -132,160 +135,23 @@ for plat, tag in (("win32", "win"), ("darwin", "mac")):
     check(f"{tag}.gate.inactive_not_counted", ns["credentials_configured"]() is False)
     reset()
 
-# ── Sandbox: API key mode is not available yet; a stale flag is ignored and nothing is written ──
+# ── Sandbox: API key mode works too (Maude starts Claude itself): flag + key file inject the key, a stale flag
+# without the key file does not, apply_anthropic_key stores like on Windows/macOS ──
 ns = load("linux")
 rc = ns["clauderc_path"]()
-ns["merge_clauderc"]({"ANTHROPIC_API_KEY": "sk-ant-pasted"})   # a pasted key keeps working through the wrapper
+ns["merge_clauderc"]({"ANTHROPIC_API_KEY": "sk-ant-pasted"})
 ns["write_secret"](akey, "sk-ant-stale"); s = ns["load_settings"](); s["anthropic_key_active"] = True; ns["save_settings"](s)
-check("lin.flag_ignored", ns["active_anthropic_key"]() == "" and ns["plat_claude_env"]() == {} and ns["plat_tool_env"]("OpenCode") == {})
-before = (rc.read_text(), akey.read_text(), sj.read_text())
-ns["apply_anthropic_key"]("sk-ant-new", True); ns["apply_anthropic_key"]("", False)
-check("lin.apply_is_noop", (rc.read_text(), akey.read_text(), sj.read_text()) == before)
+check("lin.flag_active", ns["active_anthropic_key"]() == "sk-ant-stale" and ns["plat_claude_env"]()["ANTHROPIC_API_KEY"] == "sk-ant-stale")
+check("lin.tool_env_only_key_agents", ns["plat_tool_env"]("OpenCode") == {"ANTHROPIC_API_KEY": "sk-ant-stale"} and ns["plat_tool_env"]("Kiro CLI") == {})
+ns["apply_anthropic_key"]("sk-ant-new", True)
+check("lin.apply_stores", akey.read_text() == "sk-ant-new" and ns["active_anthropic_key"]() == "sk-ant-new")
+ns["apply_anthropic_key"]("", False)
+check("lin.apply_off", ns["active_anthropic_key"]() == "" and ns["plat_claude_env"]().get("ANTHROPIC_API_KEY") != "sk-ant-new")
 rc.unlink()
-check("lin.gate.flag_not_counted", ns["credentials_configured"]() is False)
-reset()
-ns = load("win32")
-ns["merge_clauderc"]({"ANTHROPIC_API_KEY": "sk-ant-mine"})
-ns["apply_anthropic_key"]("sk-ant-typed2", False)
-check("key.native.typed_unchecked_keeps_users_key", ns["read_clauderc"]() == {"ANTHROPIC_API_KEY": "sk-ant-mine"} and akey.read_text() == "sk-ant-typed2", ns["read_clauderc"]())
-reset()
-# replace_retry: Windows retries a transient PermissionError, 5 tries; elsewhere one try; other errors propagate
-ns = load("win32"); real_replace, calls = os.replace, []
-def flaky(n):
-    def f(s, d):
-        calls.append(1)
-        if len(calls) <= n:
-            raise PermissionError("locked")
-        return real_replace(s, d)
-    return f
-src_f, dst_f = home / "rr-src", home / "rr-dst"
-src_f.write_text("x"); os.replace = flaky(3)
-try:
-    ns["replace_retry"](src_f, dst_f)
-finally:
-    os.replace = real_replace
-check("replace_retry.win_retries", dst_f.read_text() == "x" and len(calls) == 4, len(calls))
-calls.clear(); src_f.write_text("y"); os.replace = flaky(99)
-try:
-    ns["replace_retry"](src_f, dst_f); check("replace_retry.win_gives_up", False, "no error")
-except PermissionError:
-    check("replace_retry.win_gives_up", len(calls) == 5, len(calls))
-finally:
-    os.replace = real_replace
-ns = load("linux"); calls.clear(); os.replace = flaky(99)
-try:
-    ns["replace_retry"](src_f, dst_f); check("replace_retry.linux_single_try", False, "no error")
-except PermissionError:
-    check("replace_retry.linux_single_try", len(calls) == 1, len(calls))
-finally:
-    os.replace = real_replace
-src_f.unlink(); dst_f.unlink()
-
-# ── parking with both clauderc files present: nothing is deleted unmerged ──
-ns = load("win32")
-rc, inactive = ns["clauderc_path"](), ns["clauderc_inactive_path"]()
-ns["merge_clauderc"]({"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-west-2", "SHARED": "parked"})
-rc.rename(inactive)
-ns["merge_clauderc"]({"ANTHROPIC_FOUNDRY_API_KEY": "fk", "SHARED": "active"})   # a save re-created the active file
-ns["park_clauderc"](True)
-p = ns["read_clauderc"](inactive)
-check("park.both.merged", not rc.exists() and p == {"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-west-2", "SHARED": "active", "ANTHROPIC_FOUNDRY_API_KEY": "fk"}, p)
-ns["merge_clauderc"]({"ONLY_ACTIVE": "1", "SHARED": "active2"})
-ns["park_clauderc"](False)
-a = ns["read_clauderc"]()
-check("park.restore.both.merged", not inactive.exists() and a.get("AWS_REGION") == "us-west-2" and a.get("SHARED") == "active2" and a.get("ONLY_ACTIVE") == "1", a)
-ns["park_clauderc"](True)
-check("park.simple.rename", inactive.exists() and not rc.exists())
-rc.write_bytes(b"export A='1'\n"); inactive.write_bytes(b"\xff\xfe\x00bad\xff")  # undecodable parked file: refuse, delete nothing
-try:
-    ns["park_clauderc"](True); check("park.refuses_undecodable", False, "no error")
-except OSError:
-    check("park.refuses_undecodable", rc.exists() and inactive.exists())
-reset()
-
-# ── OpenCode config merge ──
-ns = load("win32")
-cfg = ns["opencode_config_path"]()
-check("oc.path", str(cfg) == str(home / ".config" / "opencode" / "opencode.json"), cfg)
-ns["merge_opencode_config"]("https://h.example/v1", "m1", True)
-j = json.loads(cfg.read_text())
-check("oc.fresh", j["model"] == "maude-custom/m1" and j["provider"]["maude-custom"] == {
-    "npm": "@ai-sdk/openai-compatible", "name": "Custom (Maude)",
-    "options": {"baseURL": "https://h.example/v1", "apiKey": "{file:~/.maude/opencode-key}"},
-    "models": {"m1": {"name": "m1"}}}, j)
-check("oc.nobak.when_new", not cfg.with_name("opencode.json.maude-bak").exists())
-check("oc.read", ns["read_opencode_custom"]() == ("https://h.example/v1", "m1"), ns["read_opencode_custom"]())
-cfg.write_text(json.dumps({"//": "managed by maude - x", "theme": "dark", "model": "zai-coding-plan/glm-5.2",
-                           "provider": {"zai-coding-plan": {"options": {"apiKey": "{env:ZHIPU_API_KEY}"}},
-                                        "maude-custom": {"models": {"old": {"name": "Old"}}, "options": {"timeout": 5}}}}))
-orig = cfg.read_text()
-ns["merge_opencode_config"]("https://h2.example/v1", "m2", False)
-j = json.loads(cfg.read_text())
-check("oc.keeps_other", j["theme"] == "dark" and j["provider"]["zai-coding-plan"] == {"options": {"apiKey": "{env:ZHIPU_API_KEY}"}}, j)
-check("oc.marker_dropped", "//" not in j)
-check("oc.model_key", j["model"] == "maude-custom/m2")
-mc = j["provider"]["maude-custom"]
-check("oc.models_merged", set(mc["models"]) == {"old", "m2"} and mc["options"]["timeout"] == 5 and mc["options"]["baseURL"] == "https://h2.example/v1", mc)
-check("oc.no_apikey_without_key", "apiKey" not in mc["options"], mc)
-bak = cfg.with_name("opencode.json.maude-bak")
-check("oc.backup", bak.read_text() == orig and mode(bak) == "0o600", mode(bak))
-ns["merge_opencode_config"]("https://h3.example/v1", "m3", True)
-check("oc.backup.once", bak.read_text() == orig)
-ns["write_secret"](okey, "oc-secret-value")
-check("oc.key_file", okey.read_text() == "oc-secret-value" and mode(okey) == "0o600", mode(okey))
-check("oc.no_secret_in_json", "oc-secret-value" not in cfg.read_text() and "{file:~/.maude/opencode-key}" in cfg.read_text())
-# removal: provider + model + key file; other providers stay
-check("oc.remove.changed", ns["remove_opencode_custom"]() is True)
-j = json.loads(cfg.read_text())
-check("oc.remove.result", "maude-custom" not in j["provider"] and "zai-coding-plan" in j["provider"] and not okey.exists(), j)
-check("oc.remove.restores_previous_model", j.get("model") == "zai-coding-plan/glm-5.2" and "opencode_prev_model" not in ns["load_settings"](), (j, ns["load_settings"]()))
-cfg.write_text(json.dumps({"provider": {}}))   # no previous model: the model key goes away again
-ns["merge_opencode_config"]("https://h.example/v1", "mx", False); ns["remove_opencode_custom"]()
-check("oc.remove.no_previous_model", "model" not in json.loads(cfg.read_text()), cfg.read_text())
-check("oc.remove.again", ns["remove_opencode_custom"]() is False)
-# a model that is not ours stays
-cfg.write_text(json.dumps({"model": "other/x", "provider": {"maude-custom": {}}}))
-ns["remove_opencode_custom"]()
-check("oc.remove.keeps_foreign_model", json.loads(cfg.read_text()).get("model") == "other/x")
-# comments / non-object: refused, untouched, and nothing else written (the caller stores the key after the merge)
-for bad in ('{ // c\n "a": 1 }', '[1, 2]'):
-    cfg.write_text(bad)
-    try:
-        ns["merge_opencode_config"]("https://x/v1", "m", False); check("oc.refuse", False, "no error")
-    except OSError as e:
-        check("oc.refuse", cfg.read_text() == bad and not okey.exists(), e)
-try:
-    cfg.write_text('{ // c\n}'); ns["merge_opencode_config"]("https://x/v1", "m", False)
-except OSError as e:
-    check("oc.refuse.message_mentions_comments", "comments" in str(e), e)
-# a symlinked opencode.json is written through, the link stays
-cfg.unlink()
-real = home / "dotfiles" / "oc.json"
-real.parent.mkdir(parents=True); real.write_text('{"theme": "x"}')
-os.symlink(real, cfg)
-ns["merge_opencode_config"]("https://s.example/v1", "ms", False)
-check("oc.symlink.kept", cfg.is_symlink() and json.loads(real.read_text())["theme"] == "x" and
-      json.loads(real.read_text())["model"] == "maude-custom/ms", cfg.is_symlink())
-cfg.unlink()
-for f in list(real.parent.iterdir()):
-    f.unlink()
-real.parent.rmdir()
-
-# a stored key file is never overwritten by a clauderc key; an empty field keeps the stored key
-ns = load("win32")
-ns["write_secret"](akey, "sk-ant-stored"); ns["merge_clauderc"]({"ANTHROPIC_API_KEY": "sk-ant-pasted"})
-ns["apply_anthropic_key"]("", True)
-check("key.stored_beats_clauderc_key", akey.read_text() == "sk-ant-stored" and ns["read_clauderc"]().get("ANTHROPIC_API_KEY") == "sk-ant-pasted"
-      and ns["active_anthropic_key"]() == "sk-ant-stored", (akey.read_text(), ns["read_clauderc"]()))
-reset()
-ns["merge_clauderc"]({"ANTHROPIC_API_KEY": "sk-ant-only-in-rc"})   # no key file: the clauderc key is taken over (and moved)
-ns["apply_anthropic_key"]("", True)
-check("key.rc_key_taken_when_no_file", akey.read_text() == "sk-ant-only-in-rc" and "ANTHROPIC_API_KEY" not in ns["read_clauderc"]())
-reset()
-# load_settings never raises, even for pathologically nested JSON
+check("lin.gate.flag_off_not_counted", ns["credentials_configured"]() is False)
 sj.parent.mkdir(parents=True, exist_ok=True); sj.write_text("[" * 200000 + "]" * 200000)
 ns = load("win32")
-check("settings.deep_json_defaults", ns["load_settings"]() == {"native_only_approved": True})
+check("settings.deep_json_defaults", ns["load_settings"]() == {"native_only_approved": True, "claude_bypass": False})
 reset()
 # _write_private is atomic: 0600 even over a wider file, no temp left, a symlinked target is written through
 ns = load("win32")

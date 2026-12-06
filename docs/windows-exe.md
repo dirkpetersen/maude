@@ -31,7 +31,7 @@ Open Project runs these commands (working directory is the project folder):
 
 Each tool is found on PATH, else in `%USERPROFILE%\.local\bin` (claude), `%USERPROFILE%\.bun\bin` (bun and its global tools) or `%ProgramFiles%\Kiro-Cli` (Kiro CLI). If it is missing, the TUI is suspended and asks (see "Tool install offers" below). A one-line OUTSIDE-the-sandbox banner is printed before every launch. No bypass flag (`--dangerously-skip-permissions` or similar) is ever passed on Windows. Ctrl+C belongs to the child tool and never kills it. With the Perplexity box ticked, the connector is set up with the real `claude` binary before Claude Code starts.
 
-The sandbox and the `claude` wrapper (with its positional model alias) do not exist on Windows. Folder arguments and the Explorer menu keep their behaviour (next sections).
+The sandbox and the `claude` wrapper (with its positional model alias) do not exist on Windows. Claude Code starts with `--permission-mode auto` and `--model <alias>`; the Explorer route reads the saved credentials only when a clauderc or an active Anthropic key exists, so a plain login keeps Claude Code's own model ids there. Folder arguments and the Explorer menu keep their behaviour (next sections).
 
 ## Tool install offers (first run on a new PC)
 
