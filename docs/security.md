@@ -13,6 +13,17 @@ Maude runs the AI tool in a separate WSL2 distro named `Maude`.
 
 Put into the `Maude` folder only the files that the AI may see and change.
 
+## AWS Kiro provider (Claude Code through a local gateway)
+
+Maude can start Claude Code with the provider **AWS Kiro**. It uses your `kiro-cli` login (sandbox only). Maude installs and runs the third-party [kiro-gateway](https://github.com/ankitcharolia/kiro-gateway) for this. Know these points before you use it:
+
+- **What the gateway can access.** It runs as your Maude user in the sandbox, so it can reach what that user can reach. It talks to Kiro only through `kiro-cli acp`, and it never reads your Kiro token files (`kiro-cli` keeps the login). It listens on `127.0.0.1` only and wants a random token (`~/.maude/kiro-gateway.json`, mode 0600). Its environment holds no key of another platform. It starts with `ACP_TRUST_TOOLS=false` (Kiro's own agent is not auto-approved to run commands or edit files) and `MCP_DISCOVERY=off` (it does not make `kiro-cli` start the MCP servers from your Claude settings or from a project's `.mcp.json`). Its own working folder is an empty folder in `~/.maude`.
+- **Claude Code's own tools do not run through it.** Kiro answers; the gateway ignores the tools Claude Code declares. Claude Code's Read, Edit and Bash still run in Claude Code, under its permission mode, but the Kiro model cannot call them. Expect a text-only front end to Kiro, not the usual agent loop.
+- **It rewrites the prompt.** The gateway removes Claude Code's identity text from the system prompt so that Kiro's prompt-injection check does not fire.
+- **No non-AWS download at run time.** The gateway counts tokens with `tiktoken`, which would fetch a vocabulary file from `openaipublic.blob.core.windows.net`. Maude fetches that file once at install time, checks its SHA-256, and points `TIKTOKEN_CACHE_DIR` at it, so the running gateway makes no such request. The gateway code is pinned to one commit and its Python packages to the `uv.lock` of that commit.
+- **Terms.** The [Kiro FAQ](https://kiro.dev/faq/) says that use through third-party automation harnesses that route requests outside of Kiro's native interfaces is not permitted. This provider may be such a case. You use it at your own risk; the gateway's own `COMPLIANCE.md` says Kiro publishes no authorization for it. It is ticked for Work only by default.
+- **License.** The gateway is AGPL-3.0. Maude runs it as a separate program and does not copy its code.
+
 ## Weaker modes
 
 These options remove part of the isolation. They are opt-in.

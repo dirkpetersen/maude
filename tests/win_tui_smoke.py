@@ -179,11 +179,11 @@ try:
             assert get_on() == {"#agent-select": ["Claude Code"], "#model-select": ["opus"]}, get_on()
             assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("login", "kiro", "anthropic", "bedrock", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai", "custom")
             assert [str(b.label) for b in app.query_one("#provider-select").query(RadioButton)] == \
-                ["Own login", "Anthropic", "Bedrock", "Foundry", "Fireworks", "Google", "OpenAI", "OpenRouter", "Perplexity", "xAI", "Custom"]
+                ["Own login", "AWS Kiro", "Anthropic", "Bedrock", "Foundry", "Fireworks", "Google", "OpenAI", "OpenRouter", "Perplexity", "xAI", "Custom"]
             plabels = lambda: labels("#provider-select")
             pon = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.value]
             pdis = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.display and b.disabled]
-            assert plabels() == ["Own login", "Anthropic", "Bedrock", "Foundry", "Custom"] and pon() == ["Own login"], (plabels(), pon())
+            assert plabels() == ["Own login", "AWS Kiro", "Anthropic", "Bedrock", "Foundry", "Custom"] and pon() == ["Own login"], (plabels(), pon())
             assert pdis() == ["Custom"], pdis()   # Claude Code is ticked for Work too, so Bedrock/Foundry are allowed; Custom needs an Anthropic type endpoint
             assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku"], labels("#model-select")
             await pilot.click(rb("#agent-select", 4)); await pilot.pause()    # Kiro: only its own login
@@ -209,8 +209,8 @@ try:
             await wait_until(pilot, lambda: app._provider == "xai")
             assert pon() == ["xAI"], pon()
             await pilot.click(rb("#agent-select", 0)); await pilot.pause()    # Claude Code again: xAI is not its provider, so the first one
-            await wait_until(pilot, lambda: app._tool == "Claude Code" and app._provider == "login")
-            assert pon() == ["Own login"] and get_on()["#agent-select"] == ["Claude Code"], (pon(), get_on())
+            await wait_until(pilot, lambda: app._tool == "Claude Code" and app._provider == "kiro")
+            assert pon() == ["AWS Kiro"] and get_on()["#agent-select"] == ["Claude Code"], (pon(), get_on())
             # PowerShell button (Windows): suspends, runs powershell.exe -NoLogo in the selected
             # project's folder (else home) and comes back to the TUI; it must NOT exit the app.
             import contextlib
@@ -838,7 +838,7 @@ try:
             assert len(scr.query("#creds-pane-workhome Checkbox")) == 39
             tick = lambda sec, key, mode: scr.query_one("#" + scr._usage_box(sec, key, mode), Checkbox)
             for sec, rows in (("agents", maude.USAGE_AGENTS), ("platforms", maude.USAGE_PLATFORMS)):
-                assert len(rows) == (9 if sec == "agents" else 10)
+                assert len(rows) == (9 if sec == "agents" else 11)
                 for key, _ in rows:
                     work = key in maude.USAGE_WORK_BY_DEFAULT[sec]
                     hm = (not work) or key in maude.USAGE_HOME_TOO[sec]
@@ -1043,7 +1043,7 @@ try:
                 await press_mode(pilot, scr, start)
                 await press_mode(pilot, scr, "anthropic")
                 await settled("#creds-anthropic-key")
-            for plat in ("bedrock", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai"):
+            for plat in ("bedrock", "kiro", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai"):
                 await press_mode(pilot, scr, plat)
                 await settled(scr._FOCUS[plat])
             await press_mode(pilot, scr, "paste")
