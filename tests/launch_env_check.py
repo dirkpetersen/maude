@@ -110,7 +110,7 @@ for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
     if f.exists():
         f.unlink()
 maude.save_tool("Kiro CLI")
-maude.save_settings({"usage": {"agents": {"Codex": {"home": True, "work": True}}}})   # a user tick that must stay
+maude.save_settings({"usage": {"agents": {"Codex": {"home": True, "work": True}, "Claude Code": {"home": True, "work": False}}}})   # a user tick that must stay; Claude Code saved unticked for Work
 projs2 = [home / "Maude" / "Projects" / n for n in ("k1", "k2")]
 for p in projs2:
     p.mkdir(parents=True)

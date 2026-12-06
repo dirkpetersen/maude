@@ -182,7 +182,7 @@ try:
             pon = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.value]
             pdis = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.display and b.disabled]
             assert plabels() == ["Own login", "Anthropic", "Bedrock", "Foundry", "Custom"] and pon() == ["Own login"], (plabels(), pon())
-            assert pdis() == ["Bedrock", "Foundry", "Custom"], pdis()   # Bedrock/Foundry are Work only, Claude Code is Home only; Custom needs an Anthropic type endpoint
+            assert pdis() == ["Custom"], pdis()   # Claude Code is ticked for Work too, so Bedrock/Foundry are allowed; Custom needs an Anthropic type endpoint
             assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku"], labels("#model-select")
             await pilot.click(rb("#agent-select", 4)); await pilot.pause()    # Kiro: only its own login
             await wait_until(pilot, lambda: app._tool == "Kiro CLI" and plabels() == ["Own login"])
@@ -835,7 +835,9 @@ try:
                 assert len(rows) == (8 if sec == "agents" else 9)
                 for key, _ in rows:
                     work = key in maude.USAGE_WORK_BY_DEFAULT[sec]
-                    assert (tick(sec, key, "home").value, tick(sec, key, "work").value) == (not work, work), (sec, key)
+                    hm = (not work) or key in maude.USAGE_HOME_TOO[sec]
+                    assert (tick(sec, key, "home").value, tick(sec, key, "work").value) == (hm, work), (sec, key)
+            assert tick("agents", "Claude Code", "home").value and tick("agents", "Claude Code", "work").value
             # Save with nothing changed writes no "usage"
             await save_and_close(pilot, scr)
             assert "usage" not in maude.load_settings()

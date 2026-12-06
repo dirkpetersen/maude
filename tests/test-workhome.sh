@@ -23,7 +23,7 @@ def prov(agent, tag, c=CA, u=None):
 
 # ── matrix: every agent, default ticks ──
 for row in \
-  "Claude Code|home|login,anthropic,custom" "Claude Code|work|" "Claude Code|None|login,anthropic,custom" \
+  "Claude Code|home|login,anthropic,custom" "Claude Code|work|bedrock,foundry" "Claude Code|None|login,anthropic,bedrock,foundry,custom" \
   "Codex|home|login,openai" "Antigravity|home|login" "Kiro CLI|home|" "GitHub Copilot CLI|home|" \
   "Grok CLI|home|login,xai" "OpenCode|home|anthropic,openai,openrouter,fireworks,xai,custom" \
   "Crush|home|anthropic,openai,openrouter,fireworks,xai,custom" \
@@ -52,8 +52,8 @@ assert_contains "unknown agent" "cannot use" "$(py "$PRE
 provider_block('Nope', 'login', 'home', U, CA)")"
 assert_eq "allowed provider gives an empty reason" "" "$(py "$PRE
 provider_block('Claude Code', 'anthropic', 'home', U, CA)")"
-assert_contains "agent not ticked: reason" "Claude Code is not allowed for Work" "$(py "$PRE
-provider_block('Claude Code', 'login', 'work', U, CA)")"
+assert_contains "agent not ticked: reason" "Codex is not allowed for Work" "$(py "$PRE
+provider_block('Codex', 'login', 'work', U, CA)")"
 assert_contains "platform not ticked: reason" "bedrock is not allowed for Home" "$(py "$PRE
 provider_block('Claude Code', 'bedrock', 'home', U, CA)")"
 assert_contains "login needs the login platform tick" "xai is not allowed for Work" "$(py "$PRE
@@ -76,7 +76,7 @@ provider_block('Claude Code', 'anthropic', None, U, CA)")"
 # ── allowed_agents ──
 assert_eq "allowed_agents home" "('Claude Code', 'Codex', 'Antigravity', 'Grok CLI', 'OpenCode', 'Crush')" "$(py "$PRE
 allowed_agents('home', U, CA)")"
-assert_eq "allowed_agents work" "('Kiro CLI', 'GitHub Copilot CLI')" "$(py "$PRE
+assert_eq "allowed_agents work" "('Claude Code', 'Kiro CLI', 'GitHub Copilot CLI')" "$(py "$PRE
 allowed_agents('work', U, CA)")"
 assert_eq "allowed_agents untagged = all" "8" "$(py "$PRE
 len(allowed_agents(None, U, CA))")"
@@ -90,8 +90,8 @@ assert_eq "valid pair stays" "('Claude Code', 'anthropic')" "$(py "$PRE
 valid_choice('home', 'Claude Code', 'anthropic', U, CA)")"
 assert_eq "snaps to the first allowed provider" "('Claude Code', 'login')" "$(py "$PRE
 valid_choice('home', 'Claude Code', 'foundry', U, CA)")"
-assert_eq "snaps to the first allowed agent" "('Kiro CLI', 'login')" "$(py "$PRE
-valid_choice('work', 'Claude Code', 'login', U, CA)")"
+assert_eq "snaps to the first allowed agent" "('Claude Code', 'bedrock')" "$(py "$PRE
+valid_choice('work', 'Codex', 'login', U, CA)")"
 assert_eq "Home from Kiro goes to Claude Code" "('Claude Code', 'login')" "$(py "$PRE
 valid_choice('home', 'Kiro CLI', 'login', U, CA)")"
 assert_eq "nothing allowed: unchanged" "('Codex', 'login')" "$(py "$PRE

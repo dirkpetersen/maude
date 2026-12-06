@@ -32,7 +32,7 @@ WANT = {
     "_decode_state", "_migrate_state", "_read_state", "_write_state", "read_model_effort", "_save_model_effort",
     "AGENT_UPDATES_FILE", "AGENT_UPDATE_SECS", "agent_update_due", "agent_update_prompt", "read_agent_updates",
     "record_agent_update", "offer_agent_update", "agent_update_question", "AGENT_LIB", "sandbox_install_agent", "sandbox_agent_run",
-    "USAGE_MODES", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "usage_defaults", "load_usage", "agent_allowed_in", "platform_allowed_in", "_pkey", "_write_private", "PROJECTS_FILE", "PROJECT_FIELDS", "AGENT_PROVIDERS", "LOGIN_PLATFORM", "CUSTOM_FIT", "PLATFORM_ENV", "ALWAYS_SCRUB_ENV", "_BEDROCK_PROFILE_RE", "_project_record", "_project_key", "load_projects", "_store_projects", "save_project", "forget_project", "project_tag", "provider_block", "allowed_providers", "allowed_agents", "valid_choice", "scrub_env", "detect_claude_backend", "migrate_tags",
+    "USAGE_MODES", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "USAGE_HOME_TOO", "usage_defaults", "load_usage", "agent_allowed_in", "platform_allowed_in", "_pkey", "_write_private", "PROJECTS_FILE", "PROJECT_FIELDS", "AGENT_PROVIDERS", "LOGIN_PLATFORM", "CUSTOM_FIT", "PLATFORM_ENV", "ALWAYS_SCRUB_ENV", "_BEDROCK_PROFILE_RE", "_project_record", "_project_key", "load_projects", "_store_projects", "save_project", "forget_project", "project_tag", "provider_block", "allowed_providers", "allowed_agents", "valid_choice", "scrub_env", "detect_claude_backend", "migrate_tags",
     "read_model", "read_effort", "save_model", "save_effort", "replace_retry", "_mac_has_claude_sessions",
 }
 src = open(sys.argv[1], encoding="utf-8").read()

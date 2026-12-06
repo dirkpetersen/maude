@@ -858,8 +858,9 @@ USAGE_AGENTS = (("Antigravity", "Antigravity"), ("Claude Code", "Claude Code"), 
 USAGE_PLATFORMS = (("anthropic", "Anthropic"), ("bedrock", "AWS Bedrock"), ("foundry", "Azure Foundry"),
                    ("fireworks", "Fireworks"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"),
                    ("perplexity", "Perplexity"), ("xai", "xAI"), ("custom", "Custom"))
-# Ticked for Work only by default; every other row is ticked for Home only.
-USAGE_WORK_BY_DEFAULT = {"agents": ("Kiro CLI", "GitHub Copilot CLI"), "platforms": ("bedrock", "foundry")}
+# Ticked for Work by default (Claude Code for Home too); every other row is ticked for Home only.
+USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI"), "platforms": ("bedrock", "foundry")}
+USAGE_HOME_TOO = {"agents": ("Claude Code",), "platforms": ()}  # ticked for Work AND Home by default
 KEY_ONLY_PLATFORMS = ("fireworks", "openai", "openrouter", "perplexity", "xai")  # one API key each, ~/.maude/keys/<id>
 KEY_PLATFORMS = ("anthropic", "bedrock", "foundry") + KEY_ONLY_PLATFORMS  # the Keys/Auth tab ("custom" has its own)
 CUSTOM_TYPES = ("openai", "anthropic")  # Settings > Custom: OpenAI-compatible or Anthropic-compatible
@@ -1940,7 +1941,7 @@ def save_settings(d: dict) -> bool:
 
 
 def usage_defaults() -> dict:
-    return {section: {key: {"home": key not in USAGE_WORK_BY_DEFAULT[section],
+    return {section: {key: {"home": key not in USAGE_WORK_BY_DEFAULT[section] or key in USAGE_HOME_TOO[section],
                             "work": key in USAGE_WORK_BY_DEFAULT[section]} for key, _ in rows}
             for section, rows in (("agents", USAGE_AGENTS), ("platforms", USAGE_PLATFORMS))}
 

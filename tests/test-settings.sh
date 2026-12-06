@@ -38,7 +38,7 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "claude_model_ids", "apply_env", "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV",
         "claude_bypass_on", "have_claude_login", "plat_real_claude",
         "drop_parked_key_dup", "_PARKED_ENV_VARS", "_AMBIENT_ENV_VAR", "_load_ambient_snapshot", "_AMBIENT_AT_START", "parked_env_to_drop", "_DUMMY_API_KEY", "_BEDROCK_PROFILE_RE", "AWS_CONFIG_PATH", "credentials_configured", "NATIVE_CRED_ENV",
-        "AGENTS", "USAGE_MODES", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "usage_defaults", "load_usage",
+        "AGENTS", "USAGE_MODES", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "USAGE_HOME_TOO", "usage_defaults", "load_usage",
         "agent_allowed_in", "platform_allowed_in", "CUSTOM_TYPES", "load_custom"}
 
 def load(platform, login=False):
@@ -296,10 +296,16 @@ ns = load("linux")
 d = ns["load_usage"]()
 ticked = lambda sec, mode: sorted(k for k, v in d[sec].items() if v[mode])
 check("usage.agents.home", ticked("agents", "home") == ["Antigravity", "Claude Code", "Codex", "Crush", "Grok CLI", "OpenCode"], ticked("agents", "home"))
-check("usage.agents.work", ticked("agents", "work") == ["GitHub Copilot CLI", "Kiro CLI"], ticked("agents", "work"))
+check("usage.agents.work", ticked("agents", "work") == ["Claude Code", "GitHub Copilot CLI", "Kiro CLI"], ticked("agents", "work"))
 check("usage.platforms.home", ticked("platforms", "home") == ["anthropic", "custom", "fireworks", "openai", "openrouter", "perplexity", "xai"], ticked("platforms", "home"))
 check("usage.platforms.work", ticked("platforms", "work") == ["bedrock", "foundry"], ticked("platforms", "work"))
 check("usage.rows_cover_agents", set(ns["AGENTS"]) == set(d["agents"]))
+_d = ns["usage_defaults"]()
+check("usage.defaults: Claude Code Home and Work", _d["agents"]["Claude Code"] == {"home": True, "work": True}, _d["agents"]["Claude Code"])
+check("usage.defaults: Kiro, Copilot, Bedrock, Foundry Work only; others Home only",
+      all(_d["agents"][k] == {"home": False, "work": True} for k in ("Kiro CLI", "GitHub Copilot CLI"))
+      and all(_d["platforms"][k] == {"home": False, "work": True} for k in ("bedrock", "foundry"))
+      and _d["agents"]["Codex"] == {"home": True, "work": False} and _d["platforms"]["openai"] == {"home": True, "work": False})
 check("usage.allowed_in", ns["agent_allowed_in"]("work", "Kiro CLI", d) and not ns["agent_allowed_in"]("home", "Kiro CLI", d)
       and ns["platform_allowed_in"]("home", "xai", d) and not ns["platform_allowed_in"]("work", "xai", d)
       and not ns["agent_allowed_in"]("home", "nope", d) and not ns["platform_allowed_in"]("play", "xai", d))
