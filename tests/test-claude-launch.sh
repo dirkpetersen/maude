@@ -28,7 +28,7 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "seed_claude_json", "own_key_env", "migrate_default_mode", "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok",
         "DEFAULT_TOOL", "with_active_anthropic_key",
         "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "load_settings", "_parse_settings", "_decode_state", "SETTINGS_FILE",
-        "SETTINGS_DEFAULTS", "replace_retry", "save_settings", "set_claude_default_mode", "tool_command", "AGENT_BIN", "AGENT_BINARIES",
+        "SETTINGS_DEFAULTS", "replace_retry", "save_settings", "set_claude_default_mode", "tool_command", "AGENT_BIN", "AGENT_BINARIES", "PPLX_AGENT", "PPLX_SCRIPT",
         "MODEL_ID_RE", "model_ok", "valid_model_id"}
 ns = {"os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time, "tempfile": tempfile,
       "Path": Path, "sys": types.SimpleNamespace(platform="linux")}

@@ -15,9 +15,9 @@ mkdir -p "$d/home"
 # textual may be absent: tests/maude-extract.py pulls only the needed names out of maude.py.
 py() { HOME="$d/home" python3 -I "${SCRIPT_DIR}/maude-extract.py" "$MAUDE_PY" "$1"; }
 
-assert_eq "agents, in order" "('Claude Code', 'Codex', 'Antigravity', 'Grok CLI', 'Kiro CLI', 'GitHub Copilot CLI', 'OpenCode', 'Crush')" "$(py 'AGENTS')"
-assert_eq "agent_display shortens the three CLI names" "Grok|Kiro|GH Copilot|Codex" "$(py '"|".join(agent_display(a) for a in ("Grok CLI", "Kiro CLI", "GitHub Copilot CLI", "Codex"))')"
-assert_eq "binaries come from AGENT_BINARIES" "{'Claude Code': 'claude', 'Codex': 'codex', 'Antigravity': 'agy', 'Grok CLI': 'grok', 'Kiro CLI': 'kiro-cli', 'GitHub Copilot CLI': 'copilot', 'OpenCode': 'opencode', 'Crush': 'crush'}" "$(py 'AGENT_BIN')"
+assert_eq "agents, in order" "('Claude Code', 'Codex', 'Antigravity', 'Grok CLI', 'Kiro CLI', 'GitHub Copilot CLI', 'OpenCode', 'Crush', 'Perplexity CLI')" "$(py 'AGENTS')"
+assert_eq "agent_display shortens Grok and GitHub Copilot, Kiro CLI keeps its name; Perplexity CLI -> Perplexity" "Grok|Kiro CLI|GH Copilot|Codex" "$(py '"|".join(agent_display(a) for a in ("Grok CLI", "Kiro CLI", "GitHub Copilot CLI", "Codex"))')"
+assert_eq "binaries come from AGENT_BINARIES" "{'Claude Code': 'claude', 'Codex': 'codex', 'Antigravity': 'agy', 'Grok CLI': 'grok', 'Kiro CLI': 'kiro-cli', 'GitHub Copilot CLI': 'copilot', 'OpenCode': 'opencode', 'Crush': 'crush', 'Perplexity CLI': 'perplexity-tui.py'}" "$(py 'AGENT_BIN')"
 assert_eq "tool file missing -> default" "Claude Code" "$(py 'read_tool()')"
 assert_eq "save + read"       "Crush"       "$(py 'save_tool("Crush") or read_tool()')"
 assert_eq "new agent saved"   "GitHub Copilot CLI" "$(py 'save_tool("GitHub Copilot CLI") or read_tool()')"
@@ -228,7 +228,7 @@ assert_eq "due: 30 days -> due"             "True"  "$(py 'agent_update_due(1000
 assert_eq "due: stamp in the future -> due" "True"  "$(py 'agent_update_due(1000000 + 5, 1000000)')"
 assert_eq "due: garbage stamps -> due"      "True"  "$(py 'agent_update_due("x", 1000000) and agent_update_due(True, 1000000)')"
 assert_eq "prompt: never"  "Check for a Codex update? (never checked) [Y/n] " "$(py 'agent_update_prompt("Codex", None, 1000000)')"
-assert_eq "prompt: days"   "Check for a Kiro update? (last checked 12 days ago) [Y/n] " "$(py 'agent_update_prompt("Kiro CLI", 1000000 - 12*86400 - 5, 1000000)')"
+assert_eq "prompt: days"   "Check for a Kiro CLI update? (last checked 12 days ago) [Y/n] " "$(py 'agent_update_prompt("Kiro CLI", 1000000 - 12*86400 - 5, 1000000)')"
 assert_eq "prompt: 1 day"  "Check for a Grok update? (last checked 1 day ago) [Y/n] " "$(py 'agent_update_prompt("Grok CLI", 1000000 - 86400, 1000000)')"
 rm -rf "$d/home/.maude"
 assert_eq "read: no file -> {}" "{}" "$(py 'read_agent_updates()')"
@@ -295,6 +295,15 @@ ok = sandbox_install_agent('Codex', ask=lambda q: qs.append(q) or '', say=print,
 (ok, qs[0], 'Codex' in read_agent_updates())")"
 assert_eq "install offer: declined -> False, nothing run" "False" "$(py "sandbox_install_agent('Codex', ask=lambda q: 'n', run=lambda t, say=print: 1/0)")"
 assert_eq "install offer: failed install -> False" "False" "$(py "sandbox_install_agent('Codex', ask=lambda q: 'y', say=lambda m: None, run=lambda t, say=print: False)")"
-assert_eq "every non-Claude agent has a lib function" "[]" "$(py "[a for a in AGENTS if a != DEFAULT_TOOL and a not in AGENT_LIB]")"
+assert_eq "every non-Claude agent has a lib function" "[]" "$(py "[a for a in AGENTS if a not in (DEFAULT_TOOL, PPLX_AGENT) and a not in AGENT_LIB]")"
+
+# ── Perplexity CLI ──
+assert_eq "Perplexity CLI display name" "Perplexity" "$(py 'agent_display("Perplexity CLI")')"
+assert_eq "Perplexity CLI command, auto model, resume" "['perplexity-tui.py', '--continue']" "$(py 'tool_command("Perplexity CLI", "auto", False)')"
+assert_eq "Perplexity CLI command, model, fresh" "['perplexity-tui.py', '--model', 'sonar-pro']" "$(py 'tool_command("Perplexity CLI", "sonar-pro", True)')"
+assert_eq "Perplexity CLI default model is auto" "auto" "$(py 'default_model("Perplexity CLI")')"
+assert_eq "Perplexity CLI models" "['auto', 'sonar', 'sonar pro', 'reasoning', 'deep res']" "$(py '[l for l, _ in agent_models("Perplexity CLI")]')"
+assert_eq "Settings table labels Kiro CLI and Perplexity CLI in full" "[('Kiro CLI', 'Kiro CLI'), ('Perplexity CLI', 'Perplexity CLI')]" "$(py '[r for r in USAGE_AGENTS if r[0] in ("Kiro CLI", "Perplexity CLI")]')"
+assert_eq "no weekly update question for Perplexity CLI" "None" "$(py 'agent_update_question("Perplexity CLI", 10**9, installed=True)')"
 
 suite_summary

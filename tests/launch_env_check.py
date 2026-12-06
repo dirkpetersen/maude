@@ -382,4 +382,25 @@ for v in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENERATIVE_AI_API_KEY"):
     os.environ.pop(v, None)
 
 
+# J: Perplexity CLI gets PERPLEXITY_API_KEY (the saved key) and no other platform variable, only where the tag allows it.
+os.environ.update(AWS_ACCESS_KEY_ID="AK", OPENAI_API_KEY="oa", XAI_API_KEY="xa", PERPLEXITY_API_KEY="ambient")
+(kd / "perplexity").write_text("pplx-saved")
+usage = maude.usage_defaults()
+usage["platforms"]["perplexity"]["work"] = True
+cj = ctx0()
+cj["usage"] = usage
+cj["keys"]["perplexity"] = "pplx-saved"
+a, e = maude.launch_spec("Perplexity CLI", "perplexity", "sonar-pro", "work", False, cj)
+check("J: argv", a == ["perplexity-tui.py", "--model", "sonar-pro", "--continue"], a)
+check("J: only the saved Perplexity key", e.get("PERPLEXITY_API_KEY") == "pplx-saved", e.get("PERPLEXITY_API_KEY"))
+check("J: no other platform variable", not any(k in e for k in ("AWS_ACCESS_KEY_ID", "OPENAI_API_KEY", "XAI_API_KEY")), sorted(e))
+check("J: allowed for Work", maude.launch_block("Perplexity CLI", "perplexity", "work", cj, "sonar") == ("", ""))
+check("J: Home refuses (agent and platform not ticked)", maude.launch_block("Perplexity CLI", "perplexity", "home", cj)[1] == "workhome")
+cj["usage"] = maude.usage_defaults()
+check("J: Work refuses while the platform is not ticked for Work", maude.launch_block("Perplexity CLI", "perplexity", "work", cj)[1] == "workhome")
+cj["usage"] = usage
+cj["keys"]["perplexity"] = ""
+check("J: no saved key opens Settings on Perplexity", maude.launch_block("Perplexity CLI", "perplexity", "work", cj)[1] == "perplexity")
+
+
 sys.exit(1 if fails else 0)

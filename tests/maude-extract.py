@@ -21,7 +21,7 @@ WANT = {
     "TOOL_FILE", "OLD_TOOL_FILE", "AGENT_MODELS_FILE", "NATIVE_APPROVED_AGENTS", "FALLBACK_AGENT", "SETTINGS_FILE",
     "SETTINGS_DEFAULTS", "EFFORTS", "DEFAULT_EFFORT", "EFFORT_LABELS", "EFFORT_AGENTS", "RESUME_FALLBACK_AGENTS",
     "MODEL_ID_RE", "MODEL_SLOTS", "UPDATE_URL", "UPDATE_HOUR", "MODELS_URL", "MODELS_DEFAULT_FILE", "MODELS_USER_FILE",
-    "MODELS_STAMP", "MODELS_FALLBACK_JSON", "AGENT_BINARIES", "AGENT_BIN", "INSTALL_LABEL", "CLAUDE_ALIASES", "CLAUDE_ID_RE",
+    "MODELS_STAMP", "MODELS_FALLBACK_JSON", "AGENT_BINARIES", "AGENT_BIN", "PPLX_AGENT", "PPLX_SCRIPT", "PPLX_URL", "valid_pplx_tui", "fetch_pplx_tui", "INSTALL_LABEL", "CLAUDE_ALIASES", "CLAUDE_ID_RE",
     "LABEL_MAX", "CONFIG_VERSION", "claude_model_ok", "model_ok", "default_model", "agent_retry_fresh",
     "tool_model_passed", "agent_exit_note", "_clean_label", "initial_selection", "_parse_settings", "recall_model",
     "remember_model", "NORMAL_QUIT_CODES", "agent_quit_normally",

@@ -214,6 +214,25 @@ _fetch_maude_py() {
     return "$rc"
 }
 
+# Download perplexity-tui.py (the Perplexity CLI agent) next to maude.py: shebang, size and import checked on a
+# sibling temp, then mv. Any failure keeps the old file and returns 1.
+_fetch_pplx_tui() {
+    local ts="${1:-$(date +%s)}" dest tmp rc=0
+    dest="$(dirname "$MAUDE_PY")/perplexity-tui.py"
+    tmp="${dest}.new.$$"
+    mkdir -p "$(dirname "$dest")"
+    if curl -fsSL "$GH_RAW/perplexity-tui.py?cache=${ts}" -o "$tmp" \
+       && [[ $(wc -c < "$tmp") -gt 2000 && "$(head -n 1 "$tmp")" == "#!/usr/bin/env python3" ]] \
+       && (cd "$(dirname "$tmp")" && PYTHONSAFEPATH=1 timeout 30 python3 -c "$_MAUDE_PY_CHECK" "$(basename "$tmp")" >/dev/null 2>&1 </dev/null); then
+        mv -f "$tmp" "$dest" || rc=1
+    else
+        rc=1
+    fi
+    rm -f "$tmp"
+    [[ $rc -eq 0 ]] || echo -e "${YELLOW}perplexity-tui.py not updated (kept existing copy, if any)${NC}" >&2
+    return "$rc"
+}
+
 # Pin: keep in sync with light/maude-bootstrap.sh's kanna-code install line.
 # 0.78+ needs a unix socket in ~/.kanna, so ~/.kanna must be local; only ~/.kanna/data is on the drvfs share (see ensure_kanna_layout).
 KANNA_PKG="kanna-code@0.88.0"
@@ -718,6 +737,7 @@ update_all() {
           echo "could not fetch a valid maude.py (kept existing copy)"
           exit 1
       fi
+      _fetch_pplx_tui "$ts" 2>&1 || true  # the Perplexity CLI agent: its failure must not fail the maude.py job
     ) > "${JOUT[maudepy]}" 2>&1 8>&- &
     JPID[maudepy]=$!
 

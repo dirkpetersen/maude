@@ -194,4 +194,18 @@ assert_eq "migrate: anthropic -> home" "home" "$(py "migrate_tags($P, 'anthropic
 assert_eq "migrate: unknown backend leaves projects untagged" "{'a': {}, 'b': {'tag': 'home', 'agent': 'Codex'}, 'c': {'model': 'm'}}" "$(py "migrate_tags($P, None)")"
 assert_eq "migrate returns a new dict" "{}" "$(py "p = {'a': {}}; migrate_tags(p, 'foundry'); p['a']")"
 
+# ── Perplexity CLI: only the perplexity platform, Work only by default ──
+assert_eq "Perplexity CLI: default ticks Work only" "(False, True)" "$(py "U = usage_defaults(); (U['agents']['Perplexity CLI']['home'], U['agents']['Perplexity CLI']['work'])")"
+assert_eq "Perplexity CLI: provider list is perplexity only" "('perplexity',)" "$(py "AGENT_PROVIDERS['Perplexity CLI']")"
+assert_eq "Perplexity CLI: default ticks allow it nowhere (platform is Home only)" "|" "$(py "$PRE
+prov('Perplexity CLI', 'work') + '|' + prov('Perplexity CLI', 'home')")"
+assert_eq "Perplexity CLI: Work with the platform ticked for Work" "perplexity" "$(py "$PRE
+U2 = usage_defaults(); U2['platforms']['perplexity']['work'] = True
+prov('Perplexity CLI', 'work', CA, U2)")"
+assert_eq "Perplexity CLI: Home needs both ticks" "perplexity" "$(py "$PRE
+U2 = usage_defaults(); U2['platforms']['perplexity']['home'] = True; U2['agents']['Perplexity CLI']['home'] = True
+prov('Perplexity CLI', 'home', CA, U2)")"
+assert_eq "Perplexity CLI: block reason names the platform" "perplexity is not allowed for Work." "$(py "$PRE
+provider_block('Perplexity CLI', 'perplexity', 'work', U, CA)")"
+
 suite_summary

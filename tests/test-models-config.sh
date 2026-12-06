@@ -186,4 +186,8 @@ assert_eq "unwritable state dir: save False" "False" "$(HOME="$d/home/.maude/set
 # The native_only_approved restriction is gone: the key is only tolerated in an old file, nothing reads it.
 assert_eq "no restriction helpers any more" "False" "$(py "'agent_allowed' in globals() or 'restrict_agent' in globals()")"
 
+# ── Perplexity CLI: the Sonar chat models, ids pass the id check ──
+assert_eq "Perplexity CLI ids" "['sonar', 'sonar-pro', 'sonar-reasoning-pro', 'sonar-deep-research']" "$(py '[i for _, i in agent_models("Perplexity CLI")][1:]')"
+assert_eq "Perplexity CLI ids are acceptable" "True" "$(py 'all(model_ok("Perplexity CLI", i) for _, i in agent_models("Perplexity CLI"))')"
+
 suite_summary

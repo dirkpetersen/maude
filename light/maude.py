@@ -825,20 +825,23 @@ MODEL_FILE    = STATE_DIR / "maude-model"
 OLD_MODEL_FILE = Path.home() / ".maude-model"  # previous location, migrated on first read
 # The Agent column, in display order. AI_TOOLS is the old name of the same tuple.
 AGENTS        = ("Claude Code", "Codex", "Antigravity", "Grok CLI", "Kiro CLI",
-                 "GitHub Copilot CLI", "OpenCode", "Crush")
+                 "GitHub Copilot CLI", "OpenCode", "Crush", "Perplexity CLI")
 AI_TOOLS      = AGENTS
 # Display-only names for the Agent column (the internal names above are persistent keys: files, models json, dicts).
-AGENT_DISPLAY = {"Grok CLI": "Grok", "GitHub Copilot CLI": "GH Copilot"}
+AGENT_DISPLAY = {"Grok CLI": "Grok", "GitHub Copilot CLI": "GH Copilot",
+                 "Perplexity CLI": "Perplexity"}
 
 
 def agent_display(name: str) -> str:
     """The label shown in the Agent column for an internal agent name."""
     return AGENT_DISPLAY.get(name, name)
 DEFAULT_TOOL  = "Claude Code"
+PPLX_AGENT = "Perplexity CLI"   # a chat TUI of Maude's own (light/perplexity-tui.py), not a vendor binary
+PPLX_SCRIPT = "perplexity-tui.py"
 # Agent -> the command it runs (the vendors' names come from AGENT_BINARIES, shared with the installers).
 AGENT_BIN = {"Claude Code": "claude", "Codex": AGENT_BINARIES["codex"], "Antigravity": AGENT_BINARIES["antigravity"],
              "Grok CLI": AGENT_BINARIES["grok"], "Kiro CLI": "kiro-cli", "GitHub Copilot CLI": AGENT_BINARIES["copilot"],
-             "OpenCode": "opencode", "Crush": "crush"}
+             "OpenCode": "opencode", "Crush": "crush", PPLX_AGENT: PPLX_SCRIPT}
 # Agent -> its label in maude_exe.TOOL_INSTALL (the Windows installers), where that differs from the agent name.
 INSTALL_LABEL = {"Grok CLI": "Grok", "GitHub Copilot CLI": "Copilot CLI"}
 TOOL_FILE     = STATE_DIR / "maude-tool"      # the saved agent (file name kept for compatibility)
@@ -854,12 +857,12 @@ SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False, "kiro
 USAGE_MODES = ("home", "work")
 USAGE_AGENTS = (("Antigravity", "Antigravity"), ("Claude Code", "Claude Code"), ("Codex", "Codex"), ("Crush", "Crush"),
                 ("GitHub Copilot CLI", "GitHub Copilot"), ("Grok CLI", "Grok"), ("Kiro CLI", "Kiro CLI"),
-                ("OpenCode", "OpenCode"))
+                ("OpenCode", "OpenCode"), ("Perplexity CLI", "Perplexity CLI"))
 USAGE_PLATFORMS = (("anthropic", "Anthropic"), ("bedrock", "AWS Bedrock"), ("foundry", "Azure Foundry"),
                    ("fireworks", "Fireworks"), ("google", "Google"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"),
                    ("perplexity", "Perplexity"), ("xai", "xAI"), ("custom", "Custom"))
 # Ticked for Work by default (Claude Code for Home too); every other row is ticked for Home only.
-USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI"), "platforms": ("bedrock", "foundry")}
+USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI", "Perplexity CLI"), "platforms": ("bedrock", "foundry")}
 USAGE_HOME_TOO = {"agents": ("Claude Code",), "platforms": ()}  # ticked for Work AND Home by default
 KEY_ONLY_PLATFORMS = ("fireworks", "google", "openai", "openrouter", "perplexity", "xai")  # one API key each, ~/.maude/keys/<id>
 KEY_PLATFORMS = ("anthropic", "bedrock", "foundry") + KEY_ONLY_PLATFORMS  # the Keys/Auth tab ("custom" has its own)
@@ -1829,7 +1832,13 @@ MODELS_FALLBACK_JSON = r'''{
           {"label": "grok 4.5", "id": "grok-4.5"},
           {"label": "grok 4.3", "id": "grok-4.3"}
         ]
-    }}
+    }},
+    "Perplexity CLI": {"models": [
+      {"label": "sonar", "id": "sonar"},
+      {"label": "sonar pro", "id": "sonar-pro"},
+      {"label": "reasoning", "id": "sonar-reasoning-pro"},
+      {"label": "deep res", "id": "sonar-deep-research"}
+    ]}
   }
 }'''
 
@@ -2107,7 +2116,8 @@ AGENT_PROVIDERS = {
     "Antigravity": ("login",), "Kiro CLI": ("login",), "GitHub Copilot CLI": ("login",),
     "Grok CLI": ("login", "xai"),
     "OpenCode": ("anthropic", "openai", "openrouter", "fireworks", "google", "xai", "custom"),
-    "Crush": ("anthropic", "openai", "openrouter", "fireworks", "google", "xai", "custom")}
+    "Crush": ("anthropic", "openai", "openrouter", "fireworks", "google", "xai", "custom"),
+    "Perplexity CLI": ("perplexity",)}
 LOGIN_PLATFORM = {"Claude Code": "anthropic", "Codex": "openai", "Antigravity": "google", "Grok CLI": "xai"}  # the others: agent tick only
 CUSTOM_FIT = {"Claude Code": "anthropic", "Codex": "openai"}  # the endpoint type these two need
 # Variables of each platform: (exact names, name prefixes). perplexity is a platform, never a provider.
@@ -2280,8 +2290,8 @@ def migrate_tags(projects: dict, backend: str | None) -> dict:
 # ── Work/Home: what a launch gets (pure; launch_spec is the one place that builds an agent's argv and env) ──────
 
 PROVIDER_LABELS = {"login": "Own login", "anthropic": "Anthropic", "bedrock": "Bedrock", "foundry": "Foundry",
-                   "fireworks": "Fireworks", "google": "Google", "openai": "OpenAI", "openrouter": "OpenRouter", "xai": "xAI",
-                   "custom": "Custom"}
+                   "fireworks": "Fireworks", "google": "Google", "openai": "OpenAI", "openrouter": "OpenRouter", "perplexity": "Perplexity",
+                   "xai": "xAI", "custom": "Custom"}
 PROVIDER_IDS = tuple(PROVIDER_LABELS)  # the fixed pool of the Provider column
 KEY_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openrouter": "OPENROUTER_API_KEY",
            "fireworks": "FIREWORKS_API_KEY", "google": "GEMINI_API_KEY", "xai": "XAI_API_KEY", "perplexity": "PERPLEXITY_API_KEY"}
@@ -2761,6 +2771,8 @@ def _timed(label: str):
 def _agent_exe(tool: str, update_answer: bool | None) -> str:
     """Make sure the agent's binary exists (offer the install, maybe the weekly update) and return what to run,
     or "" when the user declined or it failed (the caller then waits for Enter). Not for Claude Code."""
+    if tool == PPLX_AGENT:
+        return ensure_pplx_tui()
     binary = AGENT_BIN[tool]
     if IS_WIN:
         label = INSTALL_LABEL.get(tool, tool)
@@ -2864,7 +2876,8 @@ def _open_other(path: Path, tool: str, model: str, fresh: bool, provider: str, t
         print("Could not prepare %s: %s" % (tool, err))
         input("Press Enter to go back. ")
         return
-    argv = [exe, *argv[1:]]
+    pre = pplx_prefix() if tool == PPLX_AGENT else [exe]
+    argv = [*pre, *argv[1:]]
     if tool == "Kiro CLI" and not IS_WIN and subprocess.run([exe, "whoami"], capture_output=True, env=env).returncode != 0:
         # Interop is off in the sandbox, so a browser cannot open: use the device code flow.
         subprocess.run([exe, "login", "--use-device-flow"], check=False, env=env)
@@ -2874,7 +2887,7 @@ def _open_other(path: Path, tool: str, model: str, fresh: bool, provider: str, t
         print(f"Maude timing: starting {exe} at {time.strftime('%H:%M:%S')}", file=sys.stderr)
     ret = _spawn(argv, env, path)
     _after_agent(tool, model, fresh, ret,
-                 lambda: _spawn([exe, *launch_spec(tool, provider, model, tag, True, ctx)[0][1:]], env, path))
+                 lambda: _spawn([*pre, *launch_spec(tool, provider, model, tag, True, ctx)[0][1:]], env, path))
 
 
 def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: str = DEFAULT_TOOL,
@@ -3154,7 +3167,7 @@ def agent_update_question(tool: str, now: float | None = None, installed=None) -
     console prompt without " [Y/n] ") when `tool` is an installed non-Claude agent whose check is due, else None.
     The lookup is the one the open path uses (sandbox which, macOS _mac_find, Windows mx.find_tool + installer
     entry). Unsure or any error: None, and the console prompt in offer_agent_update decides later."""
-    if tool == DEFAULT_TOOL:
+    if tool in (DEFAULT_TOOL, PPLX_AGENT):  # Perplexity CLI is part of Maude: `maude update` refreshes it
         return None
     try:
         binary = AGENT_BIN[tool]
@@ -3256,6 +3269,73 @@ def sandbox_install_agent(tool: str, ask=input, say=print, run=sandbox_agent_run
         return False
     record_agent_update(tool)
     return True
+
+
+# ── Perplexity CLI: light/perplexity-tui.py, Maude's own chat TUI ──
+# It lives next to maude.py (sandbox ~/.local/bin, macOS wherever maude.py is), `maude update` and a first use
+# fetch it, and maude.exe bundles it (it is run by the exe itself: `maude.exe --perplexity-tui`).
+PPLX_URL = UPDATE_URL.rsplit("/", 1)[0] + "/" + PPLX_SCRIPT
+
+
+def pplx_tui_path() -> Path:
+    if FROZEN:
+        return Path(getattr(sys, "_MEIPASS", "")) / PPLX_SCRIPT
+    return Path(__file__).resolve().parent / PPLX_SCRIPT
+
+
+def pplx_prefix() -> list[str]:
+    """The command that runs the chat TUI with the same Python that runs maude.py (the exe itself when frozen)."""
+    return [sys.executable, "--perplexity-tui"] if FROZEN else [sys.executable, str(pplx_tui_path())]
+
+
+def valid_pplx_tui(data: bytes, filename: str) -> bool:
+    try:
+        if len(data) < 2_000 or not data.startswith(b"#!/usr/bin/env python3") or b"def main" not in data:
+            return False
+        compile(data, filename, "exec")
+        return True
+    except Exception:
+        return False
+
+
+def fetch_pplx_tui(target: Path, say=print, urlopen=urllib.request.urlopen, validate=None) -> bool:
+    """Download perplexity-tui.py to target: validated (static checks, then a subprocess import), then moved into
+    place; a failure keeps the old file. True = the file is there and valid."""
+    validate = validate or import_check_update
+    tmp = target.with_name(target.name + ".new")
+    try:
+        with urlopen(f"{PPLX_URL}?cache={int(time.time())}", timeout=20) as resp:
+            data = resp.read()
+        if not valid_pplx_tui(data, str(target)):
+            say("The downloaded perplexity-tui.py failed validation; keeping the current version.")
+            return False
+        tmp.write_bytes(data)
+        why = validate(str(tmp))
+        if why:
+            say(f"The downloaded perplexity-tui.py failed validation ({why}); keeping the current version.")
+            return False
+        tmp.replace(target)
+        return True
+    except Exception as err:
+        say(f"Could not fetch perplexity-tui.py: {err}")
+        return False
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def ensure_pplx_tui(say=print) -> str:
+    """The path of the chat TUI, fetching it when missing; "" (with the reason said) when it cannot be run."""
+    path = pplx_tui_path()
+    if path.is_file():
+        return str(path)
+    if FROZEN:
+        say("This maude.exe has no Perplexity CLI inside. Update Maude (Settings > Update Maude) and try again.")
+        return ""
+    say("Fetching the Perplexity CLI...")
+    return str(path) if fetch_pplx_tui(path, say) and path.is_file() else ""
 
 
 def recall_model(agent: str) -> str:

@@ -1408,6 +1408,25 @@ def uninstall() -> None:
           + install_target(os.environ["USERPROFILE"]) + " (after this program has ended).")
 
 
+def perplexity_tui_path() -> str:
+    return os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "perplexity-tui.py")
+
+
+def run_perplexity_tui(args: list[str]) -> int:
+    """Run perplexity-tui.py (bundled as data, next to maude_exe.py when run from source) as __main__."""
+    script = perplexity_tui_path()
+    if not os.path.isfile(script):
+        print("This maude.exe has no Perplexity CLI inside. Update Maude and try again.", file=sys.stderr)
+        return 1
+    import runpy
+    sys.argv = [script, *args]
+    try:
+        runpy.run_path(script, run_name="__main__")
+    except SystemExit as err:
+        return err.code if isinstance(err.code, int) else (0 if err.code is None else 1)
+    return 0
+
+
 def selftest() -> int:
     """Headless TUI start, for CI on the frozen exe: proves Textual and its data files are bundled."""
     import asyncio
@@ -1419,6 +1438,7 @@ def selftest() -> int:
     for name in textual.widgets.__all__:
         getattr(textual.widgets, name)
     assert cell_len("中") == 2
+    assert os.path.isfile(perplexity_tui_path()), "perplexity-tui.py is not bundled"
     async def go():
         async with maude.MaudeApp().run_test() as pilot:
             await pilot.pause()
@@ -1917,6 +1937,8 @@ def _main(argv: list[str]) -> int:
     if argv[:1] == ["--uninstall"]:
         uninstall()
         return 0
+    if argv[:1] == ["--perplexity-tui"]:  # the chat TUI bundled in this exe; maude.py runs it as a child
+        return run_perplexity_tui(argv[1:])
     if os.name != "nt":
         print("maude.exe runs on Windows only.", file=sys.stderr)
         return 1

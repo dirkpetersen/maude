@@ -168,16 +168,18 @@ try:
             assert cols == sorted(cols) and len(set(cols)) == 3, cols            # Agent | Provider | Model, left to right
             assert [str(app.query_one(i).render()) for i in ("#agent-label", "#provider-label", "#model-label")] == ["Agent", "Provider", "Model"]
             assert len(app.query("#effort-select")) == 0 and len(app.query("#effort-col")) == 0, "no Thinking column"
-            AG = ["Claude Code", "Codex", "Antigravity", "Grok CLI", "Kiro CLI", "GitHub Copilot CLI", "OpenCode", "Crush"]
+            AG = ["Claude Code", "Codex", "Antigravity", "Grok CLI", "Kiro CLI", "GitHub Copilot CLI", "OpenCode", "Crush", "Perplexity CLI"]
             assert AG == list(maude.AGENTS)
-            SHOWN = ["Claude Code", "Codex", "Antigravity", "Grok", "Kiro CLI", "GH Copilot", "OpenCode", "Crush"]
+            SHOWN = ["Claude Code", "Codex", "Antigravity", "Grok", "Kiro CLI", "GH Copilot", "OpenCode", "Crush", "Perplexity"]
             assert labels("#agent-select") == SHOWN == [maude.agent_display(a) for a in AG], labels("#agent-select")
-            dis = lambda: [back(str(b.label)) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
-            assert dis() == [], dis()                                    # the union allows every agent
+            assert [l for l, _ in maude.agent_models("Perplexity CLI")] == ["auto", "sonar", "sonar pro", "reasoning", "deep res"]
+            assert maude.AGENT_PROVIDERS["Perplexity CLI"] == ("perplexity",)
+            dis = lambda:[back(str(b.label)) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
+            assert dis() == ["Perplexity CLI"], dis()                    # the union allows every agent but Perplexity CLI (Work-only agent, Home-only platform tick by default)
             assert get_on() == {"#agent-select": ["Claude Code"], "#model-select": ["opus"]}, get_on()
-            assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("login", "anthropic", "bedrock", "foundry", "fireworks", "google", "openai", "openrouter", "xai", "custom")
+            assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("login", "anthropic", "bedrock", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai", "custom")
             assert [str(b.label) for b in app.query_one("#provider-select").query(RadioButton)] == \
-                ["Own login", "Anthropic", "Bedrock", "Foundry", "Fireworks", "Google", "OpenAI", "OpenRouter", "xAI", "Custom"]
+                ["Own login", "Anthropic", "Bedrock", "Foundry", "Fireworks", "Google", "OpenAI", "OpenRouter", "Perplexity", "xAI", "Custom"]
             plabels = lambda: labels("#provider-select")
             pon = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.value]
             pdis = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.display and b.disabled]
@@ -203,7 +205,7 @@ try:
             await pilot.click(rb("#agent-select", 7)); await pilot.pause()    # Crush: no own login; the first allowed provider
             await wait_until(pilot, lambda: app._tool == "Crush")
             assert plabels() == ["Anthropic", "Fireworks", "Google", "OpenAI", "OpenRouter", "xAI", "Custom"] and pon() == ["Anthropic"], (plabels(), pon())
-            await pilot.click(rb("#provider-select", 8)); await pilot.pause()  # xAI
+            await pilot.click(rb("#provider-select", 9)); await pilot.pause()  # xAI
             await wait_until(pilot, lambda: app._provider == "xai")
             assert pon() == ["xAI"], pon()
             await pilot.click(rb("#agent-select", 0)); await pilot.pause()    # Claude Code again: xAI is not its provider, so the first one
@@ -631,7 +633,8 @@ try:
     OP(proj, "opus", tool="Kiro CLI", tag="work")      # Kiro has only its own login: no Foundry key reaches it
     assert envs and "ANTHROPIC_FOUNDRY_API_KEY" not in envs[-1][1] and not any(k.startswith("ANTHROPIC_FOUNDRY") for k in envs[-1][1]), envs
     # Binaries line up with the installers, and every agent that may run outside the sandbox can be installed.
-    for ag in maude.AGENTS:
+    assert maude.pplx_prefix() == [sys.executable, str(maude.pplx_tui_path())] and maude.pplx_tui_path().is_file()  # Perplexity CLI is not installed by mx
+    for ag in (x for x in maude.AGENTS if x != maude.PPLX_AGENT):
         label = maude.INSTALL_LABEL.get(ag, ag)
         assert label in mx.TOOL_INSTALL, (ag, label)
         assert mx.TOOL_INSTALL[label][0] == maude.AGENT_BIN[ag], (ag, mx.TOOL_INSTALL[label], maude.AGENT_BIN[ag])
@@ -832,15 +835,18 @@ try:
             assert [str(b.label) for b in scr.query_one("#creds-tabs").query(Button)] == ["Work/Home", "Keys/Auth", "Custom", "Paste"]
             assert scr.mode == "workhome" and scr.query_one("#creds-pane-workhome").display
             assert len(scr.query("#creds-native-only")) == 0
-            assert len(scr.query("#creds-pane-workhome Checkbox")) == 37
+            assert len(scr.query("#creds-pane-workhome Checkbox")) == 39
             tick = lambda sec, key, mode: scr.query_one("#" + scr._usage_box(sec, key, mode), Checkbox)
             for sec, rows in (("agents", maude.USAGE_AGENTS), ("platforms", maude.USAGE_PLATFORMS)):
-                assert len(rows) == (8 if sec == "agents" else 10)
+                assert len(rows) == (9 if sec == "agents" else 10)
                 for key, _ in rows:
                     work = key in maude.USAGE_WORK_BY_DEFAULT[sec]
                     hm = (not work) or key in maude.USAGE_HOME_TOO[sec]
                     assert (tick(sec, key, "home").value, tick(sec, key, "work").value) == (hm, work), (sec, key)
             assert tick("agents", "Claude Code", "home").value and tick("agents", "Claude Code", "work").value
+            assert (tick("agents", "Perplexity CLI", "home").value, tick("agents", "Perplexity CLI", "work").value) == (False, True)
+            wh_labels = [str(l.render()) for l in scr.query("#creds-pane-workhome Label")]
+            assert "Kiro CLI" in wh_labels and "Perplexity CLI" in wh_labels and "Kiro" not in wh_labels, wh_labels
             # Save with nothing changed writes no "usage"
             await save_and_close(pilot, scr)
             assert "usage" not in maude.load_settings()
@@ -1138,7 +1144,7 @@ try:
                 scr = app.screen
                 await wait_query(pilot, lambda: scr, "#btn-creds-save")
                 await wait_ui_ready(pilot, scr)
-                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 38
+                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 40
                 byp = scr.query_one("#creds-bypass", Checkbox)
                 assert byp.value is False and "Kiro" not in str(byp.label) and "Claude Code (bypassPermissions)" in str(byp.label)
                 kiro = scr.query_one("#creds-kiro", Checkbox)
@@ -1164,7 +1170,7 @@ try:
         # on Windows/macOS the box is not there at all
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             scr = await open_settings(pilot)
-            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 37
+            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 39
             warn = scr.query_one("#creds-kiro-warn")
             assert "Outside the sandbox Kiro then acts with your full user rights." in str(warn.render())
             scr.query_one("#creds-kiro", Checkbox).value = True        # the Kiro box works on every platform
