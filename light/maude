@@ -135,7 +135,7 @@ delete_project() {
 # ── Launch TUI ────────────────────────────────────────────────────────
 MAUDE_PY="$HOME/.local/bin/maude.py"
 # GitHub raw URL — overridable for testing forks (e.g. MAUDE_RAW=...)
-GH_RAW="${MAUDE_RAW:-https://raw.githubusercontent.com/dirkpetersen/maude/main/light}"
+GH_RAW="${_MAUDE_UPDATE_RAW:-${MAUDE_RAW:-https://raw.githubusercontent.com/dirkpetersen/maude/main/light}}"
 MAUDE_PY_URL="$GH_RAW/maude.py"
 MAUDE_BIN_URL="$GH_RAW/maude"
 MAUDE_LIB_DIR="$HOME/.local/lib/maude"
@@ -504,7 +504,6 @@ _pin_gh_raw() {
     GH_RAW="https://raw.githubusercontent.com/dirkpetersen/maude/${sha}/light"
     MAUDE_PY_URL="$GH_RAW/maude.py"
     MAUDE_BIN_URL="$GH_RAW/maude"
-    export MAUDE_RAW="$GH_RAW"   # lib/*.sh and the re-exec'd new CLI use the same commit
     echo -e "${CYAN}Updating from ${ref} at commit ${sha:0:7}${NC}"
 }
 
@@ -513,6 +512,7 @@ update_all() {
     ts=$(date +%s)
     _update_lock "${1:-}" || return 0
     _pin_gh_raw
+    MAUDE_RAW="$GH_RAW"   # the sourced lib/*.sh read it; not exported, so agent shells never inherit a pinned commit
 
     # Update the maude CLI first. Linux/bash keeps the running script's open
     # inode valid across rename(2), so the current invocation can safely mv a
@@ -539,7 +539,7 @@ update_all() {
                 elif mv "$tmp_path" "$self_path"; then
                     echo -e "${GREEN}  ✓ maude wrapper updated — continuing this update with the new version...${NC}"
                     echo ""
-                    _MAUDE_UPDATE_STAGE2=1 exec "$self_path" update   # keeps fd 8 and the lock
+                    _MAUDE_UPDATE_RAW="$GH_RAW" _MAUDE_UPDATE_STAGE2=1 exec "$self_path" update   # keeps fd 8 and the lock
                     # Only reached if exec itself failed to launch the new
                     # binary (e.g. permissions) — fall back to finishing this
                     # run with the OLD code, same as before this change.
@@ -567,7 +567,7 @@ update_all() {
     fi
     # Don't let this leak into child processes spawned below (claude update,
     # npm, etc.) — it has done its job of preventing a repeat re-exec.
-    unset _MAUDE_UPDATE_STAGE2
+    unset _MAUDE_UPDATE_STAGE2 _MAUDE_UPDATE_RAW
 
     # ── Migrate the claude wrapper to ~/bin/claude-wrapper.sh ────────────
     # Older sandboxes installed it under ~/.local/bin, which breaks the
@@ -1117,14 +1117,18 @@ update_all() {
     if [[ -z "$cur_ver" ]]; then
         # The ref the files came from: .../<owner>/<repo>/<ref>/light in GH_RAW (MAUDE_RAW may name a test branch).
         local ver_ref="main"
-        if [[ "$GH_RAW" =~ ^https://raw\.githubusercontent\.com/dirkpetersen/maude/([A-Za-z0-9._-]+)/light/?$ ]]; then
+        if [[ "$GH_RAW" =~ ^https://raw\.githubusercontent\.com/dirkpetersen/maude/([A-Za-z0-9._/-]+)/light/?$ ]]; then
             ver_ref="${BASH_REMATCH[1]}"
         fi
+        if [[ "$ver_ref" =~ ^[0-9a-f]{40}$ ]]; then
+            cur_ver="${ver_ref:0:7}"   # pinned by _pin_gh_raw: no second API call
+        else
         cur_ver=$(curl -fsSL --max-time 5 \
             "https://api.github.com/repos/dirkpetersen/maude/commits/${ver_ref}" \
             2>/dev/null | python3 -c \
             "import sys,json; d=json.load(sys.stdin); print(d['sha'][:7])" \
             2>/dev/null || true)
+        fi
     fi
     mkdir -p "$(dirname "$ver_stamp")"
     printf '%s\n' "${cur_ver:-dev}" > "$ver_stamp"
