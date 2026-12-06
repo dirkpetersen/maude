@@ -24,7 +24,7 @@
       {"label": "grok 4.5", "id": "grok-4.5"}
     ]},
     "Kiro CLI": {"models": [
-      {"label": "fable", "id": "claude-fable-5.1"},
+      {"label": "fable", "id": "claude-fable-5.2"},
       {"label": "opus", "id": "claude-opus-5.5"},
       {"label": "sonnet", "id": "claude-sonnet-5.5"},
       {"label": "haiku", "id": "claude-haiku-5.5"},

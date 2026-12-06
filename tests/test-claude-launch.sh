@@ -211,8 +211,9 @@ assert_eq "foundry: dummy API key, as the wrapper" "sk-ant-dummy" "$(val f.key)"
 assert_eq "foundry: base url = the Foundry url" "https://res.services.ai.azure.com/anthropic" "$(val f.url)"
 assert_eq "foundry: USE_FOUNDRY=1, USE_BEDROCK=0 (clauderc exports kept)" "10" "$(val f.flags)"
 assert_eq "foundry: the Foundry key is still passed" "fk-secret" "$(val f.fkey)"
+# Fable is 5.2 here; the dok claude-wrapper (separate repo) is updated to 5.2 too, so the ids stay in parity.
 assert_eq "foundry: model ids, [1m] on fable/opus/sonnet, small-fast = haiku" \
-    "claude-fable-5-1[1m],$OPUS_F,claude-sonnet-5-5[1m],claude-haiku-5-5,claude-haiku-5-5" "$(val f.models)"
+    "claude-fable-5-2[1m],$OPUS_F,claude-sonnet-5-5[1m],claude-haiku-5-5,claude-haiku-5-5" "$(val f.models)"
 assert_eq "foundry: ANTHROPIC_MODEL = the chosen id" "$OPUS_F" "$(val f.model)"
 assert_eq "foundry: a model set in clauderc wins, [1m] not doubled, sonnet gets [1m]" \
     "['--model', 'my-sonnet[1m]'] my-opus[1m]" "$(val f.pinned)"
@@ -228,18 +229,18 @@ assert_eq "seed: a corrupt file is left alone" "{broken" "$(val seed.corrupt)"
 assert_eq "login: argv (plain id, auto permission)" "['/h/.local/bin/claude', '--model', '$OPUS_F', '--permission-mode', 'auto']" "$(val l.argv)"
 assert_eq "login: key and base url removed, flags 0" "False False 00" "$(val l.env)"
 assert_eq "login: plain ids, sonnet without [1m]" \
-    "claude-fable-5-1[1m],$OPUS_F,claude-sonnet-5-5,claude-haiku-5-5,claude-haiku-5-5" "$(val l.models)"
+    "claude-fable-5-2[1m],$OPUS_F,claude-sonnet-5-5,claude-haiku-5-5,claude-haiku-5-5" "$(val l.models)"
 assert_eq "login without any clauderc (sandbox): haiku id, flags 0" "['--model', 'claude-haiku-5-5'] 00" "$(val l2)"
 
 assert_eq "bedrock: prefixed id" "['/h/.local/bin/claude', '--model', 'global.anthropic.claude-opus-5-5[1m]', '--permission-mode', 'auto']" "$(val b.argv)"
 assert_eq "bedrock: flags, profile, region, key dropped" "10 bedrock us-west-2 False" "$(val b.env)"
 assert_eq "bedrock: prefixed ids with [1m]" \
-    "global.anthropic.claude-fable-5-1[1m],global.anthropic.claude-opus-5-5[1m],global.anthropic.claude-sonnet-5-5[1m],global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val b.models)"
+    "global.anthropic.claude-fable-5-2[1m],global.anthropic.claude-opus-5-5[1m],global.anthropic.claude-sonnet-5-5[1m],global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val b.models)"
 assert_eq "native: an ambient [bedrock] profile alone selects nothing" \
     "['/h/.local/bin/claude', '--model', 'opus', '--permission-mode', 'auto'] False" "$(val b.native.ambient)"
 
 assert_eq "custom url: dummy key, prefixed ids, no [1m]" \
-    "sk-ant-dummy global.anthropic.claude-fable-5-1,global.anthropic.claude-opus-5-5,global.anthropic.claude-sonnet-5-5,global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val c)"
+    "sk-ant-dummy global.anthropic.claude-fable-5-2,global.anthropic.claude-opus-5-5,global.anthropic.claude-sonnet-5-5,global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val c)"
 assert_eq "custom url with a Bearer token: no dummy key" "False tok" "$(val c.token)"
 for p in linux-sandbox windows macos; do
     assert_eq "anthropic key ($p): key wins over a login and Foundry, no pinned ids" \

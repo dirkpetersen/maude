@@ -544,10 +544,10 @@ def claude_env_from(rc: dict, environ, logged_in: bool, aws_config: str, parked_
     return claude_backend(rc, environ, logged_in, aws_config, parked_bedrock)[1]
 
 
-# Model ids per backend, copied from the dok claude-wrapper (v1.52, "Model Configuration"). Login, Foundry and the
+# Model ids per backend, copied from the dok claude-wrapper ("Model Configuration"; the wrapper moves to Fable 5.2 too, in its own repo). Login, Foundry and the
 # Anthropic key use the plain ids, Bedrock and a custom endpoint the "global.anthropic." ones. A value already set in
 # clauderc or the environment wins (the wrapper's ${VAR:-default}).
-CLAUDE_IDS = {"FABLE": "claude-fable-5-1", "OPUS": "claude-opus-5-5", "SONNET": "claude-sonnet-5-5",
+CLAUDE_IDS = {"FABLE": "claude-fable-5-2", "OPUS": "claude-opus-5-5", "SONNET": "claude-sonnet-5-5",
               "HAIKU": "claude-haiku-5-5"}
 CLAUDE_PREFIXED_BACKENDS = ("bedrock", "custom")
 BEDROCK_ID_PREFIX = "global.anthropic."
@@ -1696,7 +1696,7 @@ MODELS_FALLBACK_JSON = r'''{
       {"label": "grok 4.5", "id": "grok-4.5"}
     ]},
     "Kiro CLI": {"models": [
-      {"label": "fable", "id": "claude-fable-5.1"},
+      {"label": "fable", "id": "claude-fable-5.2"},
       {"label": "opus", "id": "claude-opus-5.5"},
       {"label": "sonnet", "id": "claude-sonnet-5.5"},
       {"label": "haiku", "id": "claude-haiku-5.5"},
