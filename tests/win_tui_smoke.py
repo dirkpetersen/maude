@@ -2042,6 +2042,7 @@ try:
             scr.query_one("#new-input").value = "menu renamed"
             scr.query_one("#btn-rename").press()
             await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            toasts = [n.message for n in app._notifications]  # copy now: the 12 s toast can expire during the waits below
             new = proj.parent / "menu-renamed"
             await wait_until(pilot, lambda: new.is_dir())
             assert new.is_dir() and not pm2.exists()
@@ -2049,7 +2050,7 @@ try:
             assert maude.project_tag(new) == "work" and maude.project_tag(pm2) is None
             await wait_until(pilot, lambda: app._selected_project() == new)
             assert app._selected_project() == new and not opened
-            assert any("Other agents start a new session" in n.message for n in app._notifications)
+            assert any("Other agents start a new session" in m for m in toasts)
     try:
         asyncio.run(check_menu())
     finally:
