@@ -167,4 +167,102 @@ try:
 finally:
     maude.subprocess.run, maude.plat_real_claude = real_run, real_exe
 check("3: claude mcp env has no platform keys", len(seen_env) == 2 and all(isinstance(e, dict) and not [k for k in ("ANTHROPIC_FOUNDRY_API_KEY", "AWS_ACCESS_KEY_ID", "OPENAI_API_KEY") if k in e] for e in seen_env), seen_env)
+
+# E: OpenCode, Crush, Codex, Grok launch with exactly one provider (stage 2d)
+import json
+for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
+    if f.exists():
+        f.unlink()
+rc.write_text("")
+for n in ("openai", "xai", "fireworks", "openrouter", "perplexity"):
+    (kd / n).write_text("key-" + n)
+maude.write_secret(maude.anthropic_key_file(), "key-anthropic")
+ALLKEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY", "FIREWORKS_API_KEY", "OPENROUTER_API_KEY", "MAUDE_CUSTOM_KEY")
+os.environ.update({k: "AMBIENT" for k in ALLKEYS + ("PERPLEXITY_API_KEY", "AWS_ACCESS_KEY_ID")})
+cm = lambda: maude.launch_context()
+for agent, provs in (("OpenCode", ("anthropic", "openai", "openrouter", "fireworks", "xai")),
+                     ("Crush", ("anthropic", "openai", "openrouter", "fireworks", "xai")),
+                     ("Codex", ("openai",)), ("Grok CLI", ("xai",))):
+    for prov in provs:
+        a, e = maude.launch_spec(agent, prov, "auto", "home", False, cm())
+        mine = maude.KEY_VAR[prov]
+        tag_ = "%s/%s" % (agent, prov)
+        check(tag_ + ": only the selected key, the saved one", e.get(mine) == "key-" + prov
+              and not [k for k in ALLKEYS if k != mine and k in e], {k: e.get(k) for k in ALLKEYS})
+        check(tag_ + ": no key in argv or config content", not any("key-" in x for x in a)
+              and "key-" not in e.get("OPENCODE_CONFIG_CONTENT", ""), a)
+        check(tag_ + ": perplexity (Home allows it) and no AWS", e.get("PERPLEXITY_API_KEY") == "key-perplexity" and "AWS_ACCESS_KEY_ID" not in e)
+        if agent == "OpenCode":
+            cfg = json.loads(e["OPENCODE_CONFIG_CONTENT"])
+            pid = maude.OC_PROVIDER_ID[prov]
+            check(tag_ + ": argv and enabled_providers", cfg["enabled_providers"] == [pid] and a[-1] == "--continue" and "--model" not in a, (a, cfg))
+            m = maude.provider_models("OpenCode", prov)[0][1]
+            a2, _ = maude.launch_spec(agent, prov, m, "home", False, cm())
+            check(tag_ + ": --model provider/model", a2[1:3] == ["--model", "%s/%s" % (pid, m)], a2)
+        elif agent == "Crush":
+            m = maude.provider_models("Crush", prov)[0][1]
+            maude.write_launch_files(agent, prov, "auto", cm())
+            cd = maude.crush_dir(prov)
+            cj = json.loads((cd / "crush.json").read_text())
+            check(tag_ + ": crush.json one provider, first model, $VAR", list(cj["providers"]) == [prov]
+                  and cj["models"]["large"]["model"] == m and cj["providers"][prov]["api_key"] == "$" + mine
+                  and "key-" not in (cd / "crush.json").read_text(), cj)
+            check(tag_ + ": env points at the Maude dir", e["CRUSH_GLOBAL_CONFIG"] == str(cd) and e["CRUSH_GLOBAL_DATA"] == str(cd / "data"))
+            check(tag_ + ": argv has no --model", a[1:] == ["--continue"], a)
+            if os.name == "posix":
+                check(tag_ + ": modes 0600 file, 0700 dirs", ((cd / "crush.json").stat().st_mode & 0o777) == 0o600
+                      and (cd.stat().st_mode & 0o777) == 0o700 and ((cd / "data").stat().st_mode & 0o777) == 0o700)
+        elif agent == "Codex":
+            check(tag_ + ": -c provider, -m kept", a[1:3] == ["-c", 'model_provider="maude-openai"'] and a[-2:] == ["resume", "--last"], a)
+        else:
+            check(tag_ + ": plain grok command", a == ["grok", "-c"], a)
+        os.environ.update({k: "AMBIENT" for k in ALLKEYS})
+    # key missing -> refusal that opens Settings on that platform
+    for prov in provs[:1]:
+        c = cm()
+        c["keys"] = dict(c["keys"], **{prov: ""})
+        msg, page = maude.launch_block(agent, prov, "home", c)
+        check("%s/%s: no saved key is refused, Settings page %s" % (agent, prov, prov), "no saved key" in msg and page == prov, (msg, page))
+# login: scrubbed, no key of anyone, no provider config
+for agent in ("Codex", "Grok CLI"):
+    a, e = maude.launch_spec(agent, "login", "auto", "home", False, cm())
+    check(agent + " login: scrubbed env, no -c provider", not [k for k in ALLKEYS if k in e] and "model_provider" not in " ".join(a), a)
+# Work: perplexity only when ticked
+_, e = maude.launch_spec("Grok CLI", "xai", "auto", "work", False, cm())
+check("Grok xai in Work: perplexity follows the tick", ("PERPLEXITY_API_KEY" in e) == maude.platform_allowed_in("work", "perplexity", maude.load_usage()))
+# custom endpoint
+maude.save_settings({"custom": {"type": "openai", "url": "https://gw.example/v1", "model": "my-model"}})
+maude.write_secret(maude.opencode_key_file(), "key-custom")
+a, e = maude.launch_spec("OpenCode", "custom", "auto", "home", False, cm())
+cfg = json.loads(e["OPENCODE_CONFIG_CONTENT"])
+check("OpenCode custom: provider block, key by file reference only", a[1:3] == ["--model", "maude-custom/my-model"]
+      and cfg["provider"]["maude-custom"]["options"]["apiKey"] == "{file:%s}" % maude.opencode_key_file().as_posix()
+      and "key-custom" not in e["OPENCODE_CONFIG_CONTENT"] and not [k for k in ALLKEYS if k in e and k != "MAUDE_CUSTOM_KEY"], (a, e))
+a, e = maude.launch_spec("Crush", "custom", "auto", "home", False, cm())
+maude.write_launch_files("Crush", "custom", "auto", cm())
+cj = json.loads((maude.crush_dir("custom") / "crush.json").read_text())
+check("Crush custom: auto = the custom model, key via MAUDE_CUSTOM_KEY", cj["models"]["large"]["model"] == "my-model"
+      and e.get("MAUDE_CUSTOM_KEY") == "key-custom" and cj["providers"]["maude-custom"]["api_key"] == "$MAUDE_CUSTOM_KEY"
+      and "key-custom" not in (maude.crush_dir("custom") / "crush.json").read_text() and "OPENAI_API_KEY" not in e)
+a, e = maude.launch_spec("Codex", "custom", "auto", "home", False, cm())
+check("Codex custom: provider maude-custom, MAUDE_CUSTOM_KEY", e.get("MAUDE_CUSTOM_KEY") == "key-custom" and "OPENAI_API_KEY" not in e
+      and 'model_providers.maude-custom.env_key="MAUDE_CUSTOM_KEY"' in a, a)
+check("custom launches are allowed", all(maude.launch_block(x, "custom", "home", cm()) == ("", "") for x in ("OpenCode", "Crush", "Codex")))
+c = cm()
+c["keys"] = dict(c["keys"], custom="")
+check("OpenCode custom without a key is refused", maude.launch_block("OpenCode", "custom", "home", c)[1] == "custom")
+check("Crush custom without a key still starts", maude.launch_block("Crush", "custom", "home", c) == ("", ""))
+maude.save_settings({"custom": {"type": "openai", "url": "https://gw.example/v1", "model": ""}})
+check("OpenCode/Crush custom without a model is refused", all(maude.launch_block(x, "custom", "home", cm())[1] == "custom" for x in ("OpenCode", "Crush")))
+maude.save_settings({"custom": {"type": "openai", "url": "ftp://bad", "model": "m"}})
+check("a bad custom URL is refused, not launched", maude.launch_block("OpenCode", "custom", "home", cm())[1] == "custom")
+maude.save_settings({"custom": {"type": "openai", "url": "https://gw.example/v1", "model": "my-model"}})
+# Model column
+ids = lambda ag, pv: [i for _, i in maude.agent_models(ag, None, pv, "my-model")]
+check("Model column: auto first, then the provider's models", ids("Crush", "xai")[0] == "auto" and ids("Crush", "xai")[1:] == [i for _, i in maude.provider_models("Crush", "xai")]
+      and ids("OpenCode", "openrouter")[1] == "anthropic/claude-opus-5.5" and ids("Codex", "openai")[0] == "auto" and ids("Grok CLI", "xai")[0] == "auto")
+check("Model column: custom shows the custom model", ids("Crush", "custom") == ["auto", "my-model"] and ids("Codex", "custom") == ["auto", "my-model"], ids("Crush", "custom"))
+check("Model column: login and other agents unchanged", ids("Codex", "login") == [i for _, i in maude.agent_models("Codex")] and ids("Kiro CLI", "login") == [i for _, i in maude.agent_models("Kiro CLI")])
+check("resolve_model snaps a foreign model to auto", maude.resolve_model("Crush", "gpt-6.2-sol", provider="xai") == "auto")
+
 sys.exit(1 if fails else 0)

@@ -27,7 +27,7 @@ WANT = {
     "remember_model", "NORMAL_QUIT_CODES", "agent_quit_normally",
     "read_tool", "save_tool", "valid_model_id", "effort_for", "effort_args", "tool_command", "parse_model_pref",
     "format_model_pref", "_model_entries", "parse_models_config", "validate_models_bytes", "_read_json",
-    "load_models_config", "agent_models", "resolve_model", "maybe_update_models", "load_settings", "save_settings",
+    "load_models_config", "agent_models", "provider_models", "PROVIDER_MODEL_AGENTS", "resolve_model", "maybe_update_models", "load_settings", "save_settings",
     "agent_allowed", "restrict_agent", "read_agent_models", "save_agent_model", "maude_dir",
     "_decode_state", "_migrate_state", "_read_state", "_write_state", "read_model_effort", "_save_model_effort",
     "AGENT_UPDATES_FILE", "AGENT_UPDATE_SECS", "agent_update_due", "agent_update_prompt", "read_agent_updates",

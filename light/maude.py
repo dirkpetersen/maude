@@ -1902,17 +1902,31 @@ def load_models_config() -> dict:
     return cfg
 
 
-def agent_models(agent: str, cfg: dict | None = None) -> list[tuple[str, str]]:
-    """The Model column of an agent: auto first (always, once), then its configured models."""
+PROVIDER_MODEL_AGENTS = ("OpenCode", "Crush", "Codex", "Grok CLI")  # their Model column follows the Provider column
+
+
+def agent_models(agent: str, cfg: dict | None = None, provider: str = "", custom_model: str = "") -> list[tuple[str, str]]:
+    """The Model column of an agent: auto first (always, once), then its configured models. For OpenCode, Crush,
+    Codex and Grok with a provider, the models of that provider (custom: the custom endpoint's model) when there
+    are any, else the agent's own list."""
     cfg = load_models_config() if cfg is None else cfg
+    if agent in PROVIDER_MODEL_AGENTS and provider and provider != "login":
+        if provider == "custom":
+            m = custom_model
+            extra = [(_clean_label(m), m)] if m and valid_model_id(m) and m != MODEL_AUTO else []
+        else:
+            extra = provider_models(agent, provider)
+        if extra or agent in ("OpenCode", "Crush"):  # these two never use another provider's list
+            return [(MODEL_AUTO, MODEL_AUTO)] + extra[:MODEL_SLOTS - 1]
     return [(MODEL_AUTO, MODEL_AUTO)] + list(cfg.get(agent, []))[:MODEL_SLOTS - 1]
 
 
-def resolve_model(agent: str, model: str, remembered: str = "", cfg: dict | None = None) -> str:
+def resolve_model(agent: str, model: str, remembered: str = "", cfg: dict | None = None, provider: str = "",
+                  custom_model: str = "") -> str:
     """The model to select for an agent: `remembered` (the one used last with this agent) if it is still in
     the list, else `model` (the current one) if it is, else the agent's default (opus for Claude Code, auto
     for the rest), else the first entry."""
-    ids = [i for _, i in agent_models(agent, cfg)]
+    ids = [i for _, i in agent_models(agent, cfg, provider, custom_model)]
     for cand in (remembered, model, default_model(agent)):
         if cand in ids:
             return cand
@@ -2276,9 +2290,20 @@ def launch_keys() -> dict:
     return keys
 
 
-def provider_missing(agent: str, provider: str, ctx: dict) -> str:
+def provider_missing(agent: str, provider: str, ctx: dict, model: str = MODEL_AUTO) -> str:
     """"" when the provider has what it needs, else the Settings page to open (a platform id or "custom")."""
     keys, custom = ctx["keys"], ctx["custom"]
+    if agent in PROVIDER_LAUNCH_AGENTS and provider != "login":
+        # OpenCode, Crush, Codex, Grok: a saved key, and a config the builder accepts (it is built here to check it)
+        pid = "custom" if provider == "custom" else provider
+        need_key = provider != "custom" or agent != "Crush"  # a keyless custom endpoint works only with Crush
+        if need_key and not keys.get(pid):
+            return pid
+        try:
+            _provider_launch(agent, provider, model, ctx, Path(os.devnull))
+        except ValueError:
+            return pid
+        return ""
     cl = ctx.get("claude") or {}
     rc = cl.get("rc", {})
     if provider == "login":
@@ -2303,13 +2328,13 @@ def provider_missing(agent: str, provider: str, ctx: dict) -> str:
     return ""
 
 
-def launch_block(agent: str, provider: str, tag: str | None, ctx: dict) -> tuple:
+def launch_block(agent: str, provider: str, tag: str | None, ctx: dict, model: str = MODEL_AUTO) -> tuple:
     """(message, Settings page) when the launch must not start: blocked by the Work/Home ticks, or a key is
     missing. ("", "") = go."""
     why = provider_block(agent, provider, tag, ctx["usage"], ctx["custom"])
     if why:
         return why + " Change it in Settings > Work/Home.", "workhome"
-    page = provider_missing(agent, provider, ctx)
+    page = provider_missing(agent, provider, ctx, model)
     if page:
         return "%s has no saved key or login for %s yet." % (agent, PROVIDER_LABELS.get(provider, provider)), page
     return "", ""
@@ -2351,9 +2376,18 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
         st = claude_provider_state(provider, ctx["claude"], keep, keys, ctx["custom"])
         argv, env = claude_launch(st, model, resume)
     else:
-        argv = tool_command(agent, model, fresh)
+        argv = tool_command(agent, MODEL_AUTO if agent in ("OpenCode", "Crush") else model, fresh)
         env = scrub_env(ctx["environ"], keep, aws_files=(agent != "Kiro CLI"))
-        if provider in KEY_VAR and keys.get(provider):
+        if agent in PROVIDER_LAUNCH_AGENTS and provider != "login":
+            extra_argv, extra_env, _ = _provider_launch(agent, provider, model, ctx, crush_dir(provider))
+            argv = [argv[0], *extra_argv, *argv[1:]]
+            kv = keys.get("custom" if provider == "custom" else provider, "")
+            for var, val in extra_env.items():  # None = the saved key of this provider, added after the scrub
+                if val is not None:
+                    env[var] = val
+                elif kv:
+                    env[var] = kv
+        elif provider in KEY_VAR and keys.get(provider):
             env[KEY_VAR[provider]] = keys[provider]
         elif provider == "custom" and keys.get("custom"):
             env["MAUDE_CUSTOM_KEY"] = keys["custom"]
@@ -2529,6 +2563,57 @@ def provider_models(agent: str, provider: str, cfg: dict | None = None) -> list[
             continue
         out = _model_entries(raw, agent)
     return out[:MODEL_SLOTS - 1]
+
+
+PROVIDER_LAUNCH_AGENTS = ("OpenCode", "Crush", "Codex", "Grok CLI")
+
+
+def crush_dir(provider: str) -> Path:
+    """Maude-owned Crush config + data folder of one provider (never the user's ~/.config/crush)."""
+    return STATE_DIR / "crush" / provider
+
+
+def _provider_launch(agent: str, provider: str, model: str, ctx: dict, cdir: Path) -> tuple[list, dict, dict]:
+    """(argv_extra, env_extra, files) of one OpenCode/Crush/Codex/Grok launch with one provider (the builders; a None
+    env value = the saved key). `model` is the picker value; Crush with auto takes the first model of the provider
+    (custom: the custom model). Raises ValueError when the config is not valid."""
+    custom = ctx["custom"]
+    if agent == "OpenCode":
+        a, e = opencode_launch(provider, model, custom, custom_key_file(custom.get("type", "")).as_posix())
+        return a, e, {}
+    if agent == "Crush":
+        m = model
+        if not m or m == MODEL_AUTO:
+            m = custom.get("model", "") if provider == "custom" else next((i for _, i in provider_models("Crush", provider)), "")
+        a, e, f = crush_launch(provider, m, custom, cdir)
+        return a, e, f
+    if agent == "Codex":
+        a, e = codex_launch(provider, model, custom)
+        return a, e, {}
+    a, e = grok_launch(provider, model)
+    return a, e, {}
+
+
+def write_launch_files(agent: str, provider: str, model: str, ctx: dict) -> None:
+    """Write the config files of this launch (today only Crush's crush.json: folders 0700, file 0600, atomic).
+    The file holds "$VAR", never a key. Raises OSError / ValueError; nothing else is touched."""
+    d = crush_dir(provider)
+    _, _, files = _provider_launch(agent, provider, model, ctx, d)
+    for path, content in files.items():
+        for folder in (Path(path).parent, Path(path).parent / "data"):
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(folder, 0o700)
+        fd, tmp = tempfile.mkstemp(dir=str(Path(path).parent), prefix=".crush-", suffix=".tmp")  # created 0600
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+            replace_retry(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
 
 def launch_context() -> dict:
@@ -2754,7 +2839,13 @@ def _open_other(path: Path, tool: str, model: str, fresh: bool, provider: str, t
     if not exe:  # _agent_exe said why (declined, failed, not found)
         input("Press Enter to go back. ")
         return
-    argv, env = launch_spec(tool, provider, model, tag, fresh, ctx)
+    try:
+        write_launch_files(tool, provider, model, ctx)
+        argv, env = launch_spec(tool, provider, model, tag, fresh, ctx)
+    except (OSError, ValueError) as err:
+        print("Could not prepare %s: %s" % (tool, err))
+        input("Press Enter to go back. ")
+        return
     argv = [exe, *argv[1:]]
     if tool == "Kiro CLI" and not IS_WIN and subprocess.run([exe, "whoami"], capture_output=True, env=env).returncode != 0:
         # Interop is off in the sandbox, so a browser cannot open: use the device code flow.
@@ -2786,7 +2877,7 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: s
     if tag not in USAGE_MODES:
         msg, page = "This project is not Home or Work yet. Choose one first.", ""
     else:
-        msg, page = launch_block(tool, provider, tag, ctx)
+        msg, page = launch_block(tool, provider, tag, ctx, model)
     if msg:
         print(msg)
         _pause("Press Enter to go back. ")
@@ -7833,7 +7924,7 @@ class MaudeApp(App):
                         yield Label("Model", id="model-label")
                         # A fixed pool of buttons: relabelled (and hidden when unused) whenever the agent changes,
                         # so nothing is removed or mounted at runtime.
-                        self._model_entries = agent_models(self._tool, self._cfg)
+                        self._model_entries = agent_models(self._tool, self._cfg, self._provider, self._custom.get("model", ""))
                         with RadioSet(id="model-select"):
                             for n in range(MODEL_SLOTS):
                                 if n < len(self._model_entries):
@@ -8336,17 +8427,17 @@ class MaudeApp(App):
     def _reload_models(self) -> None:
         """The daily refresh wrote a new models-default.json: use it (the selection stays if it is still listed)."""
         self._cfg = load_models_config()
-        self._model = resolve_model(self._tool, self._model, cfg=self._cfg)
+        self._model = resolve_model(self._tool, self._model, cfg=self._cfg, provider=self._provider, custom_model=self._custom.get("model", ""))
         self._fill_models()
 
     def _fill_models(self) -> None:
         """Show the model list of the current agent (auto first) in the fixed pool of Model buttons and select
         self._model (which must be in the list; else the agent's default). Nothing is saved here."""
-        entries = agent_models(self._tool, self._cfg)
+        entries = agent_models(self._tool, self._cfg, self._provider, self._custom.get("model", ""))
         self._model_entries = entries
         ids = [i for _, i in entries]
         if self._model not in ids:
-            self._model = resolve_model(self._tool, self._model, cfg=self._cfg)
+            self._model = resolve_model(self._tool, self._model, cfg=self._cfg, provider=self._provider, custom_model=self._custom.get("model", ""))
         idx = ids.index(self._model)
         rs = self.query_one("#model-select", RadioSet)
         buttons = list(rs.query(RadioButton))
@@ -8385,7 +8476,7 @@ class MaudeApp(App):
     def _show_selection(self, agent: str, provider: str, model: str) -> None:
         """Show (agent, provider, model) in the three columns. Nothing is saved."""
         self._tool, self._provider = agent, provider
-        self._model = resolve_model(agent, model, cfg=self._cfg)
+        self._model = resolve_model(agent, model, cfg=self._cfg, provider=provider, custom_model=self._custom.get("model", ""))
         self._press("#agent-select", AGENTS, agent)
         self._fill_agents()
         self._fill_providers()
@@ -8435,8 +8526,8 @@ class MaudeApp(App):
         self._tool = new
         if persist:
             save_tool(new)
-        self._model = resolve_model(new, self._model, recall_model(new), cfg=self._cfg)
         self._tool, self._provider = valid_choice(self._tag, new, self._provider, self._usage, self._custom)
+        self._model = resolve_model(new, self._model, recall_model(new), cfg=self._cfg, provider=self._provider, custom_model=self._custom.get("model", ""))
         if press:
             self._press("#agent-select", AGENTS, new)
         self._fill_providers()
@@ -8469,6 +8560,8 @@ class MaudeApp(App):
             self._press("#provider-select", PROVIDER_IDS, self._provider)  # greyed out: never accept it
             return
         self._provider = new
+        self._model = resolve_model(self._tool, self._model, cfg=self._cfg, provider=new, custom_model=self._custom.get("model", ""))  # the list follows the provider
+        self._fill_models()
         self._save_selection()
         self.query_one("#projects-table", DataTable).focus()
 
@@ -8505,7 +8598,7 @@ class MaudeApp(App):
             self._save_snapped(path)  # so the next Open launches the shown choice, as the message says
             return
         ctx = launch_context()
-        msg, page = launch_block(self._tool, self._provider, tag, ctx)
+        msg, page = launch_block(self._tool, self._provider, tag, ctx, self._model)
         if msg:  # blocked by Work/Home, or a key is missing: say why and open Settings on the right page
             self.notify(msg, severity="warning", timeout=10)
             self.push_screen(CredsEntryScreen(page), lambda _s: self.apply_policy())
@@ -8537,7 +8630,7 @@ class MaudeApp(App):
         cur = (self._tool, self._provider)
         a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom)
         save_project(path, tag=tag, agent=a, provider=p,
-                     model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg))
+                     model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
         self._refresh_table()
         self._select_project(path)
         self._apply_project(str(path))
@@ -8662,7 +8755,7 @@ class MaudeApp(App):
         cur = (self._tool, self._provider)
         a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom)
         save_project(path, tag=tag, agent=a, provider=p,
-                     model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg))
+                     model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
         self._refresh_table()
         self._select_project(path)
         self._apply_project(str(path))

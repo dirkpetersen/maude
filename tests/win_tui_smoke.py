@@ -1627,7 +1627,7 @@ try:
     # M2: a model label that looks like markup never crashes compose or the Model column (labels are rich Text).
     from textual.widgets import RadioButton as _RB, Checkbox as _CB
     real_am = maude.agent_models
-    maude.agent_models = lambda a, cfg=None: [("auto", "auto"), ("[/x]", "m1"), ("[b]y", "m2")]
+    maude.agent_models = lambda a, cfg=None, provider="", custom_model="": [("auto", "auto"), ("[/x]", "m1"), ("[b]y", "m2")]
     async def check_markup():
         async with maude.MaudeApp().run_test(size=(120, 35)) as pilot:
             app = pilot.app

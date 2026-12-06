@@ -68,7 +68,7 @@ Outside the sandbox (`maude.exe` and macOS) there is no separate restriction any
 
 Every project is **Home** or **Work**. The Projects table shows it in the Home/Work column (`?` = not chosen yet). In Settings > Work/Home you tick which agents and which AI platforms each one allows. When you highlight a project, its saved agent, provider and model come back, and every change you make in the pickers is saved for that project. A project without a tag shows what Home and Work allow together; when you open it, Maude asks Home or Work (Cancel = do not open). Press `t` to change the tag of a project. A new project asks Home or Work, and Create stays off until you choose.
 
-When Maude starts an agent, it checks the ticks again, removes the keys of every platform that is not the provider of this launch, and passes the Perplexity key only if the tag allows Perplexity.
+When Maude starts an agent, it checks the ticks again, removes the keys of every platform that is not the provider of this launch, and passes the Perplexity key only if the tag allows Perplexity. OpenCode, Crush, Codex and Grok get only the key of the selected provider, and their Model column lists the models of that provider. Crush reads a config that Maude writes in `~/.maude/crush/<provider>/`. If the key for the provider is missing, Maude does not start the agent and opens Settings on that provider.
 
 After the update, existing projects get a tag once: Work if you use Azure Foundry or AWS Bedrock, Home if you use a Claude login or an Anthropic key. The agent, model and sign-in stay the same and nobody is asked. A one-time message explains this on all platforms. The Perplexity MCP checkbox is hidden.
 
