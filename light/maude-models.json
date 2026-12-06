@@ -13,7 +13,16 @@
       {"label": "6.1 sol", "id": "gpt-6.1-sol"},
       {"label": "6.1 terra", "id": "gpt-6.1-terra"},
       {"label": "6 luna", "id": "gpt-6-luna"}
-    ]},
+    ],
+    "providers": {
+        "openai": [
+          {"label": "6.2 astra", "id": "gpt-6.2-astra"},
+          {"label": "6.2 sol", "id": "gpt-6.2-sol"},
+          {"label": "6.1 terra", "id": "gpt-6.1-terra"},
+          {"label": "6.1 sol", "id": "gpt-6.1-sol"},
+          {"label": "6 luna", "id": "gpt-6-luna"}
+        ]
+    }},
     "Antigravity": {"models": [
       {"label": "hydrogen", "id": "gemini-4-hydrogen-high"},
       {"label": "3.8 flash", "id": "gemini-3.8-flash-high"}
@@ -22,7 +31,14 @@
       {"label": "grok 4.7", "id": "grok-4.7"},
       {"label": "grok 4.6", "id": "grok-4.6"},
       {"label": "grok 4.5", "id": "grok-4.5"}
-    ]},
+    ],
+    "providers": {
+        "xai": [
+          {"label": "grok 4.7", "id": "grok-4.7"},
+          {"label": "grok 4.6", "id": "grok-4.6"},
+          {"label": "grok 4.5", "id": "grok-4.5"}
+        ]
+    }},
     "Kiro CLI": {"models": [
       {"label": "fable", "id": "claude-fable-5.1"},
       {"label": "opus", "id": "claude-opus-5.5"},
@@ -46,7 +62,89 @@
       {"label": "opus", "id": "anthropic/claude-opus-5-5"},
       {"label": "sonnet", "id": "anthropic/claude-sonnet-5-5"},
       {"label": "haiku", "id": "anthropic/claude-haiku-5-5"}
-    ]},
-    "Crush": {"models": []}
+    ],
+    "providers": {
+        "anthropic": [
+          {"label": "fable", "id": "claude-fable-5-2"},
+          {"label": "opus", "id": "claude-opus-5-5"},
+          {"label": "sonnet", "id": "claude-sonnet-5-5"},
+          {"label": "haiku", "id": "claude-haiku-5-5"}
+        ],
+        "openai": [
+          {"label": "6.2 astra", "id": "gpt-6.2-astra"},
+          {"label": "6.2 sol", "id": "gpt-6.2-sol"},
+          {"label": "6.1 terra", "id": "gpt-6.1-terra"},
+          {"label": "6.1 sol", "id": "gpt-6.1-sol"},
+          {"label": "6 luna", "id": "gpt-6-luna"}
+        ],
+        "openrouter": [
+          {"label": "opus", "id": "anthropic/claude-opus-5.5"},
+          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.5"},
+          {"label": "fable", "id": "anthropic/claude-fable-5.2"},
+          {"label": "haiku", "id": "anthropic/claude-haiku-5.5"},
+          {"label": "gpt 6.2", "id": "openai/gpt-6.2-sol"},
+          {"label": "grok 4.7", "id": "x-ai/grok-4.7"},
+          {"label": "kimi k3.1", "id": "moonshotai/kimi-k3.1-pro"},
+          {"label": "glm 5.4", "id": "z-ai/glm-5.4"},
+          {"label": "deepseek", "id": "deepseek/deepseek-v4.1-flash"},
+          {"label": "qwen4 max", "id": "qwen/qwen4-max"}
+        ],
+        "fireworks": [
+          {"label": "kimi k3.1", "id": "accounts/fireworks/models/kimi-k3p1-pro"},
+          {"label": "glm 5.3", "id": "accounts/fireworks/models/glm-5p3"},
+          {"label": "kimi k3", "id": "accounts/fireworks/models/kimi-k3"},
+          {"label": "minimax", "id": "accounts/fireworks/models/minimax-m3"},
+          {"label": "qwen3.8", "id": "accounts/fireworks/models/qwen3p8-max"},
+          {"label": "deepseek", "id": "accounts/fireworks/models/deepseek-v4p1-flash"}
+        ],
+        "xai": [
+          {"label": "grok 4.7", "id": "grok-4.7"},
+          {"label": "grok 4.6", "id": "grok-4.6"},
+          {"label": "grok 4.5", "id": "grok-4.5"},
+          {"label": "grok 4.3", "id": "grok-4.3"}
+        ]
+    }},
+    "Crush": {"models": [],
+    "providers": {
+        "anthropic": [
+          {"label": "fable", "id": "claude-fable-5-2"},
+          {"label": "opus", "id": "claude-opus-5-5"},
+          {"label": "sonnet", "id": "claude-sonnet-5-5"},
+          {"label": "haiku", "id": "claude-haiku-5-5"}
+        ],
+        "openai": [
+          {"label": "6.2 astra", "id": "gpt-6.2-astra"},
+          {"label": "6.2 sol", "id": "gpt-6.2-sol"},
+          {"label": "6.1 terra", "id": "gpt-6.1-terra"},
+          {"label": "6.1 sol", "id": "gpt-6.1-sol"},
+          {"label": "6 luna", "id": "gpt-6-luna"}
+        ],
+        "openrouter": [
+          {"label": "opus", "id": "anthropic/claude-opus-5.5"},
+          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.5"},
+          {"label": "fable", "id": "anthropic/claude-fable-5.2"},
+          {"label": "haiku", "id": "anthropic/claude-haiku-5.5"},
+          {"label": "gpt 6.2", "id": "openai/gpt-6.2-sol"},
+          {"label": "grok 4.7", "id": "x-ai/grok-4.7"},
+          {"label": "kimi k3.1", "id": "moonshotai/kimi-k3.1-pro"},
+          {"label": "glm 5.4", "id": "z-ai/glm-5.4"},
+          {"label": "deepseek", "id": "deepseek/deepseek-v4.1-flash"},
+          {"label": "qwen4 max", "id": "qwen/qwen4-max"}
+        ],
+        "fireworks": [
+          {"label": "kimi k3.1", "id": "accounts/fireworks/models/kimi-k3p1-pro"},
+          {"label": "glm 5.3", "id": "accounts/fireworks/models/glm-5p3"},
+          {"label": "kimi k3", "id": "accounts/fireworks/models/kimi-k3"},
+          {"label": "minimax", "id": "accounts/fireworks/models/minimax-m3"},
+          {"label": "qwen3.8", "id": "accounts/fireworks/models/qwen3p8-max"},
+          {"label": "deepseek", "id": "accounts/fireworks/models/deepseek-v4p1-flash"}
+        ],
+        "xai": [
+          {"label": "grok 4.7", "id": "grok-4.7"},
+          {"label": "grok 4.6", "id": "grok-4.6"},
+          {"label": "grok 4.5", "id": "grok-4.5"},
+          {"label": "grok 4.3", "id": "grok-4.3"}
+        ]
+    }}
   }
 }

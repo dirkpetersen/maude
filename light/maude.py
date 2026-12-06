@@ -1685,7 +1685,16 @@ MODELS_FALLBACK_JSON = r'''{
       {"label": "6.1 sol", "id": "gpt-6.1-sol"},
       {"label": "6.1 terra", "id": "gpt-6.1-terra"},
       {"label": "6 luna", "id": "gpt-6-luna"}
-    ]},
+    ],
+    "providers": {
+        "openai": [
+          {"label": "6.2 astra", "id": "gpt-6.2-astra"},
+          {"label": "6.2 sol", "id": "gpt-6.2-sol"},
+          {"label": "6.1 terra", "id": "gpt-6.1-terra"},
+          {"label": "6.1 sol", "id": "gpt-6.1-sol"},
+          {"label": "6 luna", "id": "gpt-6-luna"}
+        ]
+    }},
     "Antigravity": {"models": [
       {"label": "hydrogen", "id": "gemini-4-hydrogen-high"},
       {"label": "3.8 flash", "id": "gemini-3.8-flash-high"}
@@ -1694,7 +1703,14 @@ MODELS_FALLBACK_JSON = r'''{
       {"label": "grok 4.7", "id": "grok-4.7"},
       {"label": "grok 4.6", "id": "grok-4.6"},
       {"label": "grok 4.5", "id": "grok-4.5"}
-    ]},
+    ],
+    "providers": {
+        "xai": [
+          {"label": "grok 4.7", "id": "grok-4.7"},
+          {"label": "grok 4.6", "id": "grok-4.6"},
+          {"label": "grok 4.5", "id": "grok-4.5"}
+        ]
+    }},
     "Kiro CLI": {"models": [
       {"label": "fable", "id": "claude-fable-5.1"},
       {"label": "opus", "id": "claude-opus-5.5"},
@@ -1718,8 +1734,90 @@ MODELS_FALLBACK_JSON = r'''{
       {"label": "opus", "id": "anthropic/claude-opus-5-5"},
       {"label": "sonnet", "id": "anthropic/claude-sonnet-5-5"},
       {"label": "haiku", "id": "anthropic/claude-haiku-5-5"}
-    ]},
-    "Crush": {"models": []}
+    ],
+    "providers": {
+        "anthropic": [
+          {"label": "fable", "id": "claude-fable-5-2"},
+          {"label": "opus", "id": "claude-opus-5-5"},
+          {"label": "sonnet", "id": "claude-sonnet-5-5"},
+          {"label": "haiku", "id": "claude-haiku-5-5"}
+        ],
+        "openai": [
+          {"label": "6.2 astra", "id": "gpt-6.2-astra"},
+          {"label": "6.2 sol", "id": "gpt-6.2-sol"},
+          {"label": "6.1 terra", "id": "gpt-6.1-terra"},
+          {"label": "6.1 sol", "id": "gpt-6.1-sol"},
+          {"label": "6 luna", "id": "gpt-6-luna"}
+        ],
+        "openrouter": [
+          {"label": "opus", "id": "anthropic/claude-opus-5.5"},
+          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.5"},
+          {"label": "fable", "id": "anthropic/claude-fable-5.2"},
+          {"label": "haiku", "id": "anthropic/claude-haiku-5.5"},
+          {"label": "gpt 6.2", "id": "openai/gpt-6.2-sol"},
+          {"label": "grok 4.7", "id": "x-ai/grok-4.7"},
+          {"label": "kimi k3.1", "id": "moonshotai/kimi-k3.1-pro"},
+          {"label": "glm 5.4", "id": "z-ai/glm-5.4"},
+          {"label": "deepseek", "id": "deepseek/deepseek-v4.1-flash"},
+          {"label": "qwen4 max", "id": "qwen/qwen4-max"}
+        ],
+        "fireworks": [
+          {"label": "kimi k3.1", "id": "accounts/fireworks/models/kimi-k3p1-pro"},
+          {"label": "glm 5.3", "id": "accounts/fireworks/models/glm-5p3"},
+          {"label": "kimi k3", "id": "accounts/fireworks/models/kimi-k3"},
+          {"label": "minimax", "id": "accounts/fireworks/models/minimax-m3"},
+          {"label": "qwen3.8", "id": "accounts/fireworks/models/qwen3p8-max"},
+          {"label": "deepseek", "id": "accounts/fireworks/models/deepseek-v4p1-flash"}
+        ],
+        "xai": [
+          {"label": "grok 4.7", "id": "grok-4.7"},
+          {"label": "grok 4.6", "id": "grok-4.6"},
+          {"label": "grok 4.5", "id": "grok-4.5"},
+          {"label": "grok 4.3", "id": "grok-4.3"}
+        ]
+    }},
+    "Crush": {"models": [],
+    "providers": {
+        "anthropic": [
+          {"label": "fable", "id": "claude-fable-5-2"},
+          {"label": "opus", "id": "claude-opus-5-5"},
+          {"label": "sonnet", "id": "claude-sonnet-5-5"},
+          {"label": "haiku", "id": "claude-haiku-5-5"}
+        ],
+        "openai": [
+          {"label": "6.2 astra", "id": "gpt-6.2-astra"},
+          {"label": "6.2 sol", "id": "gpt-6.2-sol"},
+          {"label": "6.1 terra", "id": "gpt-6.1-terra"},
+          {"label": "6.1 sol", "id": "gpt-6.1-sol"},
+          {"label": "6 luna", "id": "gpt-6-luna"}
+        ],
+        "openrouter": [
+          {"label": "opus", "id": "anthropic/claude-opus-5.5"},
+          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.5"},
+          {"label": "fable", "id": "anthropic/claude-fable-5.2"},
+          {"label": "haiku", "id": "anthropic/claude-haiku-5.5"},
+          {"label": "gpt 6.2", "id": "openai/gpt-6.2-sol"},
+          {"label": "grok 4.7", "id": "x-ai/grok-4.7"},
+          {"label": "kimi k3.1", "id": "moonshotai/kimi-k3.1-pro"},
+          {"label": "glm 5.4", "id": "z-ai/glm-5.4"},
+          {"label": "deepseek", "id": "deepseek/deepseek-v4.1-flash"},
+          {"label": "qwen4 max", "id": "qwen/qwen4-max"}
+        ],
+        "fireworks": [
+          {"label": "kimi k3.1", "id": "accounts/fireworks/models/kimi-k3p1-pro"},
+          {"label": "glm 5.3", "id": "accounts/fireworks/models/glm-5p3"},
+          {"label": "kimi k3", "id": "accounts/fireworks/models/kimi-k3"},
+          {"label": "minimax", "id": "accounts/fireworks/models/minimax-m3"},
+          {"label": "qwen3.8", "id": "accounts/fireworks/models/qwen3p8-max"},
+          {"label": "deepseek", "id": "accounts/fireworks/models/deepseek-v4p1-flash"}
+        ],
+        "xai": [
+          {"label": "grok 4.7", "id": "grok-4.7"},
+          {"label": "grok 4.6", "id": "grok-4.6"},
+          {"label": "grok 4.5", "id": "grok-4.5"},
+          {"label": "grok 4.3", "id": "grok-4.3"}
+        ]
+    }}
   }
 }'''
 
@@ -2262,6 +2360,171 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
     if "perplexity" in keep and keys.get("perplexity"):
         env["PERPLEXITY_API_KEY"] = keys["perplexity"]
     return argv, env
+
+
+# ── Per-provider launch config (pure builders; the wiring into launch_spec comes later) ─────────────────────────
+# Inputs: provider id, model, the custom dict ({"type", "url", "model"}), key-file paths, a target dir. Outputs: argv
+# additions, env additions and {path: content} for files the caller writes. An env value of None = "the caller fills
+# in the saved key of this provider" (the builders never read keys or the environment). Bad input raises ValueError.
+OC_PROVIDER_ID = {"anthropic": "anthropic", "openai": "openai", "openrouter": "openrouter", "fireworks": "fireworks-ai",
+                  "xai": "xai"}  # Maude id -> OpenCode id (models.dev); Crush uses the Maude ids
+CUSTOM_PROVIDER_ID = "maude-custom"
+CUSTOM_KEY_VAR = "MAUDE_CUSTOM_KEY"
+CRUSH_BASE_URL = {"anthropic": "https://api.anthropic.com/v1", "openai": "https://api.openai.com/v1",
+                  "openrouter": "https://openrouter.ai/api/v1", "fireworks": "https://api.fireworks.ai/inference/v1",
+                  "xai": "https://api.x.ai/v1"}
+# shortcut: legacy Crush type names (openai-compat, anthropic, openai) are migrated by Crush 0.105 and still work on
+# older builds; switch to completions/messages/responses when older Crush need not be supported
+CRUSH_TYPE = {"anthropic": "anthropic", "openai": "openai", "openrouter": "openai-compat",
+              "fireworks": "openai-compat", "xai": "openai-compat"}
+
+
+def _custom_parts(custom: dict, model: str) -> tuple[str, str, str]:
+    """(type, checked url, model) of a custom endpoint; the model argument wins over custom["model"]; "" = none."""
+    custom = custom or {}
+    kind = custom.get("type")
+    if kind not in CUSTOM_TYPES:
+        raise ValueError("custom endpoint type must be openai or anthropic")
+    url = custom.get("url") or ""
+    err = opencode_url_error(url)
+    if err:
+        raise ValueError(err)
+    m = model if model and model != MODEL_AUTO else (custom.get("model") or "")
+    if m and not valid_model_id(m):
+        raise ValueError("bad model id")
+    return kind, url, m
+
+
+def _anthropic_base(url: str) -> str:
+    """The Anthropic SDKs append /messages, so the base must end in /v1."""
+    # shortcut: only a trailing /v1 is added; a gateway with another prefix must be entered with its full /v1 path
+    url = url.rstrip("/")
+    return url if url.endswith("/v1") else url + "/v1"
+
+
+def _model_pick(model: str) -> str:
+    """The model id to pass ("" = none): auto and empty give "", a bad id raises."""
+    if not model or model == MODEL_AUTO:
+        return ""
+    if not valid_model_id(model):
+        raise ValueError("bad model id")
+    return model
+
+
+def opencode_launch(provider: str, model: str, custom: dict | None, key_file) -> tuple[list, dict]:
+    """(argv_extra, env_extra) for OpenCode with exactly one provider. env OPENCODE_CONFIG_CONTENT is the inline
+    config (merged last; enabled_providers filters env, auth.json and user config; disabled_providers [] undoes a
+    user's list). `model` is the bare id (without provider prefix). Built-in providers: env_extra also has the
+    provider's key variable with value None (caller fills it). custom: the key is referenced as {file:<key_file>}."""
+    if provider == "custom":
+        kind, url, m = _custom_parts(custom, model)
+        kf = str(key_file)
+        if not kf or re.search(r"[\x00-\x1f}]", kf):
+            raise ValueError("bad key file path")
+        pid = CUSTOM_PROVIDER_ID
+        block = {"npm": "@ai-sdk/anthropic" if kind == "anthropic" else "@ai-sdk/openai-compatible",
+                 "name": "Custom endpoint",
+                 "options": {"baseURL": _anthropic_base(url) if kind == "anthropic" else url, "apiKey": "{file:%s}" % kf},
+                 "models": {m: {"name": m}} if m else {}}
+        cfg = {"enabled_providers": [pid], "disabled_providers": [], "provider": {pid: block}}
+        env = {}
+    elif provider in OC_PROVIDER_ID:
+        m, pid = _model_pick(model), OC_PROVIDER_ID[provider]
+        cfg = {"enabled_providers": [pid], "disabled_providers": []}
+        env = {KEY_VAR[provider]: None}
+    else:
+        raise ValueError("unknown OpenCode provider: %r" % (provider,))
+    # shortcut: V2 (@opencode/cli, Windows) reads the same V1 config per its source only (not run); its native form is `policies`
+    env["OPENCODE_CONFIG_CONTENT"] = json.dumps(cfg, separators=(",", ":"))
+    return (["--model", "%s/%s" % (pid, m)] if m else []), env
+
+
+def crush_launch(provider: str, model: str, custom: dict | None, dir) -> tuple[list, dict, dict]:
+    """(argv_extra, env_extra, files) for Crush with exactly one provider. files = {<dir>/crush.json: content}: the
+    caller creates `dir` (0700) and writes it. Interactive crush has no --model flag, so the model goes into
+    models.large and a model is required (the caller picks the first of provider_models for "auto"). The file holds
+    "$VAR", never a key: env_extra has that variable with None (caller fills it; custom: MAUDE_CUSTOM_KEY)."""
+    if provider == "custom":
+        kind, url, m = _custom_parts(custom, model)
+        pid, ptype, var = CUSTOM_PROVIDER_ID, ("anthropic" if kind == "anthropic" else "openai-compat"), CUSTOM_KEY_VAR
+        base = _anthropic_base(url) if kind == "anthropic" else url
+    elif provider in CRUSH_TYPE:
+        m, pid, ptype, base, var = _model_pick(model), provider, CRUSH_TYPE[provider], CRUSH_BASE_URL[provider], KEY_VAR[provider]
+    else:
+        raise ValueError("unknown Crush provider: %r" % (provider,))
+    if not m:
+        raise ValueError("Crush needs a model")
+    # shortcut: context_window and default_max_tokens are generic guesses (Crush wants them in a model entry)
+    cfg = {"options": {"disable_default_providers": True, "disable_provider_auto_update": True},
+           "providers": {pid: {"type": ptype, "base_url": base, "api_key": "$" + var,
+                               "models": [{"id": m, "name": m, "context_window": 200000, "default_max_tokens": 8000}]}},
+           "models": {"large": {"provider": pid, "model": m}, "small": {"provider": pid, "model": m}}}
+    d = Path(dir)
+    env = {"CRUSH_GLOBAL_CONFIG": str(d), "CRUSH_GLOBAL_DATA": str(d / "data"),
+           "CRUSH_DISABLE_PROVIDER_AUTO_UPDATE": "1", var: None}
+    return [], env, {str(d / "crush.json"): json.dumps(cfg, indent=2) + "\n"}
+
+
+def _toml_str(s: str) -> str:
+    """A TOML basic string; control characters are refused, quote and backslash are escaped."""
+    if not isinstance(s, str) or re.search(r"[\x00-\x1f\x7f  ]", s):
+        raise ValueError("control character in a config value")
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def codex_launch(provider: str, model: str, custom: dict | None) -> tuple[list, dict]:
+    """(argv_extra, env_extra) for Codex. login: nothing. openai: provider maude-openai, key variable OPENAI_API_KEY
+    (None = caller fills). custom (OpenAI type only; Codex speaks /v1/responses only): provider maude-custom, key
+    variable MAUDE_CUSTOM_KEY. The model flag (-m) is tool_command's job, `model` is unused."""
+    # shortcut: -c dotted keys with TOML string values follow the docs, not run (codex is not installed here)
+    if provider == "login":
+        return [], {}
+    if provider == "openai":
+        pid, name, url, var = "maude-openai", "OpenAI", "https://api.openai.com/v1", KEY_VAR["openai"]
+    elif provider == "custom":
+        if (custom or {}).get("type") != "openai":
+            raise ValueError("Codex needs an OpenAI-compatible custom endpoint")
+        url = custom.get("url") or ""
+        err = opencode_url_error(url)
+        if err:
+            raise ValueError(err)
+        pid, name, var = "maude-custom", "Custom endpoint", CUSTOM_KEY_VAR
+    else:
+        raise ValueError("unknown Codex provider: %r" % (provider,))
+    argv = []
+    for k, v in (("model_provider", pid), ("model_providers.%s.name" % pid, name),
+                 ("model_providers.%s.base_url" % pid, url), ("model_providers.%s.env_key" % pid, var),
+                 ("model_providers.%s.wire_api" % pid, "responses")):
+        argv += ["-c", "%s=%s" % (k, _toml_str(v))]
+    return argv, {var: None}
+
+
+def grok_launch(provider: str, model: str) -> tuple[list, dict]:
+    """(argv_extra, env_extra) for Grok. login: nothing. xai: XAI_API_KEY (None = caller fills). `model` is
+    tool_command's job (-m), unused here."""
+    # shortcut: a stored grok login beats XAI_API_KEY; forcing the key needs a per-model env_key entry in config.toml
+    # (as lib/grok.sh writes for azure/aws) or `grok logout` first
+    if provider == "login":
+        return [], {}
+    if provider == "xai":
+        return [], {KEY_VAR["xai"]: None}
+    raise ValueError("unknown Grok provider: %r" % (provider,))
+
+
+def provider_models(agent: str, provider: str, cfg: dict | None = None) -> list[tuple[str, str]]:
+    """[(label, bare id)] of one provider for an agent, from the optional "providers" map of maude-models.json
+    (embedded fallback < ~/.maude/models-default.json < ~/.maude/models.json; a later file replaces the provider's
+    list). `cfg` = one already parsed document (tests). No auto entry; [] when unknown."""
+    docs = [cfg] if cfg is not None else [json.loads(MODELS_FALLBACK_JSON), _read_json(MODELS_DEFAULT_FILE),
+                                          _read_json(MODELS_USER_FILE)]
+    out = []
+    for doc in docs:
+        try:
+            raw = doc["agents"][agent]["providers"][provider]
+        except (KeyError, TypeError):
+            continue
+        out = _model_entries(raw, agent)
+    return out[:MODEL_SLOTS - 1]
 
 
 def launch_context() -> dict:
