@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# tests/test-workhome.sh - the pure Work/Home helpers of light/maude.py: provider matrix and policy
+# (provider_block, allowed_agents, allowed_providers, valid_choice), ~/.maude/projects.json, the key scrub
+# (PLATFORM_ENV, scrub_env) and the tag migration (detect_claude_backend, migrate_tags).
+# Uses a mktemp HOME only (never the real ~/.maude).
+set -o errexit -o nounset -o pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${SCRIPT_DIR}/lib.sh"
+suite_header "Work/Home helpers"
+
+MAUDE_PY="${SCRIPT_DIR}/../light/maude.py"
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+mkdir -p "$d/home" "$d/proj/a" "$d/proj/b"
+
+py() { HOME="$d/home" python3 -I "${SCRIPT_DIR}/maude-extract.py" "$MAUDE_PY" "$1"; }
+
+# Shared set-up: default ticks, plus custom endpoint dicts of both types.
+PRE='U = usage_defaults(); CA = {"type": "anthropic"}; CO = {"type": "openai"}
+def prov(agent, tag, c=CA, u=None):
+    return ",".join(allowed_providers(agent, tag, u or U, c))
+'
+
+# ── matrix: every agent, default ticks ──
+for row in \
+  "Claude Code|home|login,anthropic,custom" "Claude Code|work|" "Claude Code|None|login,anthropic,custom" \
+  "Codex|home|login,openai" "Antigravity|home|login" "Kiro CLI|home|" "GitHub Copilot CLI|home|" \
+  "Grok CLI|home|login,xai" "OpenCode|home|anthropic,openai,openrouter,fireworks,xai,custom" \
+  "Crush|home|anthropic,openai,openrouter,fireworks,xai,custom" \
+  "Kiro CLI|work|login" "GitHub Copilot CLI|work|login" "Kiro CLI|None|login" "Codex|work|" "Crush|work|" "Grok CLI|None|login,xai"; do
+  IFS='|' read -r a t want <<< "$row"
+  [[ $t == None ]] && tag=None || tag="'$t'"
+  assert_eq "providers of $a ($t), Anthropic type Custom" "$want" "$(py "$PRE
+prov('$a', $tag)")"
+done
+
+assert_eq "Codex Custom with OpenAI type (home)" "login,openai,custom" "$(py "$PRE
+prov('Codex', 'home', CO)")"
+assert_eq "Claude Code Custom with OpenAI type is blocked" "login,anthropic" "$(py "$PRE
+prov('Claude Code', 'home', CO)")"
+assert_contains "reason names the needed type (Claude Code)" "Anthropic type" "$(py "$PRE
+provider_block('Claude Code', 'custom', 'home', U, CO)")"
+assert_contains "reason names the needed type (Codex)" "OpenAI type" "$(py "$PRE
+provider_block('Codex', 'custom', 'home', U, CA)")"
+assert_eq "OpenCode Custom fits either type" "|" "$(py "$PRE
+provider_block('OpenCode', 'custom', 'home', U, CA) + '|' + provider_block('OpenCode', 'custom', 'home', U, CO)")"
+assert_eq "no custom dict: Custom blocked for Claude Code" "login,anthropic" "$(py "$PRE
+prov('Claude Code', 'home', None)")"
+assert_contains "perplexity is never a provider" "cannot use" "$(py "$PRE
+provider_block('Claude Code', 'perplexity', 'home', U, CA)")"
+assert_contains "unknown agent" "cannot use" "$(py "$PRE
+provider_block('Nope', 'login', 'home', U, CA)")"
+assert_eq "allowed provider gives an empty reason" "" "$(py "$PRE
+provider_block('Claude Code', 'anthropic', 'home', U, CA)")"
+assert_contains "agent not ticked: reason" "Claude Code is not allowed for Work" "$(py "$PRE
+provider_block('Claude Code', 'login', 'work', U, CA)")"
+assert_contains "platform not ticked: reason" "bedrock is not allowed for Home" "$(py "$PRE
+provider_block('Claude Code', 'bedrock', 'home', U, CA)")"
+assert_contains "login needs the login platform tick" "xai is not allowed for Work" "$(py "$PRE
+U['agents']['Grok CLI']['work'] = True
+provider_block('Grok CLI', 'login', 'work', U, CA)")"
+
+# ── ticks changed: Foundry only Work, Claude Code ticked for both ──
+assert_eq "Claude Code in Work with Foundry+Bedrock ticked" "bedrock,foundry" "$(py "$PRE
+U['agents']['Claude Code']['work'] = True
+prov('Claude Code', 'work', CA, U)")"
+assert_eq "untagged is the union of both modes" "login,anthropic,bedrock,foundry,custom" "$(py "$PRE
+U['agents']['Claude Code']['work'] = True
+prov('Claude Code', None, CA, U)")"
+assert_eq "Foundry is Home-blocked by default" "foundry is not allowed for Home." "$(py "$PRE
+provider_block('Claude Code', 'foundry', 'home', U, CA)")"
+assert_eq "untagged: agent in one mode, platform in the other is blocked" "Claude Code is not allowed for Home." "$(py "$PRE
+U['agents']['Claude Code'] = {'home': False, 'work': True}
+provider_block('Claude Code', 'anthropic', None, U, CA)")"
+
+# ── allowed_agents ──
+assert_eq "allowed_agents home" "('Claude Code', 'Codex', 'Antigravity', 'Grok CLI', 'OpenCode', 'Crush')" "$(py "$PRE
+allowed_agents('home', U, CA)")"
+assert_eq "allowed_agents work" "('Kiro CLI', 'GitHub Copilot CLI')" "$(py "$PRE
+allowed_agents('work', U, CA)")"
+assert_eq "allowed_agents untagged = all" "8" "$(py "$PRE
+len(allowed_agents(None, U, CA))")"
+assert_eq "Claude Code with only Custom ticked needs the right type" "()" "$(py "$PRE
+U['agents'] = {k: {'home': k == 'Claude Code', 'work': False} for k in U['agents']}
+U['platforms'] = {k: {'home': k == 'custom', 'work': False} for k in U['platforms']}
+allowed_agents('home', U, CO)")"
+
+# ── valid_choice ──
+assert_eq "valid pair stays" "('Claude Code', 'anthropic')" "$(py "$PRE
+valid_choice('home', 'Claude Code', 'anthropic', U, CA)")"
+assert_eq "snaps to the first allowed provider" "('Claude Code', 'login')" "$(py "$PRE
+valid_choice('home', 'Claude Code', 'foundry', U, CA)")"
+assert_eq "snaps to the first allowed agent" "('Kiro CLI', 'login')" "$(py "$PRE
+valid_choice('work', 'Claude Code', 'login', U, CA)")"
+assert_eq "Home from Kiro goes to Claude Code" "('Claude Code', 'login')" "$(py "$PRE
+valid_choice('home', 'Kiro CLI', 'login', U, CA)")"
+assert_eq "nothing allowed: unchanged" "('Codex', 'login')" "$(py "$PRE
+U['agents'] = {k: {'home': False, 'work': False} for k in U['agents']}
+valid_choice('home', 'Codex', 'login', U, CA)")"
+
+# ── scrub_env ──
+ENV='E = {"PATH": "/bin", "HOME": "/h", "ANTHROPIC_API_KEY": "k", "ANTHROPIC_BASE_URL": "u", "ANTHROPIC_DEFAULT_OPUS_MODEL": "m",
+     "CLAUDE_CODE_USE_BEDROCK": "1", "AWS_PROFILE": "p", "ANTHROPIC_FOUNDRY_API_KEY": "f", "AZURE_X": "z",
+     "OPENAI_API_KEY": "o", "CODEX_API_KEY": "c", "XAI_API_KEY": "x", "PERPLEXITY_API_KEY": "p", "MAUDE_CUSTOM_KEY": "m"}
+'
+assert_eq "scrub keeps only the kept platform (anthropic)" "['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'AWS_CONFIG_FILE', 'AWS_SHARED_CREDENTIALS_FILE', 'HOME', 'PATH']" "$(py "$ENV
+sorted(scrub_env(E, {'anthropic'}))")"
+assert_eq "AWS files point at the null device without bedrock" "True" "$(py "$ENV
+o = scrub_env(E, {'anthropic'}); o['AWS_CONFIG_FILE'] == os.devnull == o['AWS_SHARED_CREDENTIALS_FILE']")"
+assert_eq "bedrock kept: AWS vars stay, files untouched" "('p', False)" "$(py "$ENV
+E['AWS_CONFIG_FILE'] = '/real'; o = scrub_env(E, {'bedrock'}); (o['AWS_PROFILE'], o['AWS_CONFIG_FILE'] == os.devnull)")"
+assert_eq "foundry, openai, xai, perplexity, custom variables go when not kept (model ids stay)" "['ANTHROPIC_DEFAULT_OPUS_MODEL', 'CLAUDE_CODE_USE_BEDROCK']" "$(py "$ENV
+o = scrub_env(E, {'bedrock'}); sorted(k for k in o if k.startswith('CLAUDE') or k.startswith('ANTHROPIC') or k.startswith('AZURE') or k.startswith('OPENAI') or k.endswith('_KEY'))")"
+assert_eq "kept platforms keep their variables" "['CODEX_API_KEY', 'OPENAI_API_KEY', 'PERPLEXITY_API_KEY']" "$(py "$ENV
+o = scrub_env(E, {'openai', 'perplexity', 'bedrock'}); sorted(k for k in o if k.endswith('_KEY') and k != 'AWS_X')")"
+assert_eq "the input env is not changed" "True" "$(py "$ENV
+c = dict(E); scrub_env(E, set()); c == E")"
+assert_eq "Linux: names are case-sensitive" "['anthropic_api_key']" "$(py "
+o = scrub_env({'anthropic_api_key': 'k', 'ANTHROPIC_API_KEY': 'k2'}, set()); sorted(k for k in o if k.lower().startswith('anthropic'))")"
+assert_eq "Windows: names are case-insensitive" "['Path']" "$(py "
+IS_WIN = True
+o = scrub_env({'Path': 'p', 'Anthropic_Api_Key': 'k', 'aws_profile': 'x', 'Azure_Foo': 'z', 'openai_api_key': 'o'}, set())
+sorted(k for k in o if not k.startswith('AWS_'))")"
+
+# ── projects.json ──
+assert_eq "no file: empty" "{}" "$(py 'load_projects()')"
+assert_eq "no tag yet" "None" "$(py "project_tag('$d/proj/a')")"
+assert_eq "save + read tag" "work" "$(py "save_project('$d/proj/a', tag='work'); project_tag('$d/proj/a')")"
+assert_eq "second save merges fields" "{'tag': 'work', 'agent': 'Kiro CLI', 'provider': 'login', 'model': 'auto'}" "$(py "save_project('$d/proj/a', agent='Kiro CLI', provider='login', model='auto'); list(load_projects().values())[0]")"
+assert_eq "the key is the realpath" "1" "$(ln -s "$d/proj/a" "$d/link"; py "save_project('$d/link', model='x'); len(load_projects())")"
+assert_eq "invalid tag and unknown field are ignored" "{'tag': 'work', 'agent': 'Kiro CLI', 'provider': 'login', 'model': 'x'}" "$(py "save_project('$d/proj/a', tag='both', color='red'); list(load_projects().values())[0]")"
+assert_eq "second project is separate" "2" "$(py "save_project('$d/proj/b', tag='home'); len(load_projects())")"
+assert_eq "projects.json mode is 0600" "600" "$(stat -c %a "$d/home/.maude/projects.json")"
+assert_eq "file format has version 1" "1" "$(py "json.loads(PROJECTS_FILE.read_text())['version']")"
+assert_eq "forget removes one record" "(1, 'home')" "$(py "forget_project('$d/proj/a'); (len(load_projects()), project_tag('$d/proj/b'))")"
+assert_eq "forget of an unknown folder is fine" "True" "$(py "forget_project('$d/proj/none')")"
+printf 'not json{' > "$d/home/.maude/projects.json"
+assert_eq "corrupt file: empty, no exception" "{}" "$(py 'load_projects()')"
+assert_eq "save after a corrupt file works" "home" "$(py "save_project('$d/proj/a', tag='home'); project_tag('$d/proj/a')")"
+assert_eq "corrupt file kept as .bak" "not json{" "$(cat "$d/home/.maude/projects.json.bak")"
+printf '{"version": 1, "projects": {"k": {"tag": "evil", "agent": 5, "model": "m"}, "j": 3}}' > "$d/home/.maude/projects.json"
+assert_eq "bad records are cleaned" "{'k': {'model': 'm'}, 'j': {}}" "$(py 'load_projects()')"
+printf '[1]' > "$d/home/.maude/projects.json"
+assert_eq "wrong top-level type: empty" "{}" "$(py 'load_projects()')"
+
+# ── backend detection and tag migration ──
+for row in \
+  "{'CLAUDE_CODE_USE_FOUNDRY':'1','ANTHROPIC_FOUNDRY_BASE_URL':'u','ANTHROPIC_FOUNDRY_API_KEY':'k'}, False|foundry" \
+  "{'CLAUDE_CODE_USE_BEDROCK':'1'}, False|bedrock" \
+  "{}, True|login" \
+  "{'ANTHROPIC_API_KEY':'sk-ant-x'}, False|anthropic" \
+  "{'ANTHROPIC_BASE_URL':'u'}, False|anthropic" \
+  "{'CLAUDE_CODE_USE_FOUNDRY':'1'}, False|None" \
+  "{}, False|None"; do
+  IFS='|' read -r args want <<< "$row"
+  assert_eq "detect_claude_backend($args)" "$want" "$(py "detect_claude_backend($args)")"
+done
+assert_eq "parked Bedrock counts as bedrock" "bedrock" "$(py "detect_claude_backend({}, False, parked_bedrock=True)")"
+assert_eq "a saved Anthropic key counts" "anthropic" "$(py "detect_claude_backend({}, False, anthropic_key=True)")"
+assert_eq "the environment counts too" "anthropic" "$(py "detect_claude_backend({}, False, {'ANTHROPIC_API_KEY': 'k'})")"
+assert_eq "a login wins over a Foundry clauderc, like the wrapper" "login" "$(py "detect_claude_backend({'CLAUDE_CODE_USE_FOUNDRY':'1','ANTHROPIC_FOUNDRY_BASE_URL':'u'}, True)")"
+
+P="{'a': {}, 'b': {'tag': 'home', 'agent': 'Codex'}, 'c': {'model': 'm'}}"
+assert_eq "migrate: foundry -> work, tagged stays" "{'a': {'tag': 'work'}, 'b': {'tag': 'home', 'agent': 'Codex'}, 'c': {'model': 'm', 'tag': 'work'}}" "$(py "migrate_tags($P, 'foundry')")"
+assert_eq "migrate: bedrock -> work" "work" "$(py "migrate_tags($P, 'bedrock')['a']['tag']")"
+assert_eq "migrate: login -> home" "home" "$(py "migrate_tags($P, 'login')['c']['tag']")"
+assert_eq "migrate: anthropic -> home" "home" "$(py "migrate_tags($P, 'anthropic')['a']['tag']")"
+assert_eq "migrate: unknown backend leaves projects untagged" "{'a': {}, 'b': {'tag': 'home', 'agent': 'Codex'}, 'c': {'model': 'm'}}" "$(py "migrate_tags($P, None)")"
+assert_eq "migrate returns a new dict" "{}" "$(py "p = {'a': {}}; migrate_tags(p, 'foundry'); p['a']")"
+
+suite_summary

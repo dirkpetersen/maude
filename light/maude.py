@@ -1829,6 +1829,177 @@ def platform_allowed_in(mode: str, platform: str, usage: dict) -> bool:
     return usage["platforms"].get(platform, {}).get(mode) is True
 
 
+# ── Work/Home: project tags, provider matrix, key scrub (pure helpers; the UI and launch code use them) ─────────
+
+PROJECTS_FILE = STATE_DIR / "projects.json"
+PROJECT_FIELDS = ("tag", "agent", "provider", "model")
+# Provider ids per agent. "login" = the agent's own sign-in. "custom" only fits the endpoint type in CUSTOM_FIT.
+AGENT_PROVIDERS = {
+    "Claude Code": ("login", "anthropic", "bedrock", "foundry", "custom"),
+    "Codex": ("login", "openai", "custom"),
+    "Antigravity": ("login",), "Kiro CLI": ("login",), "GitHub Copilot CLI": ("login",),
+    "Grok CLI": ("login", "xai"),
+    "OpenCode": ("anthropic", "openai", "openrouter", "fireworks", "xai", "custom"),
+    "Crush": ("anthropic", "openai", "openrouter", "fireworks", "xai", "custom")}
+LOGIN_PLATFORM = {"Claude Code": "anthropic", "Codex": "openai", "Grok CLI": "xai"}  # the others: agent tick only
+CUSTOM_FIT = {"Claude Code": "anthropic", "Codex": "openai"}  # the endpoint type these two need
+# Variables of each platform: (exact names, name prefixes). perplexity is a platform, never a provider.
+PLATFORM_ENV = {
+    "anthropic": (("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"), ()),
+    "bedrock": (("CLAUDE_CODE_USE_BEDROCK",), ("AWS_",)),
+    "foundry": (("CLAUDE_CODE_USE_FOUNDRY",), ("ANTHROPIC_FOUNDRY_", "AZURE_")),
+    "openai": (("CODEX_API_KEY",), ("OPENAI_",)),
+    "openrouter": (("OPENROUTER_API_KEY",), ()),
+    "fireworks": (("FIREWORKS_API_KEY",), ()),
+    "xai": (("XAI_API_KEY",), ()),
+    "perplexity": (("PERPLEXITY_API_KEY",), ()),
+    "custom": (("MAUDE_CUSTOM_KEY",), ())}
+
+
+def _project_record(raw) -> dict:
+    """The valid fields of one stored record: tag home|work, the rest short one-line strings."""
+    rec = {}
+    for k in PROJECT_FIELDS:
+        v = raw.get(k) if isinstance(raw, dict) else None
+        if isinstance(v, str) and len(v) <= 200 and "\n" not in v and (k != "tag" or v in USAGE_MODES):
+            rec[k] = v
+    return rec
+
+
+def _project_key(path) -> str:
+    return _pkey(os.path.realpath(str(path)))
+
+
+def load_projects() -> dict:
+    """{project key: {"tag", "agent", "provider", "model"}} from ~/.maude/projects.json. A missing or corrupt file,
+    or a bad record, gives nothing for it. Never raises."""
+    try:
+        obj = _parse_settings(PROJECTS_FILE.read_bytes())
+    except OSError:
+        return {}
+    projects = obj.get("projects") if obj else None
+    if not isinstance(projects, dict):
+        return {}
+    return {k: _project_record(v) for k, v in projects.items() if isinstance(k, str)}
+
+
+def _store_projects(projects: dict) -> bool:
+    """Atomic 0600 write; a corrupt existing file is first kept as projects.json.bak. True on success."""
+    try:
+        maude_dir()
+        try:
+            if _parse_settings(PROJECTS_FILE.read_bytes()) is None:
+                replace_retry(PROJECTS_FILE, PROJECTS_FILE.with_name(PROJECTS_FILE.name + ".bak"))
+        except OSError:
+            pass
+        _write_private(PROJECTS_FILE, (json.dumps({"version": 1, "projects": projects}, indent=2, sort_keys=True)
+                                       + "\n").encode("utf-8"))
+        return True
+    except OSError:
+        return False
+
+
+def save_project(path, **fields) -> bool:
+    """Merge tag/agent/provider/model into the record of the folder `path`. Unknown or invalid fields are ignored."""
+    projects = load_projects()
+    key = _project_key(path)
+    projects[key] = {**projects.get(key, {}), **_project_record(fields)}
+    return _store_projects(projects)
+
+
+def forget_project(path) -> bool:
+    """Drop the record of the folder `path` (no record: nothing to do)."""
+    projects = load_projects()
+    if projects.pop(_project_key(path), None) is None:
+        return True
+    return _store_projects(projects)
+
+
+def project_tag(path) -> str | None:
+    """"home", "work" or None (untagged)."""
+    return load_projects().get(_project_key(path), {}).get("tag")
+
+
+def provider_block(agent: str, provider: str, tag: str | None, usage: dict, custom: dict | None) -> str:
+    """"" if the agent may use the provider in the tag, else a short reason. tag None (untagged): allowed when it is
+    allowed in Home or in Work. `custom` = load_custom()."""
+    if provider not in AGENT_PROVIDERS.get(agent, ()):
+        return "%s cannot use %s." % (agent, provider)
+    need = CUSTOM_FIT.get(agent)
+    if provider == "custom" and need and (custom or {}).get("type") != need:
+        return "%s needs an %s type Custom endpoint." % (agent, "Anthropic" if need == "anthropic" else "OpenAI")
+    platform = LOGIN_PLATFORM.get(agent) if provider == "login" else provider
+    reasons = []
+    for mode in ((tag,) if tag in USAGE_MODES else USAGE_MODES):
+        name = mode.capitalize()
+        if not agent_allowed_in(mode, agent, usage):
+            reasons.append("%s is not allowed for %s." % (agent, name))
+        elif platform and not platform_allowed_in(mode, platform, usage):
+            reasons.append("%s is not allowed for %s." % (platform, name))
+        else:
+            return ""
+    return reasons[0]
+
+
+def allowed_providers(agent: str, tag: str | None, usage: dict, custom: dict | None) -> tuple:
+    return tuple(p for p in AGENT_PROVIDERS.get(agent, ()) if not provider_block(agent, p, tag, usage, custom))
+
+
+def allowed_agents(tag: str | None, usage: dict, custom: dict | None = None) -> tuple:
+    """Agents (in AGENTS order) with at least one allowed provider."""
+    return tuple(a for a in AGENTS if allowed_providers(a, tag, usage, custom))
+
+
+def valid_choice(tag: str | None, agent: str, provider: str, usage: dict, custom: dict | None) -> tuple:
+    """(agent, provider) unchanged when allowed, else the agent with its first allowed provider, else the first
+    allowed agent with its first provider. Nothing allowed: unchanged."""
+    if not provider_block(agent, provider, tag, usage, custom):
+        return agent, provider
+    for a in (agent,) + tuple(x for x in AGENTS if x != agent):
+        provs = allowed_providers(a, tag, usage, custom)
+        if provs:
+            return a, provs[0]
+    return agent, provider
+
+
+def scrub_env(env: dict, keep_platforms) -> dict:
+    """A new env without any variable of a platform not in keep_platforms (names case-insensitive on Windows).
+    When bedrock is not kept, the AWS shared files point at the null device so an SDK finds no profile."""
+    out = {}
+    drop = [PLATFORM_ENV[p] for p in PLATFORM_ENV if p not in keep_platforms]
+    for k, v in env.items():
+        n = k.upper() if IS_WIN else k
+        if not any(n in names or n.startswith(prefixes) for names, prefixes in drop):
+            out[k] = v
+    if "bedrock" not in keep_platforms:
+        out["AWS_SHARED_CREDENTIALS_FILE"] = out["AWS_CONFIG_FILE"] = os.devnull
+    return out
+
+
+def detect_claude_backend(rc: dict, logged_in: bool, environ=None, parked_bedrock: bool = False,
+                          anthropic_key: bool = False) -> str | None:
+    """"foundry", "bedrock", "login", "anthropic" or None, in the order the backend is chosen (claude_env_from):
+    custom base URL, claude.ai login, Foundry, Bedrock, then a plain key. `rc` = read_clauderc(), `logged_in` =
+    have_claude_login(), `anthropic_key` = a saved Anthropic key is in use."""
+    m = {**(environ or {}), **rc}
+    if m.get("ANTHROPIC_BASE_URL"):
+        return "anthropic"
+    if logged_in:
+        return "login"
+    if m.get("CLAUDE_CODE_USE_FOUNDRY") == "1" and m.get("ANTHROPIC_FOUNDRY_BASE_URL"):
+        return "foundry"
+    if m.get("CLAUDE_CODE_USE_BEDROCK") == "1" or parked_bedrock:
+        return "bedrock"
+    return "anthropic" if anthropic_key or m.get("ANTHROPIC_API_KEY") or m.get("ANTHROPIC_AUTH_TOKEN") else None
+
+
+def migrate_tags(projects: dict, backend: str | None) -> dict:
+    """A new dict where every record without a tag gets "work" (backend foundry or bedrock) or "home" (login or
+    anthropic). Unknown backend: unchanged. The caller adds an empty record for each existing project folder."""
+    tag = {"foundry": "work", "bedrock": "work", "login": "home", "anthropic": "home"}.get(backend)
+    return {k: ({**r, "tag": tag} if tag and r.get("tag") not in USAGE_MODES else dict(r)) for k, r in projects.items()}
+
+
 def agent_allowed(agent: str, settings: dict | None = None, native: bool | None = None) -> bool:
     """Outside the sandbox (native) with native_only_approved on, only NATIVE_APPROVED_AGENTS may run.
     Inside the sandbox the setting has no effect."""
