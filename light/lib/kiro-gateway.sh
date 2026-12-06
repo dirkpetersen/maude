@@ -56,7 +56,7 @@ update_kiro_gateway() {
         UV_PYTHON_INSTALL_BIN=0 timeout -k 10 "$t" "$uv" python install 3.14 </dev/null >/dev/null 2>&1 || { echo "cli: failed (python 3.14)"; return 1; }
     fi
     if [[ -d "$dir/.git" ]]; then
-        git -C "$dir" fetch --quiet origin "$KG_COMMIT" 2>/dev/null && git -C "$dir" checkout --quiet --force "$KG_COMMIT" 2>/dev/null \
+        timeout -k 10 "$t" git -C "$dir" fetch --quiet origin "$KG_COMMIT" 2>/dev/null && git -C "$dir" checkout --quiet --force "$KG_COMMIT" 2>/dev/null \
             || { echo "cli: failed (update)"; return 1; }
     else
         stage=$(mktemp -d "$base/.kg-stage-XXXXXX") || { echo "cli: failed (temp dir)"; return 1; }

@@ -39,7 +39,7 @@ chmod +x "$d/bin/uv" "$d/bin/curl"
 
 run() {  # run <home> <mode> [commit]; RUN_OUT, RUN_RC
     : > "$d/log"
-    RUN_OUT=$(HOME="$1" PATH="$d/bin:$PATH" FAKE_LOG="$d/log" FAKE_MODE="$2" MAUDE_KG_REPO="$d/src" MAUDE_PKG_TIMEOUT=20 \
+    RUN_OUT=$(HOME="$1" PATH="$d/bin:$PATH" FAKE_LOG="$d/log" FAKE_MODE="$2" MAUDE_KG_REPO="$d/src" MAUDE_PKG_TIMEOUT="${KT:-20}" \
         bash -c ". '$LIB'; KG_COMMIT='${3:-$good}'; KG_VOCAB_SHA256=\$(printf 'vocab-bytes\n' | sha256sum | cut -d' ' -f1); update_kiro_gateway" 2>&1)
     RUN_RC=$?
 }
@@ -62,6 +62,16 @@ assert_eq "install: only the vocabulary was downloaded" "1" "$(grep -c '^CURL' "
 run "$h" ok
 assert_eq "second run: exit 0" "0" "$RUN_RC"
 assert_eq "second run: vocabulary not downloaded again" "0" "$(grep -c '^CURL' "$d/log")"
+
+# an update whose fetch hangs must time out, not hang (git shim in front of the real git)
+real_git=$(command -v git)
+printf '#!/usr/bin/env bash\n[[ "${FAKE_MODE:-}" == fetchhang && " $* " == *" fetch "* ]] && exec sleep 30\nexec %s "$@"\n' "$real_git" > "$d/bin/git"
+chmod +x "$d/bin/git"
+SECONDS=0
+KT=2 run "$h" fetchhang
+assert_eq "update: hanging fetch fails" "1" "$RUN_RC"
+assert_contains "update: hanging fetch status" "cli: failed (update)" "$RUN_OUT"
+assert_eq "update: hanging fetch returns within the limit" "yes" "$([[ $SECONDS -lt 10 ]] && echo yes || echo "no ($SECONDS s)")"
 
 mkdir -p "$d/h2"
 run "$d/h2" nopython
