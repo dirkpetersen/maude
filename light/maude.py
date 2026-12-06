@@ -47,6 +47,7 @@ from textual.widgets import (
     RichLog,
     RadioButton,
     RadioSet,
+    Select,
     Static,
     TextArea,
 )
@@ -559,17 +560,17 @@ def plat_claude_env() -> dict:
         except OSError:
             aws = ""
         env = claude_env_from(rc, os.environ, have_claude_login(), aws, parked)
-    key = active_anthropic_key()  # Settings > Anthropic > "Use this API key": wins over a login, Bedrock, Foundry
+    key = active_anthropic_key()  # Settings > Keys/Auth > Anthropic > "Use this API key": wins over a login, Bedrock, Foundry
     return with_active_anthropic_key(env, key, os.environ) if key else env
 
 
-KEY_AGENTS = ("OpenCode", "Crush")  # the agents that may use the Anthropic API key (Settings > Anthropic)
+KEY_AGENTS = ("OpenCode", "Crush")  # the agents that may use the Anthropic API key (Settings > Keys/Auth > Anthropic)
 
 
 def plat_tool_env(tool: str | None = None) -> dict:
     """Extra environment for the non-Claude tools (Kiro, OpenCode, Crush): the raw clauderc exports
     only, no wrapper rewrites (no dummy key, no login stripping). OpenCode and Crush (KEY_AGENTS) also get the
-    active Anthropic API key of Settings > Anthropic; the other agents (Kiro, Copilot, ...) never do. Sandbox: nothing."""
+    active Anthropic API key of Settings > Keys/Auth > Anthropic; the other agents (Kiro, Copilot, ...) never do. Sandbox: nothing."""
     if current_platform() == "linux-sandbox":
         return {}
     env = read_clauderc()
@@ -671,6 +672,21 @@ NATIVE_APPROVED_AGENTS = ("Kiro CLI", "GitHub Copilot CLI")
 FALLBACK_AGENT = "Kiro CLI"
 SETTINGS_FILE = STATE_DIR / "settings.json"
 SETTINGS_DEFAULTS = {"native_only_approved": True}
+# Settings > Work/Home: which agents and AI platforms may be used for Home and for Work projects. Stored in
+# settings.json as "usage": {"agents": {name: {"home": bool, "work": bool}}, "platforms": {id: {...}}}.
+# Not enforced yet. (key, label) rows in table order.
+USAGE_MODES = ("home", "work")
+USAGE_AGENTS = (("Antigravity", "Antigravity"), ("Claude Code", "Claude Code"), ("Codex", "Codex"), ("Crush", "Crush"),
+                ("GitHub Copilot CLI", "GitHub Copilot"), ("Grok CLI", "Grok"), ("Kiro CLI", "Kiro"),
+                ("OpenCode", "OpenCode"))
+USAGE_PLATFORMS = (("anthropic", "Anthropic"), ("bedrock", "AWS Bedrock"), ("foundry", "Azure Foundry"),
+                   ("fireworks", "Fireworks"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"),
+                   ("perplexity", "Perplexity"), ("xai", "xAI"), ("custom", "Custom"))
+# Ticked for Work only by default; every other row is ticked for Home only.
+USAGE_WORK_BY_DEFAULT = {"agents": ("Kiro CLI", "GitHub Copilot CLI"), "platforms": ("bedrock", "foundry")}
+KEY_ONLY_PLATFORMS = ("fireworks", "openai", "openrouter", "perplexity", "xai")  # one API key each, ~/.maude/keys/<id>
+KEY_PLATFORMS = ("anthropic", "bedrock", "foundry") + KEY_ONLY_PLATFORMS  # the Keys/Auth tab ("custom" has its own)
+CUSTOM_TYPES = ("openai", "anthropic")  # Settings > Custom: OpenAI-compatible or Anthropic-compatible
 # Reasoning effort: Claude Code `--effort <level>` (`claude --help`), Codex `-c model_reasoning_effort=<level>`
 # (max -> xhigh: Codex has no max), Antigravity `agy --effort <level>`, Kiro CLI `kiro-cli chat --effort <level>`
 # (kiro-cli 3.5.0 chat --help). "" = the agent's own default. Other agents have no such flag.
@@ -964,7 +980,7 @@ def credentials_configured() -> bool:
     rc = clauderc_path()
     if rc.exists() and rc.stat().st_size > 0:
         return True
-    return bool(active_anthropic_key())  # Windows/macOS: Settings > Anthropic keeps the key in ~/.maude/anthropic-key
+    return bool(active_anthropic_key())  # Windows/macOS: Settings > Keys/Auth > Anthropic keeps the key in ~/.maude/anthropic-key
 
 
 def check_credentials() -> bool:
@@ -1780,6 +1796,37 @@ def save_settings(d: dict) -> bool:
         return True
     except OSError:
         return False
+
+
+def usage_defaults() -> dict:
+    return {section: {key: {"home": key not in USAGE_WORK_BY_DEFAULT[section],
+                            "work": key in USAGE_WORK_BY_DEFAULT[section]} for key, _ in rows}
+            for section, rows in (("agents", USAGE_AGENTS), ("platforms", USAGE_PLATFORMS))}
+
+
+def load_usage(settings: dict | None = None) -> dict:
+    """settings.json "usage" merged over usage_defaults(). Anything unknown or not a bool gives the default.
+    Never raises."""
+    usage = usage_defaults()
+    saved = (load_settings() if settings is None else settings).get("usage")
+    for section, rows in usage.items():
+        got = saved.get(section) if isinstance(saved, dict) else None
+        for key, modes in rows.items():
+            row = got.get(key) if isinstance(got, dict) else None
+            for mode in USAGE_MODES:
+                if isinstance(row, dict) and isinstance(row.get(mode), bool):
+                    modes[mode] = row[mode]
+    return usage
+
+
+def agent_allowed_in(mode: str, agent: str, usage: dict) -> bool:
+    """True if the agent (internal name) is ticked for mode "home" or "work". Unknown names: False."""
+    return usage["agents"].get(agent, {}).get(mode) is True
+
+
+def platform_allowed_in(mode: str, platform: str, usage: dict) -> bool:
+    """The same for a platform id."""
+    return usage["platforms"].get(platform, {}).get(mode) is True
 
 
 def agent_allowed(agent: str, settings: dict | None = None, native: bool | None = None) -> bool:
@@ -3465,6 +3512,30 @@ def opencode_key_file() -> Path:
     return STATE_DIR / "opencode-key"
 
 
+def platform_key_file(platform: str) -> Path:
+    return STATE_DIR / "keys" / platform
+
+
+def custom_key_file(kind: str) -> Path:
+    """One key file per endpoint type, so a key is never sent to the other type's URL."""
+    return platform_key_file("custom-anthropic") if kind == "anthropic" else opencode_key_file()
+
+
+def load_custom(settings: dict | None = None) -> dict:
+    """{"type", "url", "model"} of the custom endpoint (settings.json "custom"). For the OpenAI type, a provider
+    in opencode.json wins: it is what OpenCode uses. Never raises."""
+    saved = (load_settings() if settings is None else settings).get("custom")
+    saved = saved if isinstance(saved, dict) else {}
+    d = {k: saved[k] if isinstance(saved.get(k), str) else "" for k in ("type", "url", "model")}
+    if d["type"] not in CUSTOM_TYPES:
+        d["type"] = "openai"
+    if d["type"] == "openai":
+        url, model = read_opencode_custom()
+        if url:
+            d.update(url=url, model=model)
+    return d
+
+
 def _one_line(v: str) -> str:
     return re.sub(r"[\x00\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]", "", v).strip()
 
@@ -3481,6 +3552,9 @@ def write_secret(path: Path, value: str) -> None:
     """Write a secret file atomically (temp file in the same folder, mode 0600 from creation, os.replace); no
     trailing newline: OpenCode's {file:} reads it as is."""
     maude_dir()
+    if path.parent != STATE_DIR:  # ~/.maude/keys
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(path.parent, 0o700)
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".secret-", suffix=".tmp")  # created 0600
     try:
         with os.fdopen(fd, "wb") as f:
@@ -3526,7 +3600,7 @@ def with_active_anthropic_key(env: dict, key: str, ambient) -> dict:
 
 
 def apply_anthropic_key(new_key: str, active: bool) -> None:
-    """Settings > Anthropic (Windows/macOS only; a no-op in the sandbox). Stores the key in ~/.maude/anthropic-key
+    """Settings > Keys/Auth > Anthropic (Windows/macOS only; a no-op in the sandbox). Stores the key in ~/.maude/anthropic-key
     (0600) and sets the flag in settings.json; plat_claude_env() injects the key when the flag is on (it wins over a
     login, Bedrock and Foundry), nothing is added to clauderc. A clauderc ANTHROPIC_API_KEY equal to the key is moved
     into the key file (a different key of the user's is never removed). new_key "" = keep the stored key file,
@@ -3566,7 +3640,7 @@ def drop_parked_key_dup(key: str) -> bool:
         return False
 
 
-# ── Settings > OpenCode: a custom OpenAI-compatible provider in ~/.config/opencode/opencode.json ───────
+# ── Settings > Custom, OpenAI type: a custom OpenAI-compatible provider in ~/.config/opencode/opencode.json ───────
 # Format (opencode.ai/docs/providers "Custom provider", /docs/config): `provider.<id>.npm` =
 # "@ai-sdk/openai-compatible", `options.baseURL`, `options.apiKey`, `models.<model-id>`; the top-level `model`
 # ("<provider>/<model>") is what `opencode` starts on when no --model is given, i.e. the picker's Model: auto.
@@ -3584,20 +3658,20 @@ def opencode_config_path() -> Path:
 
 
 def opencode_url_error(url: str) -> str:
-    """"" when `url` is acceptable as the OpenCode model URL, else a message. https anywhere; http only for
+    """"" when `url` is acceptable as a custom endpoint URL, else a message. https anywhere; http only for
     localhost, 127.0.0.1 and ::1; no braces (OpenCode would substitute them), no user:password@, no whitespace."""
     if not url or re.search(r"[\s{}\"'\\]", url):
-        return "OpenCode model URL: a plain URL like https://host/v1 is needed (no spaces, braces or quotes)."
+        return "The endpoint URL: a plain URL like https://host/v1 is needed (no spaces, braces or quotes)."
     try:
         u = urllib.parse.urlsplit(url)
         host = u.hostname
         u.port  # raises ValueError for a bad port
     except ValueError:
-        return "OpenCode model URL is not a valid URL."
+        return "The endpoint URL is not a valid URL."
     if u.scheme not in ("http", "https") or not host:
-        return "OpenCode model URL must start with https:// (or http:// for localhost)."
+        return "The endpoint URL must start with https:// (or http:// for localhost)."
     if "@" in u.netloc:
-        return "OpenCode model URL must not contain user:password@ (use the api_key field)."
+        return "The endpoint URL must not contain user:password@ (use the API key field)."
     if u.scheme == "http" and host not in ("localhost", "127.0.0.1", "::1"):
         return "http:// is only allowed for localhost, 127.0.0.1 and [::1]; use https://."
     return ""
@@ -3823,22 +3897,24 @@ def have_foundry_creds() -> bool:
 
 
 class CredsEntryScreen(ModalScreen[bool]):
-    """The Settings modal (button "Settings", formerly "Set Creds"; also the credential gate).
-
-    Above the mode buttons (outside the sandbox only): the checkbox "Only allow Kiro.dev and Github Copilot
-    outside the Sandbox" (settings.json native_only_approved; Save persists it and calls
-    app.apply_agent_restrictions()). Five input modes selectable via tabs:
-      • Paste        — original `export FOO=bar` paste flow
-      • Anthropic    — "Claude Login" button (suspends the TUI and runs the unwrapped
-        ~/.local/bin/claude /login for native claude.ai OAuth; dismisses the modal as saved when a valid
-        token lands in ~/.claude/.credentials.json), the ANTHROPIC_API_KEY field and the checkbox
-        "Use this API key" (Windows/macOS only for now; in the sandbox both are disabled with a note and this pane
-        saves nothing: use Claude Login or Paste). The key is kept in ~/.maude/anthropic-key (0600). Checked:
-        plat_claude_env() injects it for Claude Code (it wins over a login). Unchecked: the key is kept but not used.
-      • Bedrock      — three named fields (access key / secret / region)
-      • Foundry      — base URL + API key
-      • OpenCode     — model URL, model name, api_key of an OpenAI-compatible endpoint
-        (merge_opencode_config; key in ~/.maude/opencode-key, "Remove" button)
+    """The Settings modal (button "Settings", formerly "Set Creds"; also the credential gate, which opens it on
+    Keys/Auth with Anthropic selected). Four tabs:
+      • Work/Home (first) — Home and Work ticks for the AI agents and AI platforms (settings.json "usage";
+        saved from any tab, only when changed; not enforced yet)
+      • Keys/Auth   — a platform selector with the fields of the selected platform:
+          Anthropic: "Claude Login" button (suspends the TUI and runs the unwrapped ~/.local/bin/claude /login
+            for native claude.ai OAuth; dismisses the modal as saved when a valid token lands in
+            ~/.claude/.credentials.json), the ANTHROPIC_API_KEY field and "Use this API key" (Windows/macOS only
+            for now; in the sandbox both are disabled with a note and these two save nothing). The key is kept in
+            ~/.maude/anthropic-key (0600). Checked: plat_claude_env() injects it for Claude Code (it wins over a
+            login). Unchecked: the key is kept but not used.
+          AWS Bedrock: access key / secret / region.  Azure Foundry: base URL + API key.
+          Fireworks, OpenAI, OpenRouter, Perplexity, xAI: one API key each (~/.maude/keys/<id>, 0600); stored
+            only, given to no agent yet. Every typed one of these is saved, not only the selected one.
+      • Custom      — endpoint URL, API key, optional model name, type OpenAI- or Anthropic-compatible
+        (settings.json "custom"). OpenAI type with a model: merge_opencode_config, key in ~/.maude/opencode-key.
+        Anthropic type: stored only, key in ~/.maude/keys/custom-anthropic. "Remove" button.
+      • Paste       — `export FOO=bar` paste flow
     Paste, Bedrock and Foundry save to clauderc_path() (merged; ~/.azure/clauderc in the
     sandbox, ~/.maude/clauderc on Windows/macOS) so existing creds
     survive across modes; Bedrock additionally writes
@@ -3847,6 +3923,9 @@ class CredsEntryScreen(ModalScreen[bool]):
     appears at the bottom: "Default to AWS Bedrock". Unchecked routes
     Claude to Foundry (CLAUDE_CODE_USE_FOUNDRY=1); checked routes it
     to Bedrock (CLAUDE_CODE_USE_BEDROCK=1).
+
+    self.mode is what is shown and what Save stores: "workhome", "custom", "paste" or a platform id of the
+    Keys/Auth tab.
     """
 
     BINDINGS = [Binding("escape", "cancel", show=False)]
@@ -3855,11 +3934,15 @@ class CredsEntryScreen(ModalScreen[bool]):
     MODE_BEDROCK = "bedrock"
     MODE_FOUNDRY = "foundry"
     MODE_ANTHROPIC = "anthropic"
-    MODE_OPENCODE = "opencode"
+    MODE_CUSTOM = "custom"
+    MODE_WORKHOME = "workhome"
+    TABS = (("workhome", "Work/Home"), ("keys", "Keys/Auth"), ("custom", "Custom"), ("paste", "Paste"))
 
-    def __init__(self) -> None:
+    def __init__(self, mode: str = MODE_WORKHOME) -> None:
         super().__init__()
-        self.mode = self.MODE_PASTE
+        self.mode = mode
+        self.platform = mode if mode in KEY_PLATFORMS else self.MODE_ANTHROPIC  # last one shown on Keys/Auth
+        self._usage_at_open: dict = {}
         self._anth_initial_use = False
         self._default_bedrock_initial = False
         self._parked_at_open = False  # Bedrock was the parked default when the screen opened
@@ -3872,21 +3955,9 @@ class CredsEntryScreen(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Container(id="creds-box"):
             yield Label("Settings", id="creds-title")
-            if is_native():  # no meaning in the sandbox
-                yield Checkbox("Only allow Kiro.dev and Github Copilot outside the Sandbox",
-                               id="creds-native-only",
-                               value=bool(load_settings().get("native_only_approved", True)))
             with Horizontal(id="creds-tabs"):
-                yield Button("Paste",     id="btn-creds-mode-paste",
-                             variant="primary")
-                yield Button("Anthropic", id="btn-creds-mode-anthropic",
-                             variant="default")
-                yield Button("Bedrock",   id="btn-creds-mode-bedrock",
-                             variant="default")
-                yield Button("Foundry",   id="btn-creds-mode-foundry",
-                             variant="default")
-                yield Button("OpenCode",  id="btn-creds-mode-opencode",
-                             variant="default")
+                for tab, label in self.TABS:
+                    yield Button(label, id=f"btn-creds-mode-{tab}")
             with Container(id="creds-body"):
                 yield from self._compose_body()
             yield Label("", id="creds-status")
@@ -3897,8 +3968,8 @@ class CredsEntryScreen(ModalScreen[bool]):
                 yield Button("Cancel", variant="primary", id="btn-creds-cancel")
 
     def on_mount(self) -> None:
-        # compose() already shows the paste pane; defer the rest until the children exist (on a slow
-        # runner the mount event can run before they are mounted).
+        # Show the first pane only once the children exist (on a slow runner the mount event can run before
+        # they are mounted).
         self.call_after_refresh(self._init_ui)
 
     def _init_ui(self) -> None:
@@ -3915,7 +3986,7 @@ class CredsEntryScreen(ModalScreen[bool]):
             return
         if is_native() and have_claude_login():
             if active_anthropic_key():
-                self._set_status("[yellow]A Claude login exists, but the API key of Settings > Anthropic is in use "
+                self._set_status("[yellow]A Claude login exists, but the API key of Settings > Keys/Auth is in use "
                                  "(it wins). Uncheck \"Use this API key\" to use the login.[/]")
             else:
                 self._set_status("[yellow]A Claude login is active and takes precedence over saved cloud "
@@ -3923,25 +3994,15 @@ class CredsEntryScreen(ModalScreen[bool]):
 
     # ── Mode switcher ──────────────────────────────────────────────────
 
-    @on(Button.Pressed, "#btn-creds-mode-paste")
-    def mode_paste(self) -> None:
-        self._switch_mode(self.MODE_PASTE)
+    @on(Button.Pressed, "#creds-tabs Button")
+    def mode_tab(self, event: Button.Pressed) -> None:
+        self._switch_mode(event.button.id.removeprefix("btn-creds-mode-"))
 
-    @on(Button.Pressed, "#btn-creds-mode-bedrock")
-    def mode_bedrock(self) -> None:
-        self._switch_mode(self.MODE_BEDROCK)
-
-    @on(Button.Pressed, "#btn-creds-mode-foundry")
-    def mode_foundry(self) -> None:
-        self._switch_mode(self.MODE_FOUNDRY)
-
-    @on(Button.Pressed, "#btn-creds-mode-anthropic")
-    def mode_anthropic(self) -> None:
-        self._switch_mode(self.MODE_ANTHROPIC)
-
-    @on(Button.Pressed, "#btn-creds-mode-opencode")
-    def mode_opencode(self) -> None:
-        self._switch_mode(self.MODE_OPENCODE)
+    @on(Select.Changed, "#creds-platform")
+    def platform_changed(self, event: Select.Changed) -> None:
+        value = event.select.value  # the current one: a queued event may be stale
+        if value != self.platform and self.mode in KEY_PLATFORMS:
+            self._switch_mode(value)
 
     @on(Button.Pressed, "#btn-creds-login")
     def claude_login(self) -> None:
@@ -3998,10 +4059,15 @@ class CredsEntryScreen(ModalScreen[bool]):
                 "Try again, or use one of the other methods.[/]")
 
     def _switch_mode(self, mode: str) -> None:
+        """mode: a tab ("workhome", "keys", "custom", "paste") or a platform id of the Keys/Auth tab."""
         # All mode bodies stay mounted from compose(); switching only toggles `display` and the
         # button variants. Nothing is removed or re-mounted, so a rapid click or a click right after the
         # screen opens cannot race a TextArea that is still rendering (textual KeyError text-area--gutter,
-        # NoMatches). save() reads only the pane of self.mode, so hidden fields never count.
+        # NoMatches). save() reads only the pane of self.mode (plus the ticks and the plain API keys).
+        if mode == "keys":
+            mode = self.platform
+        if mode in KEY_PLATFORMS:
+            self.platform = mode
         self.mode = mode
         try:
             self._apply_mode(mode)
@@ -4009,22 +4075,20 @@ class CredsEntryScreen(ModalScreen[bool]):
             pass
 
     def _apply_mode(self, mode: str) -> None:
-        for btn_id, btn_mode in (
-            ("#btn-creds-mode-paste",     self.MODE_PASTE),
-            ("#btn-creds-mode-anthropic", self.MODE_ANTHROPIC),
-            ("#btn-creds-mode-bedrock",   self.MODE_BEDROCK),
-            ("#btn-creds-mode-foundry",   self.MODE_FOUNDRY),
-            ("#btn-creds-mode-opencode",  self.MODE_OPENCODE),
-        ):
-            self.query_one(btn_id, Button).variant = "primary" if mode == btn_mode else "default"
-        for pane_mode, pane_id in self._PANES.items():
-            self.query_one(pane_id).display = (pane_mode == mode)
+        shown_tab = "keys" if mode in KEY_PLATFORMS else mode
+        for tab, _ in self.TABS:
+            self.query_one(f"#btn-creds-mode-{tab}", Button).variant = "primary" if tab == shown_tab else "default"
+            self.query_one(f"#creds-pane-{tab}").display = (tab == shown_tab)
+        for platform in KEY_PLATFORMS:
+            self.query_one(f"#creds-pane-{platform}").display = (platform == self.platform)
+        select = self.query_one("#creds-platform", Select)
+        if select.value != self.platform:
+            select.value = self.platform
         self._focus_later(self._FOCUS[mode])
 
-    _PANES = {"paste": "#creds-pane-paste", "anthropic": "#creds-pane-anthropic", "bedrock": "#creds-pane-bedrock",
-              "foundry": "#creds-pane-foundry", "opencode": "#creds-pane-opencode"}
-    _FOCUS = {"paste": "#creds-text", "anthropic": "#creds-anthropic-key", "bedrock": "#creds-aws-key",
-              "foundry": "#creds-foundry-url", "opencode": "#creds-oc-url"}
+    _FOCUS = {"workhome": "#use-agents-antigravity-home", "paste": "#creds-text", "anthropic": "#creds-anthropic-key",
+              "bedrock": "#creds-aws-key", "foundry": "#creds-foundry-url", "custom": "#creds-oc-url",
+              **{p: f"#creds-key-{p}" for p in KEY_ONLY_PLATFORMS}}
 
     def _focus_later(self, selector: str) -> None:
         def go() -> None:
@@ -4036,13 +4100,45 @@ class CredsEntryScreen(ModalScreen[bool]):
                 pass
         self.call_after_refresh(go)
 
+    @staticmethod
+    def _usage_box(section: str, key: str, mode: str) -> str:
+        return f"use-{section}-{key.lower().replace(' ', '-')}-{mode}"
+
+    def _compose_usage(self, section: str, title: str, rows: tuple) -> ComposeResult:
+        with Horizontal(classes="use-row"):
+            yield Label(title, classes="use-name")
+            for mode in USAGE_MODES:
+                yield Label(mode.title(), classes="use-col")
+        for key, label in rows:
+            with Horizontal(classes="use-row"):
+                yield Label(label, classes="use-name")
+                for mode in USAGE_MODES:
+                    yield Checkbox("", id=self._usage_box(section, key, mode), classes="use-col",
+                                   value=self._usage_at_open[section][key][mode])
+
     def _compose_body(self) -> ComposeResult:
+        self._usage_at_open = load_usage()
+        with Vertical(id="creds-pane-workhome", classes="creds-pane"):
+            yield from self._compose_usage("agents", "AI agent", USAGE_AGENTS)
+            yield Label("─" * 32)
+            yield from self._compose_usage("platforms", "AI platform", USAGE_PLATFORMS)
+        with Vertical(id="creds-pane-keys", classes="creds-pane"):
+            yield Label("Platform:")
+            yield Select([(label, key) for key, label in USAGE_PLATFORMS if key in KEY_PLATFORMS],
+                         value=self.platform, allow_blank=False, id="creds-platform")
+            yield Label("Save stores the platform shown. It also stores each API key typed for "
+                        "Fireworks, OpenAI, OpenRouter, Perplexity or xAI.")
+            yield from self._compose_keys()
+        with Vertical(id="creds-pane-custom", classes="creds-pane"):
+            yield from self._compose_custom()
         with Vertical(id="creds-pane-paste", classes="creds-pane"):
             yield Label(
                 "Paste shell `export` lines or KEY=VALUE pairs. Recognised "
                 "prefixes: ANTHROPIC_*, CLAUDE_*, AWS_*, AZURE_*, OPENAI_*."
             )
             yield TextArea("", id="creds-text", language=None, show_line_numbers=False)
+
+    def _compose_keys(self) -> ComposeResult:
         with Vertical(id="creds-pane-anthropic", classes="creds-pane"):
             yield Button("Claude Login", id="btn-creds-login", variant="default")
             yield Label("Claude subscription: sign in with your claude.ai account (no API key).")
@@ -4075,17 +4171,29 @@ class CredsEntryScreen(ModalScreen[bool]):
                         id="creds-foundry-url")
             yield Label("ANTHROPIC_FOUNDRY_API_KEY:")
             yield Input(placeholder="api key", id="creds-foundry-key", password=True)
-        with Vertical(id="creds-pane-opencode", classes="creds-pane"):
-            oc_url, oc_model = read_opencode_custom()
-            yield Label("OpenCode: any OpenAI-compatible endpoint. OpenCode's model 'auto' then uses it.")
-            yield Label("OpenCode model URL:")
-            yield Input(value=oc_url, placeholder="https://host/v1", id="creds-oc-url")
-            yield Label("Model name (as the endpoint calls it):")
-            yield Input(value=oc_model, placeholder="e.g. qwen3-coder", id="creds-oc-model")
-            yield Label("api_key (empty keeps the saved one; kept in ~/.maude/opencode-key):")
-            yield Input(placeholder="saved (leave empty to keep it)" if read_secret(opencode_key_file())
-                        else "api key", id="creds-oc-key", password=True)
-            yield Button("Remove OpenCode custom provider", id="btn-oc-remove", variant="default")
+        for platform, label in USAGE_PLATFORMS:
+            if platform in KEY_ONLY_PLATFORMS:
+                with Vertical(id=f"creds-pane-{platform}", classes="creds-pane"):
+                    yield Label(f"{label} API key (kept in ~/.maude/keys/{platform}). No agent uses it yet.")
+                    yield Input(placeholder="saved (leave empty to keep it)"
+                                if read_secret(platform_key_file(platform)) else "api key",
+                                id=f"creds-key-{platform}", password=True)
+
+    def _compose_custom(self) -> ComposeResult:
+        custom = load_custom()
+        yield Label("Your own endpoint. OpenCode uses an OpenAI-compatible one with a model name (model 'auto').")
+        yield Label("Type:")
+        with RadioSet(id="creds-custom-type"):
+            yield RadioButton("OpenAI-compatible", id="creds-custom-openai", value=custom["type"] == "openai")
+            yield RadioButton("Anthropic-compatible", id="creds-custom-anthropic", value=custom["type"] == "anthropic")
+        yield Label("Endpoint URL:")
+        yield Input(value=custom["url"], placeholder="https://host/v1", id="creds-oc-url")
+        yield Label("Model name (optional, as the endpoint calls it):")
+        yield Input(value=custom["model"], placeholder="e.g. qwen3-coder", id="creds-oc-model")
+        yield Label("API key (empty keeps the saved one; each type has its own):")
+        yield Input(placeholder="saved (leave empty to keep it)" if read_secret(custom_key_file(custom["type"]))
+                    else "api key", id="creds-oc-key", password=True)
+        yield Button("Remove custom endpoint", id="btn-oc-remove", variant="default")
 
     def _update_default_checkbox(self) -> None:
         """Show the Bedrock-vs-Foundry default toggle only when both
@@ -4124,9 +4232,9 @@ class CredsEntryScreen(ModalScreen[bool]):
                 self._save_anthropic()
             elif self.mode == self.MODE_BEDROCK:
                 self._save_bedrock()
-            elif self.mode == self.MODE_OPENCODE:
-                self._save_opencode()
-            else:
+            elif self.mode == self.MODE_CUSTOM:
+                self._save_custom()
+            elif self.mode == self.MODE_FOUNDRY:
                 self._save_foundry()
             # The routing checkbox, from every pane (a flip of "Default to AWS Bedrock" is never dropped; a flip
             # also switches an active Anthropic API key off), right after the pane wrote its files and before the
@@ -4138,17 +4246,13 @@ class CredsEntryScreen(ModalScreen[bool]):
             except OSError as err:
                 raise OSError(f"could not switch the default provider: {err}") from None
             try:
-                self._save_native_only()
-            except (OSError, _RestrictRefreshError) as err:
+                self._save_platform_keys()
+                self._save_usage()
+            except OSError as err:
                 # Everything above is already applied: say so, and still show the provider note.
                 if note:
                     self.app.notify(note, timeout=8)
-                if isinstance(err, _RestrictRefreshError):
-                    self._set_status(f"[bold red]Everything was saved, but the Agent column could not be refreshed "
-                                     f"(restart Maude to apply the checkbox): {err}[/]")
-                else:
-                    self._set_status(f"[bold red]The other changes were saved, but the 'Only allow Kiro.dev and "
-                                     f"Github Copilot' checkbox was not saved: {err}[/]")
+                self._set_status(f"[bold red]The other changes were saved, but not this: {err}[/]")
                 return
         except _CredsValidation:
             # The handler already populated the status label.
@@ -4163,23 +4267,26 @@ class CredsEntryScreen(ModalScreen[bool]):
             self.app.notify(note, timeout=8)  # the modal closes right away: the status line would not be seen
         self.dismiss(True)
 
-    def _save_native_only(self) -> None:
-        """Persist "Only allow Kiro.dev and Github Copilot outside the Sandbox" (outside the sandbox only) and
-        re-grey the Agent column. Runs after the active pane saved, so a failed validation saves nothing."""
-        try:
-            cb = self.query_one("#creds-native-only", Checkbox)
-        except NoMatches:
+    def _save_platform_keys(self) -> None:
+        for platform in KEY_ONLY_PLATFORMS:
+            key = self.query_one(f"#creds-key-{platform}", Input).value.strip()
+            if key:
+                try:
+                    write_secret(platform_key_file(platform), key)
+                except OSError as err:
+                    raise OSError(f"the {platform} API key: {err}") from None
+
+    def _save_usage(self) -> None:
+        """Store the Work/Home ticks, only when they differ from what the screen showed."""
+        shown = {section: {key: {mode: self.query_one("#" + self._usage_box(section, key, mode), Checkbox).value
+                                 for mode in USAGE_MODES} for key in rows}
+                 for section, rows in self._usage_at_open.items()}
+        if shown == self._usage_at_open:
             return
         s = load_settings()
-        s["native_only_approved"] = bool(cb.value)
+        s["usage"] = shown
         if not save_settings(s):
-            raise OSError("could not write ~/.maude/settings.json")
-        apply = getattr(self.app, "apply_agent_restrictions", None)
-        if callable(apply):
-            try:
-                apply()
-            except Exception as err:  # the setting itself is saved; only the refresh failed
-                raise _RestrictRefreshError(str(err) or type(err).__name__) from None
+            raise OSError("the Work/Home ticks (could not write ~/.maude/settings.json)")
 
     def _save_anthropic(self) -> None:
         if not is_native():
@@ -4194,43 +4301,63 @@ class CredsEntryScreen(ModalScreen[bool]):
             self._set_status(f"[bold red]{err}[/]")
             raise _CredsValidation() from None
 
-    def _save_opencode(self) -> None:
+    def _save_custom(self) -> None:
         url = self.query_one("#creds-oc-url", Input).value.strip()
         model = self.query_one("#creds-oc-model", Input).value.strip()
         key = self.query_one("#creds-oc-key", Input).value.strip()
+        kind = "anthropic" if self.query_one("#creds-custom-anthropic", RadioButton).value else "openai"
         if not url and not model and not key:
-            return  # nothing entered: only the checkbox above may have changed
+            return  # nothing entered: only the ticks may have changed
         err = opencode_url_error(url)
+        if not err and model and (not MODEL_ID_RE.fullmatch(model) or "#" in model):
+            err = "The model name may only hold letters, digits and . _ : / @ + -"
         if err:
             self._set_status(f"[bold red]{err}[/]")
             raise _CredsValidation()
-        if not MODEL_ID_RE.fullmatch(model) or "#" in model:
-            self._set_status("[bold red]OpenCode needs the model name the endpoint expects "
-                             "(letters, digits and . _ : / @ + -).[/]")
-            raise _CredsValidation()
         # Config first: a refused file (comments, not an object) leaves nothing half-saved. The key file follows;
         # a key left empty keeps the saved one. opencode.json refers to it as {file:~/.maude/opencode-key}.
-        try:
-            merge_opencode_config(url, model, with_key=bool(key) or bool(read_secret(opencode_key_file())))
-        except OSError as err:
-            self._set_status(f"[bold red]OpenCode config not saved: {err}[/]")
-            raise _CredsValidation() from None
+        if kind == "openai":
+            try:
+                if model:
+                    merge_opencode_config(url, model, with_key=bool(key) or bool(read_secret(opencode_key_file())))
+                else:
+                    providers = _opencode_load()[2].get("provider")
+                    if isinstance(providers, dict) and OPENCODE_PROVIDER in providers:
+                        # a new key would go to the URL that is still in opencode.json
+                        self._set_status("[bold red]OpenCode already uses a custom endpoint. Enter the model name, "
+                                         "or press Remove first.[/]")
+                        raise _CredsValidation()
+            except OSError as err:
+                self._set_status(f"[bold red]OpenCode config not saved: {err}[/]")
+                raise _CredsValidation() from None
         if key:
-            write_secret(opencode_key_file(), key)
-        if not is_native():
+            write_secret(custom_key_file(kind), key)
+        s = load_settings()
+        s["custom"] = {"type": kind, "url": url, "model": model}
+        if not save_settings(s):
+            raise OSError("could not write ~/.maude/settings.json")
+        if kind == "openai" and not model:
+            self.app.notify("Saved. OpenCode was not set up: it needs a model name.", timeout=8)
+        elif kind == "openai" and not is_native():
             self.app.notify("maude update no longer manages ~/.config/opencode/opencode.json now that it holds your "
                             "custom provider.", timeout=8)
 
     @on(Button.Pressed, "#btn-oc-remove")
-    def oc_remove(self) -> None:
+    def custom_remove(self) -> None:
         try:
-            changed = remove_opencode_custom()
+            changed = remove_opencode_custom()  # also deletes ~/.maude/opencode-key
+            remove_secret(custom_key_file("anthropic"))
+            s = load_settings()
+            if s.pop("custom", None) is not None:
+                changed = True
+                if not save_settings(s):
+                    raise OSError("could not write ~/.maude/settings.json")
         except OSError as err:
             self._set_status(f"[bold red]Could not remove: {err}[/]")
             return
         for i in ("#creds-oc-url", "#creds-oc-model", "#creds-oc-key"):
             self.query_one(i, Input).value = ""
-        self._set_status("OpenCode custom provider removed." if changed else "No OpenCode custom provider was set up.")
+        self._set_status("Custom endpoint removed." if changed else "No custom endpoint was set up.")
 
     def _save_paste(self) -> None:
         text = self.query_one("#creds-text", TextArea).text
@@ -4347,7 +4474,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                 except OSError as err:
                     raise _PartialSave(f"Bedrock is now the default, but the Anthropic API key is still switched on "
                                        f"and still in use ("
-                                       f"switch it off in the Anthropic pane): {err}") from None
+                                       f"switch it off in Keys/Auth, Anthropic): {err}") from None
                 # What apply_anthropic_key did for the active file (moved a duplicate of the saved key out of
                 # clauderc) now has to be done on the parked copy, or unticking the box would bring it back.
                 # Best effort, and never when it would leave the parked file empty (that file marks Bedrock).
@@ -4370,11 +4497,6 @@ class CredsEntryScreen(ModalScreen[bool]):
 
 class _PartialSave(OSError):
     """A Save step failed after an earlier one was applied; the message already says which."""
-    pass
-
-
-class _RestrictRefreshError(Exception):
-    """The native-only setting was saved, but apply_agent_restrictions() raised."""
     pass
 
 
@@ -6216,10 +6338,19 @@ class MaudeApp(App):
 
     #creds-body .creds-pane {
         height: auto;
+        display: none;  /* _switch_mode shows the active ones */
     }
 
-    #creds-pane-anthropic, #creds-pane-bedrock, #creds-pane-foundry, #creds-pane-opencode {
-        display: none;  /* paste is the initial mode; _switch_mode toggles these */
+    #creds-body .use-row {
+        height: 1;
+    }
+
+    #creds-body .use-name {
+        width: 18;
+    }
+
+    #creds-body Label.use-col {
+        width: 7;
     }
 
     #creds-box Checkbox {
@@ -6230,7 +6361,20 @@ class MaudeApp(App):
         width: 100%;
     }
 
-    #creds-native-only {
+    #creds-box Checkbox.use-col {
+        width: 7;
+    }
+
+    /* A table of boxes: an unticked one is empty, not an X in another colour. */
+    #creds-box Checkbox.use-col > .toggle--button {
+        color: #3a3030;
+    }
+
+    #creds-box Checkbox.use-col.-on > .toggle--button {
+        color: #72c09a;
+    }
+
+    #creds-platform, #creds-custom-type {
         margin-bottom: 1;
     }
 
@@ -6239,6 +6383,7 @@ class MaudeApp(App):
     }
 
     #creds-body Label {
+        width: 100%;  /* long notes wrap */
         color: #c09898;
         margin-top: 0;
         margin-bottom: 0;
@@ -6769,7 +6914,7 @@ class MaudeApp(App):
             return
         # Refuse to launch without credentials — pop the entry modal first.
         if not check_credentials():
-            self.push_screen(CredsEntryScreen(), self._on_creds_for_web)
+            self.push_screen(CredsEntryScreen("anthropic"), self._on_creds_for_web)
             return
         self._start_kanna()
 
@@ -7034,7 +7179,7 @@ class MaudeApp(App):
         sandbox with native_only_approved on, every agent except Kiro CLI and GitHub Copilot CLI is greyed out
         (disabled, not hidden); if the selected agent is one of them the selection moves to Kiro CLI for this
         session (the saved choice is not overwritten). Turning it off enables everything and goes back to the
-        saved agent. Inside the sandbox it changes nothing. The Settings screen calls this after save_settings()."""
+        saved agent. Inside the sandbox it changes nothing. Settings no longer has a control for this key."""
         self._settings = load_settings()
         for a, b in zip(AGENTS, self.query_one("#agent-select", RadioSet).query(RadioButton)):
             b.disabled = not agent_allowed(a, self._settings)
@@ -7121,7 +7266,7 @@ class MaudeApp(App):
         if gate:  # Windows/macOS: only when claude itself says "not logged in" (see creds_gate_decision)
             self._pending_project = path
             self._pending_fresh = fresh
-            self.push_screen(CredsEntryScreen(), self._on_creds_for_project)
+            self.push_screen(CredsEntryScreen("anthropic"), self._on_creds_for_project)
             return
         self._launch_project_now(path, fresh=fresh)
 

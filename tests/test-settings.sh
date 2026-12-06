@@ -35,7 +35,9 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "merge_opencode_config", "remove_opencode_custom", "KEY_AGENTS",
         "OPENCODE_PREV_MODEL_SETTING", "replace_retry", "bedrock_parked_state", "has_backend_selector",
         "claude_env_from", "plat_claude_env", "plat_tool_env",
-        "drop_parked_key_dup", "_PARKED_ENV_VARS", "_AMBIENT_ENV_VAR", "_load_ambient_snapshot", "_AMBIENT_AT_START", "parked_env_to_drop", "_DUMMY_API_KEY", "_BEDROCK_PROFILE_RE", "AWS_CONFIG_PATH", "credentials_configured", "NATIVE_CRED_ENV"}
+        "drop_parked_key_dup", "_PARKED_ENV_VARS", "_AMBIENT_ENV_VAR", "_load_ambient_snapshot", "_AMBIENT_AT_START", "parked_env_to_drop", "_DUMMY_API_KEY", "_BEDROCK_PROFILE_RE", "AWS_CONFIG_PATH", "credentials_configured", "NATIVE_CRED_ENV",
+        "AGENTS", "USAGE_MODES", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "usage_defaults", "load_usage",
+        "agent_allowed_in", "platform_allowed_in", "CUSTOM_TYPES", "load_custom"}
 
 def load(platform, login=False):
     ns = {"os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time,
@@ -54,7 +56,7 @@ def mode(p):
     return oct(p.stat().st_mode & 0o777)
 
 home = Path(os.environ["HOME"])
-for v in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_BEDROCK"):
+for v in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_FOUNDRY_API_KEY"):
     os.environ.pop(v, None)
 sj = home / ".maude" / "settings.json"
 akey = home / ".maude" / "anthropic-key"
@@ -422,6 +424,29 @@ for url, ok in (("https://h.example/v1", True), ("https://h.example:8443/v1", Tr
                 ("https://h.example/{env:X}", False), ("https://h.example/v1 x", False), ("https://h.example:99999999/v1", False),
                 ("javascript:alert(1)", False), ("https://h.example/'v1", False)):
     check(f"url.{url or 'empty'}", (e(url) == "") == ok, e(url))
+# ── Settings > Work/Home: defaults, merge, corrupt values ──
+reset()
+ns = load("linux")
+d = ns["load_usage"]()
+ticked = lambda sec, mode: sorted(k for k, v in d[sec].items() if v[mode])
+check("usage.agents.home", ticked("agents", "home") == ["Antigravity", "Claude Code", "Codex", "Crush", "Grok CLI", "OpenCode"], ticked("agents", "home"))
+check("usage.agents.work", ticked("agents", "work") == ["GitHub Copilot CLI", "Kiro CLI"], ticked("agents", "work"))
+check("usage.platforms.home", ticked("platforms", "home") == ["anthropic", "custom", "fireworks", "openai", "openrouter", "perplexity", "xai"], ticked("platforms", "home"))
+check("usage.platforms.work", ticked("platforms", "work") == ["bedrock", "foundry"], ticked("platforms", "work"))
+check("usage.rows_cover_agents", set(ns["AGENTS"]) == set(d["agents"]))
+check("usage.allowed_in", ns["agent_allowed_in"]("work", "Kiro CLI", d) and not ns["agent_allowed_in"]("home", "Kiro CLI", d)
+      and ns["platform_allowed_in"]("home", "xai", d) and not ns["platform_allowed_in"]("work", "xai", d)
+      and not ns["agent_allowed_in"]("home", "nope", d) and not ns["platform_allowed_in"]("play", "xai", d))
+m = ns["load_usage"]({"usage": {"agents": {"Codex": {"work": True, "home": "no"}, "nope": {"home": True}, "Crush": 3},
+                                "platforms": []}})
+check("usage.merge", m["agents"]["Codex"] == {"home": True, "work": True} and "nope" not in m["agents"]
+      and m["agents"]["Crush"] == {"home": True, "work": False} and m["platforms"] == ns["usage_defaults"]()["platforms"], m)
+for i, bad in enumerate(('{"usage": 5}', "not json", "[1]", '{"usage": {"agents": null}}')):
+    sj.parent.mkdir(exist_ok=True); sj.write_text(bad)
+    check(f"usage.corrupt{i}", ns["load_usage"]() == ns["usage_defaults"]())
+sj.write_text('{"custom": {"type": "x", "url": 5, "model": "m"}}')
+check("custom.corrupt", ns["load_custom"]() == {"type": "openai", "url": "", "model": "m"}, ns["load_custom"]())
+reset()
 PY
 
 out=$(HOME="$d/home" USERPROFILE="$d/home" python3 -I "$d/run.py" "$MAUDE_PY" 2>&1) || { echo "$out" | tail -20; assert_eq "harness ran" "ok" "crashed"; }

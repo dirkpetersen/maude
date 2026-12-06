@@ -52,6 +52,14 @@ async def wait_table(pilot, rows=1, timeout=5.0):
     return table
 
 
+async def press_platform(pilot, scr, platform):
+    """Show a platform of the Keys/Auth tab: press the tab, then pick it in the selector."""
+    (await wait_query(pilot, lambda: scr, "#btn-creds-mode-keys")).press(); await pilot.pause()
+    await wait_until(pilot, lambda: scr.query_one("#creds-pane-keys").display)
+    scr.query_one("#creds-platform").value = platform
+    await wait_until(pilot, lambda: scr.mode == platform and scr.query_one("#creds-pane-" + platform).display)
+
+
 LIGHT = Path(__file__).resolve().parent.parent / "light"
 sys.path.insert(0, str(LIGHT))
 d = tempfile.mkdtemp()
@@ -81,6 +89,7 @@ try:
     assert maude.HAS_SANDBOX is True
     if os.name != "nt":                      # Linux: force Windows mode for the checks below
         maude.IS_WIN, maude.mx = True, mx
+        maude.NATIVE = True  # agent_allowed() reads it, and Linux sets it False at import
         maude.PROJECTS_DIR = share / "Projects"
     assert maude.IS_WIN and Path(maude.PROJECTS_DIR).name == "Projects", maude.PROJECTS_DIR
     proj = Path(maude.PROJECTS_DIR) / "demo"  # realpath()ed on Windows (8.3 temp names)
@@ -642,8 +651,8 @@ try:
             await wait_ui_ready(pilot, app.screen)
             await pilot.pause()  # let the first render settle (a click within milliseconds of opening is not a human click)
             # slow CI runners: children can mount after the screen is pushed
-            (await wait_query(pilot, lambda: app.screen, "#btn-creds-mode-foundry")).press(); await pilot.pause(); await pilot.pause()
-            await wait_until(pilot, lambda: app.screen.query_one("#creds-pane-foundry").display)
+            await wait_ui_ready(pilot, app.screen)
+            await press_platform(pilot, app.screen, "foundry")
             (await wait_query(pilot, lambda: app.screen, "#creds-foundry-url")).value = "https://u.example/anthropic"
             (await wait_query(pilot, lambda: app.screen, "#creds-foundry-key")).value = "kk"
             (await wait_query(pilot, lambda: app.screen, "#btn-creds-save")).press(); await pilot.pause(); await pilot.pause()
@@ -754,22 +763,23 @@ try:
             scr = app.screen
             assert isinstance(scr, maude.CredsEntryScreen)
             await wait_ui_ready(pilot, scr)
-            for b in ("#btn-creds-mode-foundry", "#btn-creds-mode-bedrock", "#btn-creds-mode-paste", "#btn-creds-cancel"):
+            tabs = ("workhome", "keys", "custom", "paste")
+            for b in [f"#btn-creds-mode-{t}" for t in tabs] + ["#btn-creds-cancel"]:
                 await wait_query(pilot, lambda: scr, b)  # all children mounted before the rapid presses
             calls = []
             real_switch = scr._switch_mode
             scr._switch_mode = lambda m: (calls.append(m), real_switch(m))[1]
             for _ in range(6):
-                for b in ("#btn-creds-mode-foundry", "#btn-creds-mode-bedrock", "#btn-creds-mode-paste", "#btn-creds-mode-foundry"):
-                    scr.query_one(b).press()  # no pause between presses
+                for t in ("keys", "custom", "paste", "keys"):
+                    scr.query_one(f"#btn-creds-mode-{t}").press()  # no pause between presses
             # (the buttons' own message pumps run concurrently, so which press lands last is not fixed)
-            body = {"paste": "#creds-text", "bedrock": "#creds-aws-key", "foundry": "#creds-foundry-url"}
-            panes = {"paste": "#creds-pane-paste", "bedrock": "#creds-pane-bedrock", "foundry": "#creds-pane-foundry"}
-            one_visible = lambda: all(scr.query_one(pid).display == (m == scr.mode) for m, pid in panes.items())
+            body = ("#creds-text", "#creds-aws-key", "#creds-foundry-url", "#creds-oc-url")
+            shown = lambda: "keys" if scr.mode in maude.KEY_PLATFORMS else scr.mode
+            one_visible = lambda: all(scr.query_one(f"#creds-pane-{t}").display == (t == shown()) for t in tabs)
             await wait_until(pilot, lambda: len(calls) >= 24, timeout=10.0)  # every queued press handled
             await pilot.pause()
             assert len(calls) >= 24, len(calls)
-            assert all(len(scr.query(sel)) == 1 for sel in body.values()), "all mode bodies stay mounted"
+            assert all(len(scr.query(sel)) == 1 for sel in body), "all mode bodies stay mounted"
             assert one_visible(), "exactly one mode body visible"
             scr.query_one("#btn-creds-cancel").press(); await pilot.pause()
             await wait_until(pilot, lambda: len(app.screen_stack) == 1)
@@ -795,11 +805,9 @@ try:
             assert isinstance(scr, maude.CredsEntryScreen)
             await wait_ui_ready(pilot, scr)
             await pilot.pause()
-            await wait_query(pilot, lambda: scr, "#btn-creds-mode-foundry")
             (await wait_query(pilot, lambda: scr, "#creds-text")).text = "export ANTHROPIC_API_KEY=sk-ant-hidden-pane\n"
             (await wait_query(pilot, lambda: scr, "#creds-aws-key")).value = "AKIAHIDDENPANE"
-            scr.query_one("#btn-creds-mode-foundry").press(); await pilot.pause(); await pilot.pause()
-            await wait_until(pilot, lambda: not scr.query_one("#creds-pane-paste").display)
+            await press_platform(pilot, scr, "foundry")
             assert not scr.query_one("#creds-pane-paste").display
             (await wait_query(pilot, lambda: scr, "#creds-foundry-url")).value = "https://v.example/anthropic"
             (await wait_query(pilot, lambda: scr, "#creds-foundry-key")).value = "fk"
@@ -817,7 +825,7 @@ try:
     assert not (home / ".aws" / "credentials").exists() or "HIDDENPANE" not in (home / ".aws" / "credentials").read_text()
     rc_file.unlink()
     # Settings screen (formerly Set Creds): label, native-only checkbox (persisted + re-greys the Agent column),
-    # Anthropic pane (key active/inactive), OpenCode pane, and nothing from hidden panes is saved.
+    # Anthropic pane (key active/inactive), Custom tab, and nothing from hidden panes is saved.
     from textual.widgets import RadioButton, Checkbox, Button
     oc_cfg = home / ".config" / "opencode" / "opencode.json"
     oc_cfg.parent.mkdir(parents=True)
@@ -839,12 +847,18 @@ try:
         return app.screen
 
     async def press_mode(pilot, scr, mode):
-        (await wait_query(pilot, lambda: scr, "#btn-creds-mode-" + mode)).press(); await pilot.pause()
-        await wait_until(pilot, lambda: scr.query_one("#creds-pane-" + mode).display)
-        for m in ("paste", "anthropic", "bedrock", "foundry", "opencode"):
-            assert scr.query_one("#creds-pane-" + m).display == (m == mode), (m, mode)
+        if mode in maude.KEY_PLATFORMS:
+            await press_platform(pilot, scr, mode)
+        else:
+            (await wait_query(pilot, lambda: scr, "#btn-creds-mode-" + mode)).press(); await pilot.pause()
+            await wait_until(pilot, lambda: scr.query_one("#creds-pane-" + mode).display)
+        shown = "keys" if mode in maude.KEY_PLATFORMS else mode
+        for t in ("workhome", "keys", "custom", "paste"):
+            assert scr.query_one("#creds-pane-" + t).display == (t == shown), (t, mode)
+        for m in maude.KEY_PLATFORMS:
+            assert scr.query_one("#creds-pane-" + m).display == (m == scr.platform), (m, mode)
         # the screen moves focus to the pane's first field after the refresh: let that settle before the test focuses things
-        await wait_until(pilot, lambda: scr.focused is not None and "#" + scr.focused.id == scr._FOCUS[mode])
+        await wait_until(pilot, lambda: scr.focused is not None and "#" + str(scr.focused.id) == scr._FOCUS[mode])
 
     async def save_and_close(pilot, scr):
         scr.query_one("#btn-creds-save").press(); await pilot.pause()
@@ -860,23 +874,39 @@ try:
             app = pilot.app
             scr = await open_settings(pilot)
             assert str((await wait_query(pilot, lambda: scr, "#creds-title")).render()) == "Settings"
-            cb = await wait_query(pilot, lambda: scr, "#creds-native-only")  # visible above the mode buttons, whatever pane
-            assert cb.value is True and "Only allow Kiro.dev and Github Copilot outside the Sandbox" in str(cb.label), cb.label
-            assert cb.region.height == 1 and scr.query_one("#creds-native-only").region.y < scr.query_one("#creds-tabs").region.y
-            assert len(disabled(app)) == len(maude.AGENTS) - 2, disabled(app)
-            # Anthropic pane: Claude Login button inside it, masked key field, "Use this API key" unchecked
+            # Work/Home is the first tab and is selected; 8 agents + 9 platforms with the default ticks
+            assert [str(b.label) for b in scr.query_one("#creds-tabs").query(Button)] == ["Work/Home", "Keys/Auth", "Custom", "Paste"]
+            assert scr.mode == "workhome" and scr.query_one("#creds-pane-workhome").display
+            assert len(scr.query("#creds-native-only")) == 0
+            assert len(scr.query("#creds-pane-workhome Checkbox")) == 34
+            tick = lambda sec, key, mode: scr.query_one("#" + scr._usage_box(sec, key, mode), Checkbox)
+            for sec, rows in (("agents", maude.USAGE_AGENTS), ("platforms", maude.USAGE_PLATFORMS)):
+                assert len(rows) == (8 if sec == "agents" else 9)
+                for key, _ in rows:
+                    work = key in maude.USAGE_WORK_BY_DEFAULT[sec]
+                    assert (tick(sec, key, "home").value, tick(sec, key, "work").value) == (not work, work), (sec, key)
+            # Save with nothing changed writes no "usage"
+            await save_and_close(pilot, scr)
+            assert "usage" not in maude.load_settings()
+            scr = await open_settings(pilot)
+            # Anthropic: Claude Login button, masked key field, "Use this API key" unchecked
             await press_mode(pilot, scr, "anthropic")
             assert str(scr.query_one("#btn-creds-login", Button).label) == "Claude Login"
             assert scr.query_one("#creds-anthropic-key").password is True
             assert scr.query_one("#creds-anthropic-use", Checkbox).value is False
             assert "even if you are logged in" in str(scr.query_one("#creds-pane-anthropic").query("Label").last().render())
+            await press_mode(pilot, scr, "custom")
+            for i in ("#creds-custom-type", "#creds-oc-url", "#creds-oc-model", "#creds-oc-key"):
+                assert scr.query_one(i).region.height > 0, i
             assert scr.query_one("#creds-oc-key").password is True
             # M3: Save with nothing changed in the Anthropic pane touches no key file
-            scr.query_one("#btn-creds-save").press(); await pilot.pause()
-            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            await press_mode(pilot, scr, "anthropic")
+            await save_and_close(pilot, scr)
             assert not akey_file.exists() and not rc_file.exists(), "an unchanged Anthropic pane must not write"
             scr = await open_settings(pilot)
-            cb = scr.query_one("#creds-native-only", Checkbox)
+            tick = lambda sec, key, mode: scr.query_one("#" + scr._usage_box(sec, key, mode), Checkbox)
+            tick("agents", "Kiro CLI", "home").value = True
+            tick("platforms", "bedrock", "work").value = False
             await press_mode(pilot, scr, "anthropic")
             # text typed in panes that are not the active mode is never saved
             (await wait_query(pilot, lambda: scr, "#creds-oc-url")).value = "https://hidden.example/v1"
@@ -885,12 +915,22 @@ try:
             scr.query_one("#creds-text").text = "export ANTHROPIC_API_KEY=sk-ant-hidden-paste\n"
             scr.query_one("#creds-anthropic-key").value = "sk-ant-test1"
             scr.query_one("#creds-anthropic-use", Checkbox).value = True
-            cb.value = False                                   # native-only off
+            # ... except the plain API keys: every typed one is saved
+            scr.query_one("#creds-key-openai").value = "sk-oa-1"
+            scr.query_one("#creds-key-xai").value = "xai-1"
             await save_and_close(pilot, scr)
-            await wait_until(pilot, lambda: disabled(app) == [])
-            assert disabled(app) == [], disabled(app)          # apply_agent_restrictions() ran: everything enabled
+        keys = home / ".maude" / "keys"
+        assert (keys / "openai").read_text() == "sk-oa-1" and (keys / "xai").read_text() == "xai-1"
+        assert sorted(f.name for f in keys.iterdir()) == ["openai", "xai"]
+        if os.name == "posix":
+            assert keys.stat().st_mode & 0o777 == 0o700 and (keys / "openai").stat().st_mode & 0o777 == 0o600
+        u = maude.load_usage()
+        assert u["agents"]["Kiro CLI"] == {"home": True, "work": True} and u["platforms"]["bedrock"] == {"home": False, "work": False}
+        assert "sk-oa-1" not in settings_file.read_text()
+        assert maude.load_settings()["native_only_approved"] is True, "the old restriction key stays"
+        maude.save_settings({**maude.load_settings(), "native_only_approved": False})
         sj = settings_file.read_text()
-        assert maude.load_settings()["native_only_approved"] is False and maude.load_settings()["anthropic_key_active"] is True, sj
+        assert maude.load_settings()["anthropic_key_active"] is True, sj
         assert akey_file.read_text() == "sk-ant-test1" and "sk-ant-test1" not in sj, "the key lives in its own file"
         assert not rc_file.exists(), "natively the active key is injected, never written to the clauderc"
         assert not any(s in sj + akey_file.read_text() + oc_cfg.read_text() for s in
@@ -901,7 +941,7 @@ try:
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             app = pilot.app
             scr = await open_settings(pilot)
-            assert scr.query_one("#creds-native-only", Checkbox).value is False
+            assert scr.query_one("#use-agents-kiro-cli-home", Checkbox).value is True  # the saved tick is shown
             await press_mode(pilot, scr, "anthropic")
             use = scr.query_one("#creds-anthropic-use", Checkbox)
             assert use.value is True and scr.query_one("#creds-anthropic-key").value == ""  # the key is never shown
@@ -918,7 +958,7 @@ try:
             await save_and_close(pilot, scr)
             assert maude.plat_claude_env().get("ANTHROPIC_API_KEY") == "sk-ant-test1", maude.plat_claude_env()
             scr = await open_settings(pilot)
-            await press_mode(pilot, scr, "opencode")
+            await press_mode(pilot, scr, "custom")
             scr.query_one("#creds-oc-model").value = "qwen3-coder"
             scr.query_one("#creds-oc-key").value = "oc-secret"
             for bad in ("ftp://nope", "http://h.example/v1", "https://u:p@h.example/v1", "https://h.example/{env:X}"):
@@ -935,10 +975,35 @@ try:
             await wait_until(pilot, lambda: str(scr.query_one("#creds-status").render()) != "")
             assert isinstance(app.screen, maude.CredsEntryScreen) and not okey_file.exists() and "maude-custom" not in oc_cfg.read_text()
             scr.query_one("#creds-oc-model").value = "qwen3-coder"
-            scr.query_one("#creds-native-only", Checkbox).value = True
             await save_and_close(pilot, scr)
-            await wait_until(pilot, lambda: len(disabled(app)) == len(maude.AGENTS) - 2)
-            assert len(disabled(app)) == len(maude.AGENTS) - 2, disabled(app)  # checked again: greyed out again
+        assert maude.load_settings()["custom"] == {"type": "openai", "url": "https://llm.example/v1", "model": "qwen3-coder"}
+        # Anthropic type: stored only, own key file, opencode.json and opencode-key untouched
+        oc_before = oc_cfg.read_text()
+        async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
+            scr = await open_settings(pilot)
+            await press_mode(pilot, scr, "custom")
+            scr.query_one("#creds-custom-anthropic", RadioButton).value = True
+            scr.query_one("#creds-oc-url").value = "https://ant.example/v1"
+            scr.query_one("#creds-oc-model").value = ""
+            scr.query_one("#creds-oc-key").value = "ant-custom-key"
+            await save_and_close(pilot, scr)
+            # OpenAI type without a model while OpenCode has a provider: refused, the old key stays
+            scr = await open_settings(pilot)
+            await press_mode(pilot, scr, "custom")
+            assert scr.query_one("#creds-custom-anthropic", RadioButton).value
+            assert scr.query_one("#creds-oc-url").value == "https://ant.example/v1"
+            scr.query_one("#creds-custom-openai", RadioButton).value = True
+            scr.query_one("#creds-oc-key").value = "must-not-be-stored"
+            scr.query_one("#btn-creds-save").press(); await pilot.pause()
+            await wait_until(pilot, lambda: "Remove first" in str(scr.query_one("#creds-status").render()))
+            assert "Remove first" in str(scr.query_one("#creds-status").render())
+            scr.query_one("#btn-creds-cancel").press(); await pilot.pause()
+            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+        akc = home / ".maude" / "keys" / "custom-anthropic"
+        assert akc.read_text() == "ant-custom-key" and oc_cfg.read_text() == oc_before
+        assert maude.load_settings()["custom"] == {"type": "anthropic", "url": "https://ant.example/v1", "model": ""}
+        akc.unlink()
+        maude.save_settings({**maude.load_settings(), "custom": {"type": "openai", "url": "https://llm.example/v1", "model": "qwen3-coder"}})
         assert okey_file.read_text() == "oc-secret" and not rc_file.exists()
         # A commented opencode.json is refused with a message, the key file is not written, and nothing is half-saved
         keep = oc_cfg.read_text()
@@ -947,7 +1012,7 @@ try:
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             app = pilot.app
             scr = await open_settings(pilot)
-            await press_mode(pilot, scr, "opencode")
+            await press_mode(pilot, scr, "custom")
             scr.query_one("#creds-oc-url").value = "https://llm.example/v1"
             scr.query_one("#creds-oc-model").value = "m"
             scr.query_one("#creds-oc-key").value = "oc-secret2"
@@ -963,7 +1028,7 @@ try:
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             app = pilot.app
             scr = await open_settings(pilot)
-            await press_mode(pilot, scr, "opencode")
+            await press_mode(pilot, scr, "custom")
             assert scr.query_one("#creds-oc-url").value == "https://llm.example/v1" and scr.query_one("#creds-oc-model").value == "qwen3-coder"
             scr.query_one("#btn-oc-remove").press(); await pilot.pause(); await pilot.pause()
             await wait_until(pilot, lambda: not okey_file.exists())
@@ -981,21 +1046,23 @@ try:
                 app = pilot.app
                 scr = await open_settings(pilot)
                 body = scr.query_one("#creds-body")
-                for tab in ("paste", "anthropic", "bedrock", "foundry", "opencode"):
-                    b = scr.query_one("#btn-creds-mode-" + tab)
+                for tab in ("workhome", "custom", "paste") + maude.KEY_PLATFORMS:
+                    b = scr.query_one("#btn-creds-mode-" + ("keys" if tab in maude.KEY_PLATFORMS else tab))
                     assert b.region.x >= 0 and b.region.right <= size[0] and b.region.bottom <= size[1], (size, tab, b.region)
                     await press_mode(pilot, scr, tab)
-                    widgets = list(scr.query_one("#creds-pane-" + tab).query("Input, TextArea, Button, Checkbox"))
+                    widgets = list(scr.query_one("#creds-pane-" + tab).query("Input, TextArea, Button, Checkbox, RadioSet"))
+                    if tab in maude.KEY_PLATFORMS:
+                        widgets.append(scr.query_one("#creds-platform"))
                     assert widgets, tab
                     for w in widgets:
                         w.focus()
                         ok = await wait_until(pilot, lambda: scr.focused is w and w.region.height > 0 and w.region.overlaps(body.region))
                         assert ok, (size, tab, w.id, w.region, body.region, body.scroll_y, body.max_scroll_y, body.virtual_size, scr.focused)
-                    first = next(w for w in widgets if w.id in ("creds-text", "creds-anthropic-key", "creds-aws-key", "creds-foundry-url", "creds-oc-url"))
+                    first = scr.query_one(scr._FOCUS[tab])
                     first.focus()
                     if tab != "paste":  # the paste area is taller than the body at 24 rows: it scrolls
                         assert await wait_until(pilot, lambda: body.region.contains_region(first.region)), (size, tab, first.region, body.region)
-                for sel in ("#creds-native-only", "#btn-creds-save", "#btn-creds-cancel"):
+                for sel in ("#btn-creds-save", "#btn-creds-cancel"):
                     w = scr.query_one(sel); w.focus(); await pilot.pause()
                     assert w.region.height > 0 and w.region.bottom <= size[1] and w.region.right <= size[0], (size, sel, w.region)
                 st = scr.query_one("#creds-status")
@@ -1016,7 +1083,7 @@ try:
     assert mc["npm"] == "@ai-sdk/openai-compatible" and mc["options"] == {"baseURL": "https://llm.example/v1", "apiKey": "{file:~/.maude/opencode-key}"}, mc
     assert "qwen3-coder" in mc["models"] and "oc-secret" not in oc_cfg.read_text()
     assert (oc_cfg.parent / "opencode.json.maude-bak").is_file()
-    assert (home / ".maude" / "opencode-key").read_text() == "oc-secret" and maude.load_settings()["native_only_approved"] is True
+    assert (home / ".maude" / "opencode-key").read_text() == "oc-secret"
     (home / ".maude" / "opencode-key").unlink(); (home / ".maude" / "anthropic-key").unlink()
     # "Default to AWS Bedrock": only a flip of the box during this Save parks clauderc and switches the key off
     inactive_file = home / ".maude" / "clauderc.inactive"
@@ -1090,7 +1157,7 @@ try:
                 scr = app.screen
                 await wait_query(pilot, lambda: scr, "#btn-creds-save")
                 await wait_ui_ready(pilot, scr)
-                assert len(scr.query("#creds-native-only")) == 0, "no native-only checkbox in the sandbox"
+                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 34
                 await press_mode(pilot, scr, "anthropic")
                 key, use = scr.query_one("#creds-anthropic-key"), scr.query_one("#creds-anthropic-use", Checkbox)
                 assert key.disabled and use.disabled and use.value is False, (key.disabled, use.disabled, use.value)
@@ -1153,6 +1220,7 @@ try:
                               "paste_foundry": "export CLAUDE_CODE_USE_FOUNDRY=1\nexport ANTHROPIC_FOUNDRY_BASE_URL=https://p.example/anthropic\nexport ANTHROPIC_FOUNDRY_API_KEY=pk\n",
                               "paste_other": "export OPENAI_API_KEY=oa\n", "paste_key": "export ANTHROPIC_API_KEY=sk-ant-pasted\n"}
                     if mode in pastes:
+                        await press_mode(pilot, scr, "paste")
                         scr.query_one("#creds-text").text = pastes[mode]
                     elif mode == "bedrock":
                         await press_mode(pilot, scr, "bedrock")
@@ -1237,6 +1305,7 @@ try:
                 await wait_until(pilot, lambda: cb.display and cb.value is expect_checked)
                 assert cb.value is expect_checked and scr._parked_at_open is expect_parked_at_open, (active_vals, cb.value, scr._parked_at_open)
                 if paste:
+                    await press_mode(pilot, scr, "paste")
                     scr.query_one("#creds-text").text = paste
                 await save_and_close(pilot, scr)
             after = (rc_file.read_text(), inactive_file.read_text(), {k: os.environ.get(k) for k in flags})
@@ -1268,17 +1337,17 @@ try:
             assert any("Bedrock is the default; the API key is saved but not in use" in n.message for n in app._notifications), list(app._notifications)
         assert inactive_file.exists() and not rc_file.exists(), "the flip from the Anthropic pane was dropped"
         assert maude.load_settings().get("anthropic_key_active") is False and (home / ".maude" / "anthropic-key").read_text() == "sk-ant-flip"
-        # flip on the OpenCode pane: parked (box checked) -> untick it, Save with empty OpenCode fields -> restored
+        # flip on the Custom tab: parked (box checked) -> untick it, Save with empty OpenCode fields -> restored
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             scr = await open_settings(pilot)
             cb = await wait_query(pilot, lambda: scr, "#creds-default-bedrock")
             await wait_until(pilot, lambda: cb.display and cb.value is True)
-            await press_mode(pilot, scr, "opencode")
+            await press_mode(pilot, scr, "custom")
             for i in ("#creds-oc-url", "#creds-oc-model", "#creds-oc-key"):
                 scr.query_one(i).value = ""
             cb.value = False
             await save_and_close(pilot, scr)
-        assert rc_file.exists() and not inactive_file.exists(), "the flip from the OpenCode pane was dropped"
+        assert rc_file.exists() and not inactive_file.exists(), "the flip from the Custom tab was dropped"
         assert "CLAUDE_CODE_USE_FOUNDRY" in rc_file.read_text()
         # The same flips with the sandbox flags (paths under ~/.azure; only this screen runs as the sandbox)
         azure = home / ".azure"
@@ -1318,9 +1387,9 @@ try:
                     maude.IS_WIN = True
 
         await sandbox_flip("anthropic", True)
-        await sandbox_flip("opencode", True)
+        await sandbox_flip("custom", True)
         await sandbox_flip("anthropic", False)
-        await sandbox_flip("opencode", False)
+        await sandbox_flip("custom", False)
         # L1: the park fails after the box was flipped to Bedrock -> the Anthropic key must stay ON, error shown
         for f in (rc_file, inactive_file):
             if f.exists():
@@ -1448,33 +1517,15 @@ try:
                 cb = await wait_query(pilot, lambda: scr, "#creds-default-bedrock")
                 await wait_until(pilot, lambda: cb.display)
                 cb.value = True
+                scr.query_one("#use-agents-codex-work", Checkbox).value = True
                 scr.query_one("#btn-creds-save").press(); await pilot.pause()
                 await wait_until(pilot, lambda: "were saved" in str(scr.query_one("#creds-status").render()))
                 st = str(scr.query_one("#creds-status").render())
-                assert "other changes were saved" in st and "checkbox was not" in st, st
+                assert "other changes were saved" in st and "Work/Home ticks" in st, st
                 assert inactive_file.exists() and not rc_file.exists(), "the Bedrock flip should have been applied"
                 assert len(pilot.app.screen_stack) == 2
         finally:
             maude.save_settings = real_save
-        # N5: the setting is saved but apply_agent_restrictions() raises -> its own message
-        for f in (rc_file, inactive_file):
-            if f.exists():
-                f.unlink()
-        real_apply_r = maude.MaudeApp.apply_agent_restrictions
-
-        def failing_restrictions(self):
-            raise RuntimeError("boom-refresh")
-        maude.MaudeApp.apply_agent_restrictions = failing_restrictions
-        try:
-            async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
-                scr = await open_settings(pilot)
-                scr.query_one("#btn-creds-save").press(); await pilot.pause()
-                await wait_until(pilot, lambda: "boom-refresh" in str(scr.query_one("#creds-status").render()))
-                st = str(scr.query_one("#creds-status").render())
-                assert "could not be refreshed" in st and "checkbox was not saved" not in st, st
-                assert len(pilot.app.screen_stack) == 2
-        finally:
-            maude.MaudeApp.apply_agent_restrictions = real_apply_r
     saved_env = dict(os.environ)
     try:
         asyncio.run(check_unflipped_and_flip_panes())
