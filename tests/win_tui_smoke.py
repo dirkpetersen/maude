@@ -60,6 +60,10 @@ async def press_platform(pilot, scr, platform):
     await wait_until(pilot, lambda: scr.mode == platform and scr.query_one("#creds-pane-" + platform).display)
 
 
+for _k in [k for k in os.environ if k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "AWS_", "AZURE_", "OPENAI_", "XAI_", "OPENROUTER_",
+                                                 "FIREWORKS_", "PERPLEXITY_"))]:
+    del os.environ[_k]   # a developer's own keys must not leak into the checks
+
 LIGHT = Path(__file__).resolve().parent.parent / "light"
 sys.path.insert(0, str(LIGHT))
 d = tempfile.mkdtemp()
@@ -695,7 +699,7 @@ try:
         maude._claude_mcp("get", "x", capture=True)
     finally:
         subprocess.run = real_run
-    assert mcp and mcp[0][1]["ANTHROPIC_FOUNDRY_API_KEY"] == "kk", mcp
+    assert mcp and isinstance(mcp[0][1], dict) and not [k for k in mcp[0][1] if k.startswith(("ANTHROPIC_FOUNDRY", "AWS_ACCESS"))], mcp   # claude mcp needs no platform key
     # No saved credentials: the child env is None (inherit), as before.
     rc_file.unlink()
     assert maude._child_env() is None
@@ -1776,6 +1780,64 @@ try:
         asyncio.run(check_tags())
     finally:
         maude.have_claude_login = real_login
+    maude.save_settings(dict(MARK)); maude.save_tool("Claude Code")
+    # Review blocker: after `t` (Work -> Home) the snapped choice is saved, so Open launches (no endless "not allowed" notice).
+    maude.save_settings({**MARK, "usage": {"agents": {"Claude Code": {"home": True, "work": True}}}})
+    maude.write_clauderc({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
+                          "ANTHROPIC_FOUNDRY_API_KEY": "kk"})
+    maude.save_project(proj, tag="work", agent="Claude Code", provider="foundry", model="opus")
+    maude.creds_gate_precheck = lambda: False
+    async def check_t_then_open():
+        opened = []
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            app = pilot.app
+            table = await wait_table(pilot, 2)
+            app._launch_project_now = lambda path, fresh=None: opened.append(path)
+            app._select_project(proj)
+            await wait_until(pilot, lambda: app._selected_project() == proj and app._provider == "foundry")
+            assert app._provider == "foundry" and app._tag == "work", (app._provider, app._tag)
+            await pilot.press("t")
+            await wait_until(pilot, lambda: isinstance(app.screen, maude.HomeWorkScreen))
+            (await wait_query(pilot, lambda: app.screen, "#btn-home")).press()
+            await wait_until(pilot, lambda: maude.project_tag(proj) == "home")
+            await wait_until(pilot, lambda: maude.load_projects()[maude._project_key(proj)].get("provider") == "login")
+            rec = maude.load_projects()[maude._project_key(proj)]
+            assert rec["provider"] == "login" and rec["agent"] == "Claude Code", rec          # the snapped choice is stored
+            app._launch_project(proj)
+            await wait_until(pilot, lambda: opened)
+            assert opened == [proj] and len(app.screen_stack) == 1, (opened, app.screen_stack)   # Open launches
+            # a Settings tick change snaps and stores the same way
+            maude.save_settings({**maude.load_settings(), "usage": {"agents": {"Claude Code": {"home": True, "work": True}},
+                                                                      "platforms": {"anthropic": {"home": False, "work": True}}}})
+            opened.clear()
+            app.apply_policy()
+            await wait_until(pilot, lambda: not maude.valid_choice("home", "Claude Code", "login", maude.load_usage(), maude.load_custom())[1] == "login")
+            rec = maude.load_projects()[maude._project_key(proj)]
+            assert (rec["agent"], rec["provider"]) == (app._tool, app._provider) and (app._tool, app._provider) != ("Claude Code", "login"), (rec, app._tool, app._provider)
+            app._launch_project(proj)
+            await pilot.pause()
+            assert not [n for n in app._notifications if "not allowed for Home any more" in n.message], list(app._notifications)
+    try:
+        asyncio.run(check_t_then_open())
+    finally:
+        del maude.creds_gate_precheck
+        maude.save_settings(dict(MARK))
+        rc_file.unlink(missing_ok=True)
+    # Kiro box with a permissions.yaml of the user: nothing is written, the tick is not stored.
+    async def check_kiro_user_file():
+        kf = home / ".kiro" / "settings" / "permissions.yaml"
+        kf.parent.mkdir(parents=True, exist_ok=True)
+        kf.write_text("rules:\n  - capability: read\n    effect: allow\n")
+        mine = kf.read_text()
+        async with maude.MaudeApp().run_test(size=(140, 45)) as pilot:
+            app = pilot.app
+            scr = await open_settings(pilot)
+            scr.query_one("#creds-kiro", Checkbox).value = True
+            scr.query_one("#btn-creds-save").press(); await pilot.pause()
+            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+        assert kf.read_text() == mine and maude.load_settings().get("kiro_allow_all") is not True, maude.load_settings()
+        kf.unlink()
+    asyncio.run(check_kiro_user_file())
     maude.save_settings(dict(MARK)); maude.save_tool("Claude Code")
     print("win_tui_smoke ok")
 finally:

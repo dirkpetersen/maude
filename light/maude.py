@@ -1521,10 +1521,11 @@ def _claude_mcp(*args: str, capture: bool = False):
     Uses the real Claude Code binary: the ~/bin/claude wrapper treats `mcp` as a
     model/prompt word and injects --model, which breaks `mcp add --transport`."""
     exe = plat_real_claude()
+    env = scrub_env(dict(os.environ), set(), aws_files=False)  # `claude mcp` needs no API key or cloud setting
     if capture:
         return subprocess.run([exe, "mcp", *args], capture_output=True,
-                              text=True, timeout=60, env=_child_env())
-    return subprocess.run([exe, "mcp", *args], check=False, env=_child_env())
+                              text=True, timeout=60, env=env)
+    return subprocess.run([exe, "mcp", *args], check=False, env=env)
 
 
 def sync_perplexity() -> None:
@@ -1985,7 +1986,8 @@ LOGIN_PLATFORM = {"Claude Code": "anthropic", "Codex": "openai", "Grok CLI": "xa
 CUSTOM_FIT = {"Claude Code": "anthropic", "Codex": "openai"}  # the endpoint type these two need
 # Variables of each platform: (exact names, name prefixes). perplexity is a platform, never a provider.
 PLATFORM_ENV = {
-    "anthropic": (("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"), ()),
+    "anthropic": (("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+                   "CLAUDE_CODE_OAUTH_TOKEN"), ()),
     "bedrock": (("CLAUDE_CODE_USE_BEDROCK",), ("AWS_",)),
     "foundry": (("CLAUDE_CODE_USE_FOUNDRY",), ("ANTHROPIC_FOUNDRY_", "AZURE_")),
     "openai": (("CODEX_API_KEY",), ("OPENAI_",)),
@@ -1996,8 +1998,8 @@ PLATFORM_ENV = {
     "custom": (("MAUDE_CUSTOM_KEY",), ())}
 # Secrets with no Maude platform: always scrubbed, never kept.
 # shortcut: ZHIPU_API_KEY is not scrubbed because lib/opencode.sh uses it, add a platform for it if it must follow Home/Work
-ALWAYS_SCRUB_ENV = (("ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_USE_VERTEX", "CLOUD_ML_REGION",
-                     "GOOGLE_APPLICATION_CREDENTIALS"), ("ANTHROPIC_VERTEX_",))
+ALWAYS_SCRUB_ENV = (("CLAUDE_CODE_USE_VERTEX", "CLOUD_ML_REGION", "GOOGLE_APPLICATION_CREDENTIALS"),
+                    ("ANTHROPIC_VERTEX_",))
 
 
 def _project_record(raw) -> dict:
@@ -2193,7 +2195,9 @@ def provider_missing(agent: str, provider: str, ctx: dict) -> str:
             ok = rc.get("CLAUDE_CODE_USE_BEDROCK") == "1" or _BEDROCK_PROFILE_RE.search(cl.get("aws", "")) or cl.get("parked")
             return "" if ok else "bedrock"
         if provider == "anthropic":
-            ok = keys.get("anthropic") or rc.get("ANTHROPIC_API_KEY") or rc.get("ANTHROPIC_AUTH_TOKEN")
+            # a custom endpoint in clauderc (ANTHROPIC_BASE_URL) may need no key (dummy key, header auth proxy)
+            ok = (keys.get("anthropic") or rc.get("ANTHROPIC_API_KEY") or rc.get("ANTHROPIC_AUTH_TOKEN")
+                  or rc.get("ANTHROPIC_BASE_URL"))
             return "" if ok else "anthropic"
     if provider in KEY_VAR:
         return "" if keys.get(provider) else provider
@@ -2219,6 +2223,12 @@ def claude_provider_state(provider: str, base: dict, keep: set, keys: dict, cust
     st = dict(base)
     st["environ"] = scrub_env(base["environ"], keep)
     st["rc"] = scrub_env(base["rc"], keep, aws_files=False)
+    if provider == "login" and base["rc"] and not st["rc"]:
+        # A saved Foundry/Bedrock clauderc must still count as "something saved" natively, or claude_backend would take
+        # its nothing-saved branch and drop the pinned model ids the user had before (no change for existing users).
+        # The marker holds only 0 flags, never a key.
+        st["rc"] = {k: "0" for k in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY") if k in base["rc"]} \
+            or {"CLAUDE_CODE_USE_BEDROCK": "0"}
     st["logged_in"] = provider == "login"
     st["key"] = keys.get("anthropic", "") if provider == "anthropic" else ""
     st["parked"] = bool(base.get("parked")) and provider == "bedrock"
@@ -2293,19 +2303,27 @@ def migrate_workhome(folders, state: dict | None = None) -> dict | None:
         if new and not _store_projects({**projects, **new}):
             return None
         st = dict(st)
-        usage = load_usage(st)  # the ticks must allow what the project has used so far, or an existing user would be blocked
-        for t in {r["tag"] for r in tagged.values()}:
-            plat = LOGIN_PLATFORM.get(agent) if prov == "login" else prov
-            usage["agents"][agent][t] = True
-            if plat in usage["platforms"]:
-                usage["platforms"][plat][t] = True
-        if tagged:
+        usage = load_usage(st)  # the ticks must allow what the projects have used so far, or an existing user is blocked
+        raised = []
+        for t in sorted({r["tag"] for r in tagged.values()}):
+            want = [("agents", agent, LOGIN_PLATFORM.get(agent) if prov == "login" else prov)]
+            if backend in AGENT_PROVIDERS[DEFAULT_TOOL]:  # the Claude backend in use too, whatever the last agent was
+                want.append(("agents", DEFAULT_TOOL, backend if backend != "login" else "anthropic"))
+            for _sec, a, plat in want:
+                for sec, key in (("agents", a), ("platforms", plat)):
+                    if key in usage[sec] and usage[sec][key][t] is not True:  # never lower a tick
+                        usage[sec][key][t] = True
+                        raised.append((sec, key, t))
+        if raised:
             st["usage"] = usage
+        tag = next(iter(tagged.values()))["tag"] if tagged else ""
+        res = {"backend": backend or "", "tag": tag, "count": len(new),
+               "raised": [[sec, key, t] for sec, key, t in raised]}
+        st["workhome_migration"] = res  # for the notice, which may be shown by a later TUI start
         st["projects_migrated"] = 1
         if not save_settings(st):
             return None
-        tag = next(iter(tagged.values()))["tag"] if tagged else ""
-        return {"backend": backend or "", "tag": tag, "count": len(new)}
+        return res
     except Exception:
         return None
 
@@ -2315,11 +2333,21 @@ def workhome_notice_text(result: dict | None) -> str:
     t = ("Every project is now Home or Work. Home and Work decide which AI agents and which AI platforms "
          "(Anthropic, AWS Bedrock, Azure Foundry and others) you can use in a project. You set what each one allows in "
          "Settings > Work/Home.")
-    if result and result["count"]:
+    if isinstance(result, dict) and result.get("count") and result.get("tag") in USAGE_MODES:
         n = result["count"]
-        t += ("\n\nYour %d existing project%s got the tag %s because you use %s. Nothing else changed: the same agent, "
+        t += ("\n\nYour %d existing project%s got the tag %s because you use %s. The same agent, "
               "model and sign-in are used, and you are not asked." % (
-                  n, "" if n == 1 else "s", result["tag"].capitalize(), BACKEND_WORDS.get(result["backend"], "your setup")))
+                  n, "" if n == 1 else "s", result["tag"].capitalize(), BACKEND_WORDS.get(result.get("backend"), "your setup")))
+        names = dict(USAGE_AGENTS)
+        names.update(dict(USAGE_PLATFORMS))
+        raised = []
+        for item in result.get("raised") or []:
+            if isinstance(item, (list, tuple)) and len(item) == 3 and item[2] == result["tag"] and names.get(item[1]):
+                raised.append(names[item[1]])
+        if raised:
+            t += (" In Settings > Work/Home, %s %s now ticked for %s so your projects keep working." % (
+                ", ".join(raised[:-1]) + (" and " if len(raised) > 1 else "") + raised[-1],
+                "is" if len(raised) == 1 else "are", result["tag"].capitalize()))
     return t + "\n\nTo change the tag of a project, select it and press t. New projects ask Home or Work."
 
 
@@ -4990,6 +5018,10 @@ class CredsEntryScreen(ModalScreen[bool]):
             note = apply_kiro_allow_all(on)
         except OSError as err:
             raise OSError(f"the Kiro permission file ({err})") from None
+        if on and note:  # a permissions.yaml of the user: nothing was written, so do not store the tick
+            self.query_one("#creds-kiro", Checkbox).value = False
+            self.app.notify(note, timeout=10)
+            return
         s = load_settings()
         s["kiro_allow_all"] = on
         if not save_settings(s):
@@ -7609,7 +7641,7 @@ class MaudeApp(App):
         st = load_settings()
         if st.get("workhome_notice") == 1:
             return
-        self.push_screen(NoticeScreen(workhome_notice_text(self._migration)))
+        self.push_screen(NoticeScreen(workhome_notice_text(self._migration or st.get("workhome_migration"))))
         st = dict(st)
         st["workhome_notice"] = 1
         save_settings(st)
@@ -7771,6 +7803,7 @@ class MaudeApp(App):
         self._refresh_table()
         self._select_project(path)
         self._apply_project(str(path), notify_snap=True)
+        self._save_snapped(path)
 
     def action_quit_to_shell(self) -> None:
         self.exit()
@@ -8018,6 +8051,12 @@ class MaudeApp(App):
         self._save_selection()
         self.query_one("#projects-table", DataTable).focus()
 
+    def _save_snapped(self, path: Path) -> None:
+        """After a tag or tick change the nearest allowed choice is shown: store it, or every Open would say the saved
+        choice is not allowed again (clicking the shown provider fires no change event). Only for a tagged project."""
+        if project_tag(path) in USAGE_MODES:
+            save_project(path, agent=self._tool, provider=self._provider, model=self._model)
+
     def _save_selection(self) -> None:
         """The pickers of a tagged project are saved with it (agent, provider, model)."""
         path = self._selected_project()
@@ -8114,6 +8153,7 @@ class MaudeApp(App):
         path = self._selected_project()
         if path:
             self._apply_project(str(path), notify_snap=True)
+            self._save_snapped(path)
         else:
             self._tag = None
             self._show_selection(*valid_choice(None, self._tool, self._provider, self._usage, self._custom), self._model)

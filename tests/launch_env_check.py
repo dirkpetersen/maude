@@ -104,4 +104,67 @@ check("Claude bypass never native", not maude.claude_bypass_on({"claude_bypass":
       and maude.claude_bypass_on({"claude_bypass": True}, "linux-sandbox"))
 check("kiro box does not turn Claude bypass on", not maude.claude_bypass_on({"kiro_allow_all": True}, "linux-sandbox"))
 check("no --trust-all-tools anywhere", not any("trust" in x for a in maude.AGENTS for x in maude.tool_command(a, "auto", False)))
+
+# D: review fixes. 2a/2b: Foundry user whose last agent was Kiro; never lower a tick; the notice names the raised ticks.
+for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
+    if f.exists():
+        f.unlink()
+maude.save_tool("Kiro CLI")
+maude.save_settings({"usage": {"agents": {"Codex": {"home": True, "work": True}}}})   # a user tick that must stay
+projs2 = [home / "Maude" / "Projects" / n for n in ("k1", "k2")]
+for p in projs2:
+    p.mkdir(parents=True)
+res2 = maude.migrate_workhome(lambda: projs2)
+u = maude.load_usage()
+check("2a: Claude Code and Foundry are ticked for Work", u["agents"]["Claude Code"]["work"] and u["platforms"]["foundry"]["work"], u["agents"]["Claude Code"])
+check("2a: a user tick is never lowered", u["agents"]["Codex"] == {"home": True, "work": True} and u["agents"]["Claude Code"]["home"])
+check("2a: the saved choice is allowed", maude.launch_block("Claude Code", "foundry", "work", ctx0()) == ("", ""))
+check("2b: the result lists the raised ticks", ["agents", "Claude Code", "work"] in res2["raised"], res2)
+txt = maude.workhome_notice_text(res2)
+check("2b: the notice names them", "In Settings > Work/Home, Claude Code is now ticked for Work so your projects keep working." in txt, txt)
+check("2b: several raised ticks read as a list", "Claude Code and Azure Foundry are now ticked for Work so your projects keep working."
+      in maude.workhome_notice_text({"count": 1, "tag": "work", "backend": "foundry", "raised": [["agents", "Claude Code", "work"], ["platforms", "foundry", "work"]]}))
+check("2e: the result is stored for a later TUI start", maude.load_settings().get("workhome_migration", {}).get("count") == 2
+      and maude.workhome_notice_text(maude.load_settings()["workhome_migration"]) == txt)
+check("2b: nothing raised, no extra sentence", "now ticked" not in maude.workhome_notice_text({"count": 1, "tag": "home", "backend": "login", "raised": []}))
+
+# 2c: a custom endpoint in clauderc without a key is configured; header auth survives
+rc.write_text("export ANTHROPIC_BASE_URL='https://proxy.example/v1'\nexport ANTHROPIC_CUSTOM_HEADERS='X-Auth: t'\n")
+c = ctx0()
+check("2c: base URL only counts as configured", maude.provider_missing("Claude Code", "anthropic", c) == "", maude.provider_missing("Claude Code", "anthropic", c))
+_, e = maude.launch_spec("Claude Code", "anthropic", "opus", "home", False, c)
+check("2c: the custom endpoint env reaches Claude", e.get("ANTHROPIC_BASE_URL") == "https://proxy.example/v1", e.get("ANTHROPIC_BASE_URL"))
+os.environ["ANTHROPIC_CUSTOM_HEADERS"] = "X-Auth: env"
+_, e = maude.launch_spec("Claude Code", "anthropic", "opus", "home", False, ctx0())
+check("2c: header auth is kept for the anthropic provider", e.get("ANTHROPIC_CUSTOM_HEADERS") in ("X-Auth: env", "X-Auth: t"), e.get("ANTHROPIC_CUSTOM_HEADERS"))
+_, e = maude.launch_spec("Codex", "login", "auto", "home", False, ctx0())
+check("2c: headers do not reach other agents", "ANTHROPIC_CUSTOM_HEADERS" not in e)
+os.environ.pop("ANTHROPIC_CUSTOM_HEADERS")
+
+# 2d: native user with a login and a saved Foundry clauderc keeps the pinned model ids of before (claude_launch on the full state)
+rc.write_text("export CLAUDE_CODE_USE_FOUNDRY='1'\nexport ANTHROPIC_FOUNDRY_BASE_URL='https://f.example/anthropic'\n"
+              "export ANTHROPIC_FOUNDRY_API_KEY='fk'\n")
+cn = ctx0()
+cn["platform"] = "windows"
+cn["claude"] = dict(cn["claude"], platform="windows", logged_in=True, exe="claude", bypass=False,
+                    environ={k: v for k, v in os.environ.items() if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", "AWS_"))})
+old_argv2, old_env2 = maude.claude_launch(cn["claude"], "opus", "continue")      # unchanged claude_launch = what eb1ffb9 did
+new_argv2, new_env2 = maude.launch_spec("Claude Code", "login", "opus", "home", False, cn, "continue")
+check("2d: pinned --model as before", new_argv2 == old_argv2 and "claude-opus" in " ".join(new_argv2) and "[1m]" in " ".join(new_argv2), (new_argv2, old_argv2))
+pins = ("ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL")
+check("2d: pinned ids as before", all(new_env2.get(k) == old_env2.get(k) and new_env2.get(k) for k in pins), {k: (new_env2.get(k), old_env2.get(k)) for k in pins})
+check("2d: no Foundry key reaches the login launch", "ANTHROPIC_FOUNDRY_API_KEY" not in new_env2 and "ANTHROPIC_FOUNDRY_BASE_URL" not in new_env2)
+
+# 3: `claude mcp` gets a scrubbed environment
+os.environ.update(ANTHROPIC_FOUNDRY_API_KEY="fk3", AWS_ACCESS_KEY_ID="AK3", OPENAI_API_KEY="oa3")
+seen_env = []
+real_run, real_exe = maude.subprocess.run, maude.plat_real_claude
+maude.subprocess.run = lambda cmd, **kw: seen_env.append(kw.get("env")) or maude.subprocess.CompletedProcess(cmd, 0, "", "")
+maude.plat_real_claude = lambda: "claude"
+try:
+    maude._claude_mcp("get", "x", capture=True)
+    maude._claude_mcp("login", "x")
+finally:
+    maude.subprocess.run, maude.plat_real_claude = real_run, real_exe
+check("3: claude mcp env has no platform keys", len(seen_env) == 2 and all(isinstance(e, dict) and not [k for k in ("ANTHROPIC_FOUNDRY_API_KEY", "AWS_ACCESS_KEY_ID", "OPENAI_API_KEY") if k in e] for e in seen_env), seen_env)
 sys.exit(1 if fails else 0)
