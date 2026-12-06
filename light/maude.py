@@ -3297,6 +3297,8 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: s
         print(msg)
         _pause("Press Enter to go back. ")
         return page
+    # The one place every route passes (TUI, --open, Explorer, --windows): the record holds what was LAST LAUNCHED.
+    save_project(project_path, agent=tool, provider=provider, model=model or "auto")
     if IS_WIN:  # no chdir: the TUI must not hold the folder (delete would fail); children get cwd=
         clear = getattr(mx, "clear_screen", None)
         if clear:  # a clean screen for this open (no-op unless a real console)
@@ -9148,10 +9150,9 @@ class MaudeApp(App):
             save_project(path, agent=self._tool, provider=self._provider, model=self._model)
 
     def _save_selection(self) -> None:
-        """The pickers of a tagged project are saved with it (agent, provider, model)."""
-        path = self._selected_project()
-        if path and project_tag(path) in USAGE_MODES:
-            save_project(path, agent=self._tool, provider=self._provider, model=self._model)
+        """A picker changed: not saved with the project (open_project stores what was launched). Remember that the
+        shown choice is the user's, so Open launches it and does not reload the stored record over it."""
+        self._picked = self._selected_project()
 
     def _reload_models(self) -> None:
         """The daily refresh wrote a new models-default.json: use it (the selection stays if it is still listed)."""
@@ -9219,6 +9220,7 @@ class MaudeApp(App):
         project's stored one (so the caller must not launch without telling the user)."""
         if not self.query("#agent-select"):  # a late row event while the app is closing: nothing to show
             return False
+        self._picked = None
         rec = load_projects().get(_project_key(key), {})
         self._tag = rec.get("tag") if rec.get("tag") in USAGE_MODES else None
         agent = rec.get("agent") if rec.get("agent") in AGENTS else DEFAULT_TOOL  # no record: Claude Code, not the last global agent
@@ -9323,7 +9325,9 @@ class MaudeApp(App):
         if tag is None:  # untagged: ask Home or Work first (Cancel: do not open, ask again next time)
             self.push_screen(HomeWorkScreen(path.name), lambda t: self._after_tag(path, fresh, t))
             return
-        if self._apply_project(str(path)):  # the stored choice is not allowed (any more): never launch another one silently
+        # Pickers changed by the user for this project: launch what is shown (launch_block still checks it).
+        # Otherwise show the stored record again; a stored choice that is not allowed is never launched silently.
+        if getattr(self, "_picked", None) != path and self._apply_project(str(path)):
             self.notify("The saved choice is not allowed for %s any more. Check the agent and provider and press Open."
                         % tag.capitalize(), severity="warning", timeout=10)
             self._save_snapped(path)  # so the next Open launches the shown choice, as the message says

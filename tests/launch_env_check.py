@@ -285,6 +285,26 @@ finally:
     maude._spawn, maude.subprocess.run = real_spawn, real_run
     os.environ.pop("MAUDE_STEP_TIMING", None)
 
+# F2: the record holds what was last launched: saved when the launch starts, not when it is refused.
+rec_of = lambda p: maude.load_projects().get(maude._project_key(p), {})
+check("open_project stored agent, provider and model of the launch",
+      (rec_of(proj).get("agent"), rec_of(proj).get("provider"), rec_of(proj).get("model")) == ("Claude Code", "login", "opus"), rec_of(proj))
+maude._spawn = lambda argv, env, cwd: spawned.append(argv) or 0
+try:
+    maude.open_project(proj, "", tool="Claude Code", provider="login", tag="home")
+    check("an empty model is stored as auto", rec_of(proj).get("model") == "auto", rec_of(proj))
+    refused = home / "Maude" / "Projects" / "refused"
+    refused.mkdir(parents=True, exist_ok=True)
+    real_pause, n = maude._pause, len(spawned)
+    maude._pause = lambda *a, **k: None
+    page = maude.open_project(refused, "auto", tool="Kiro CLI", provider="login", tag="home")  # Kiro CLI is Work only
+    check("a refused launch (not allowed for Home) stores nothing", page and not rec_of(refused) and len(spawned) == n, (page, rec_of(refused)))
+    page = maude.open_project(refused, "auto", tool="Claude Code", provider="login", tag=None)
+    check("a launch without a tag stores nothing", page == "" and not rec_of(refused), (page, rec_of(refused)))
+    maude._pause = real_pause
+finally:
+    maude._spawn = real_spawn
+
 
 # G: the crash screen never prints local variables (they hold API keys and the agent's environment).
 import subprocess as _sp

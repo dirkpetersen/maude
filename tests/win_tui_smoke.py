@@ -1872,6 +1872,49 @@ try:
         del maude.creds_gate_precheck
         maude.save_settings(dict(MARK))
         rc_file.unlink(missing_ok=True)
+    # Last launched: picker changes are not stored; Open launches the SHOWN choice and stores it (open_project).
+    from textual.widgets import RadioButton
+    pa, pb = proj, proj2
+    maude.save_settings({**MARK, "usage": {"agents": {"Claude Code": {"home": True, "work": True}}}})
+    for pp in (pa, pb):
+        maude.save_project(pp, tag="home", agent="Claude Code", provider="login", model="opus")
+    maude.creds_gate_precheck = lambda: False
+    real_open2, real_oc, real_lb = maude.open_project, maude._open_claude, maude.launch_block
+    maude._open_claude = lambda *a, **k: None   # nothing is started
+    maude.launch_block = lambda *a, **k: ("", "")
+    rec_of = lambda p: maude.load_projects()[maude._project_key(p)]
+    async def check_last_launched():
+        cwd0 = os.getcwd()
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            app = pilot.app
+            await wait_table(pilot, 2)
+            app._select_project(pa)
+            await wait_until(pilot, lambda: app._selected_project() == pa and app._model == "opus")
+            other = next(i for _, i in app._model_entries if i not in ("opus",))
+            btns = list(app.query_one("#model-select").query(RadioButton))
+            await pilot.click(btns[[i for _, i in app._model_entries].index(other)]); await pilot.pause()
+            assert await wait_until(pilot, lambda: app._model == other), (app._model, other)
+            assert rec_of(pa)["model"] == "opus", rec_of(pa)          # a picker change is not stored
+            app._select_project(pb)
+            await wait_until(pilot, lambda: app._selected_project() == pb)
+            app._select_project(pa)
+            await wait_until(pilot, lambda: app._selected_project() == pa and app._model == "opus")
+            assert app._model == "opus", app._model                    # back on A: the last launched choice
+            btns = list(app.query_one("#model-select").query(RadioButton))
+            await pilot.click(btns[[i for _, i in app._model_entries].index(other)]); await pilot.pause()
+            assert await wait_until(pilot, lambda: app._model == other), (app._model, other)
+            app._run_project = lambda path, fresh, ua: maude.open_project(  # no suspend() in a test; same call as the real one
+                path, app._model, fresh=fresh, tool=app._tool, provider=app._provider, tag=maude.project_tag(path), update_answer=ua)
+            app._launch_project(pa)                                    # Open launches the shown pickers
+            await wait_until(pilot, lambda: rec_of(pa)["model"] == other)
+            assert rec_of(pa)["model"] == other and rec_of(pb)["model"] == "opus", (rec_of(pa), rec_of(pb))
+        os.chdir(cwd0)
+    try:
+        asyncio.run(check_last_launched())
+    finally:
+        maude.open_project, maude._open_claude, maude.launch_block = real_open2, real_oc, real_lb
+        del maude.creds_gate_precheck
+        maude.save_settings(dict(MARK))
     # Kiro box with a permissions.yaml of the user: nothing is written, the tick is not stored.
     async def check_kiro_user_file():
         kf = home / ".kiro" / "settings" / "permissions.yaml"
