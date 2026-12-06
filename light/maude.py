@@ -2087,6 +2087,7 @@ def platform_allowed_in(mode: str, platform: str, usage: dict) -> bool:
 
 PROJECTS_FILE = STATE_DIR / "project-tags.json"  # not projects.json: macOS keeps its outside-folder list there
 PROJECT_FIELDS = ("tag", "agent", "provider", "model")
+WORK_ONLY_AGENTS = ("Kiro CLI", "GitHub Copilot CLI")  # the migration tags their projects Work and never ticks them for Home
 # Provider ids per agent. "login" = the agent's own sign-in. "custom" only fits the endpoint type in CUSTOM_FIT.
 AGENT_PROVIDERS = {
     "Claude Code": ("login", "anthropic", "bedrock", "foundry", "custom"),
@@ -2643,9 +2644,19 @@ def migrate_workhome(folders, state: dict | None = None) -> dict | None:
         projects = load_projects()
         todo = {_project_key(f): dict(projects.get(_project_key(f), {})) for f in folders
                 if projects.get(_project_key(f), {}).get("tag") not in USAGE_MODES}
-        tagged = {k: r for k, r in migrate_tags(todo, backend).items() if r.get("tag") in USAGE_MODES}
         agent = read_tool()
         agent = agent if agent in AGENTS else DEFAULT_TOOL
+        # Kiro CLI and GitHub Copilot CLI projects are Work whatever the Claude backend is (Work only by default)
+        tagged, back_tags, forced = {}, set(), 0
+        for k, r in migrate_tags(todo, backend).items():
+            bt = r.get("tag")
+            if (r.get("agent") or agent) in WORK_ONLY_AGENTS:
+                forced += bt != "work"
+                r = {**r, "tag": "work"}
+            if r.get("tag") in USAGE_MODES:
+                tagged[k] = r
+                if r["tag"] == bt:
+                    back_tags.add(bt)  # the backend's own tag, for the Claude ticks below
         model = read_model() if agent == DEFAULT_TOOL else read_agent_models().get(agent, "")
         prov = backend if (agent == DEFAULT_TOOL and backend in AGENT_PROVIDERS[agent]) else AGENT_PROVIDERS[agent][0]
         new = {}
@@ -2660,17 +2671,19 @@ def migrate_workhome(folders, state: dict | None = None) -> dict | None:
         raised = []
         for t in sorted({r["tag"] for r in tagged.values()}):
             want = [("agents", agent, LOGIN_PLATFORM.get(agent) if prov == "login" else prov)]
-            if backend in AGENT_PROVIDERS[DEFAULT_TOOL]:  # the Claude backend in use too, whatever the last agent was
+            if backend in AGENT_PROVIDERS[DEFAULT_TOOL] and t in back_tags:  # the Claude backend in use too, whatever the last agent was
                 want.append(("agents", DEFAULT_TOOL, backend if backend != "login" else "anthropic"))
             for _sec, a, plat in want:
                 for sec, key in (("agents", a), ("platforms", plat)):
+                    if a in WORK_ONLY_AGENTS and t == "home":  # a Home tick is never raised for these two
+                        continue
                     if key in usage[sec] and usage[sec][key][t] is not True:  # never lower a tick
                         usage[sec][key][t] = True
                         raised.append((sec, key, t))
         if raised:
             st["usage"] = usage
-        tag = next(iter(tagged.values()))["tag"] if tagged else ""
-        res = {"backend": backend or "", "tag": tag, "count": len(new),
+        tag = min(back_tags) if back_tags else (next(iter(tagged.values()))["tag"] if tagged else "")  # the backend's tag
+        res = {"backend": backend or "", "tag": tag, "count": len(new), "forced": forced,
                "raised": [[sec, key, t] for sec, key, t in raised]}
         st["workhome_migration"] = res  # for the notice, which may be shown by a later TUI start
         st["projects_migrated"] = 1
@@ -2687,10 +2700,16 @@ def workhome_notice_text(result: dict | None) -> str:
          "(Anthropic, AWS Bedrock, Azure Foundry and others) you can use in a project. You set what each one allows in "
          "Settings > Work/Home.")
     if isinstance(result, dict) and result.get("count") and result.get("tag") in USAGE_MODES:
-        n = result["count"]
-        t += ("\n\nYour %d existing project%s got the tag %s because you use %s. The same agent, "
-              "model and sign-in are used, and you are not asked." % (
-                  n, "" if n == 1 else "s", result["tag"].capitalize(), BACKEND_WORDS.get(result.get("backend"), "your setup")))
+        f = result.get("forced") if isinstance(result.get("forced"), int) else 0
+        n = result["count"] - f  # projects that got the tag of the Claude backend; f got Work for their agent (Kiro, GH Copilot)
+        t += "\n\n"
+        if n > 0:
+            t += ("Your %d existing project%s got the tag %s because you use %s. The same agent, "
+                  "model and sign-in are used, and you are not asked." % (
+                      n, "" if n == 1 else "s", result["tag"].capitalize(), BACKEND_WORDS.get(result.get("backend"), "your setup")))
+        if f > 0:
+            t += ("%s%d existing project%s got the tag Work because the agent is Kiro or GitHub Copilot, which are "
+                  "Work only by default." % (" Also, " if n > 0 else "Your ", f, "" if f == 1 else "s"))
         names = dict(USAGE_AGENTS)
         names.update(dict(USAGE_PLATFORMS))
         raised = []
