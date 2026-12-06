@@ -719,7 +719,7 @@ update_all() {
     mkdir -p "$MAUDE_LIB_DIR"
     _alloc_job libs
     ( lib_rc=0
-      for lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh; do
+      for lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh pplx.sh; do
           lib_tmp=$(mktemp)
           if curl -fsSL --max-time 10 "$GH_RAW/lib/$lib?cache=${ts}" -o "$lib_tmp" \
              && [[ -s "$lib_tmp" ]] && grep -q '^[a-z_]*()' "$lib_tmp"; then
@@ -762,6 +762,7 @@ update_all() {
     . "$MAUDE_LIB_DIR/grok.sh" 2>/dev/null || true
     # shellcheck source=/dev/null
     . "$MAUDE_LIB_DIR/cli-tools.sh" 2>/dev/null || true
+    . "$MAUDE_LIB_DIR/pplx.sh" 2>/dev/null || true
 
     if declare -F update_skills >/dev/null; then
         _alloc_job skills
@@ -779,6 +780,12 @@ update_all() {
         fi
     done
     unset _rtool
+    # pplx (Perplexity search CLI, a tool for the agents, not an agent): install if missing, else `pplx update`.
+    if declare -F update_pplx >/dev/null; then
+        _alloc_job pplx
+        ( update_pplx ) > "${JOUT[pplx]}" 2> "${JERR[pplx]}" 8>&- &
+        JPID[pplx]=$!
+    fi
 
     local _jname _pend=()
     for _jname in "${!JPID[@]}"; do
@@ -971,6 +978,22 @@ update_all() {
         echo ""
     done
     unset _rtool
+
+    echo -e "${BOLD}Updating pplx (Perplexity search CLI)...${NC}"
+    if [[ -n "${JPID[pplx]:-}" ]]; then
+        while IFS= read -r _rline; do
+            [[ -z "$_rline" ]] && continue
+            if [[ "${JRC[pplx]:-1}" -eq 0 ]]; then echo -e "${GREEN}  ✓ ${_rline}${NC}"; else echo -e "${YELLOW}  ${_rline}${NC}"; fi
+        done < "${JOUT[pplx]}"
+        while IFS= read -r _eline; do
+            [[ -n "$_eline" ]] && echo -e "${YELLOW}  ! ${_eline}${NC}"
+        done < "${JERR[pplx]}"
+        [[ "${JRC[pplx]:-1}" -ne 0 ]] && rc=1
+    else
+        echo -e "${YELLOW}  pplx.sh library not loaded — skipping${NC}"
+        rc=1
+    fi
+    echo ""
     # Idempotent: ~/.kiro/skills follows ~/.claude/skills (a no-op when Kiro is not installed).
     if declare -F link_kiro_skills >/dev/null && ! link_kiro_skills; then
         echo -e "${YELLOW}  ! could not link ~/.kiro/skills${NC}"

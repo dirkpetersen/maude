@@ -36,7 +36,7 @@ pip install --quiet --break-system-packages 'textual>=8.2.4,<9'
 # corporate proxy returning HTML) must not abort the whole bootstrap under
 # set -e. Content-validate before sourcing; keep a cached copy if present.
 mkdir -p "$HOME/.local/lib/maude"
-for _lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh; do
+for _lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh pplx.sh; do
     _lib_dst="$HOME/.local/lib/maude/$_lib"
     if curl -fsSL "$GH_RAW/lib/$_lib" -o "$_lib_dst.tmp" 2>/dev/null \
        && grep -q '^[a-z_]*()' "$_lib_dst.tmp"; then
@@ -141,6 +141,9 @@ for _tool in kiro crush antigravity copilot; do
     fi
 done
 unset _tool
+# pplx: Perplexity search CLI for the agents (not an agent). The API key is set up later; nothing is set here.
+echo "Installing pplx CLI..."
+if update_pplx; then echo "  pplx CLI installed."; else echo "  WARNING: pplx install had problems, continuing."; fi
 link_kiro_skills || echo "  WARNING: could not link ~/.kiro/skills — continuing."
 
 # ── Claude Code: project instructions (MAUDE.md + CLAUDE.md template) ─
