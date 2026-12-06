@@ -4095,7 +4095,9 @@ class CredsEntryScreen(ModalScreen[bool]):
             try:
                 if self._FOCUS[self.mode] == selector and self.is_attached:  # only the active pane's field
                     w = self.query_one(selector)
-                    (self.query_one("#btn-creds-login") if w.disabled else w).focus()  # sandbox: the key field is disabled
+                    w = self.query_one("#btn-creds-login") if w.disabled else w  # sandbox: the key field is disabled
+                    w.focus()
+                    w.scroll_visible(animate=False)  # focus alone does not scroll a field the pane switch just uncovered
             except Exception:  # the widget is gone (screen closed): nothing to focus
                 pass
         self.call_after_refresh(go)
@@ -4126,8 +4128,7 @@ class CredsEntryScreen(ModalScreen[bool]):
             yield Label("Platform:")
             yield Select([(label, key) for key, label in USAGE_PLATFORMS if key in KEY_PLATFORMS],
                          value=self.platform, allow_blank=False, id="creds-platform")
-            yield Label("Save stores the platform shown. It also stores each API key typed for "
-                        "Fireworks, OpenAI, OpenRouter, Perplexity or xAI.")
+            yield Label("Save stores this platform and any other API key you typed.")
             yield from self._compose_keys()
         with Vertical(id="creds-pane-custom", classes="creds-pane"):
             yield from self._compose_custom()
