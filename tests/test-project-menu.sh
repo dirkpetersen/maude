@@ -112,4 +112,17 @@ r = rename_project(P + '/c1', 'c2', P); (r[0] is not None, 'not moved' in r[1])"
 assert_eq "history clash: old history kept" "yes" "$([[ -d "$d/home/.claude/projects/$E1" ]] && echo yes || echo no)"
 assert_eq "history clash: target history kept" "yes" "$([[ -d "$d/home/.claude/projects/$E2" ]] && echo yes || echo no)"
 
+# partial, case-only (same dir) and the Windows sandbox-side history
+mkdir -p "$C/-p-a" "$C/-p-b" "$C/-q-b"
+assert_eq "partial: one moved, one clashed" "partial" "$(py "move_claude_history(['-p-a', '-p-b'], ['-p-a2', '-q-b'], {})")"
+mkdir -p "$d/cc/projects/x"; ln -s x "$d/cc/projects/X"
+assert_eq "same directory under another name is no clash" "none" "$(py "move_claude_history(['x'], ['X'], {'CLAUDE_CONFIG_DIR': '$d/cc'})")"
+W="$d/win"; mkdir -p "$W/share/Projects/old-w" "$W/share/.claude/projects/-home-u-Maude-Projects-old-w"
+out=$(py "IS_WIN = True
+class mx: project_key = staticmethod(os.path.normpath)
+P = '$d/win/share/Projects'
+r = rename_project(P + '/old-w', 'new-w', P)
+(r[0] is not None, os.path.isdir('$d/win/share/.claude/projects/-home-u-Maude-Projects-new-w'), os.path.isdir('$d/win/share/.claude/projects/-home-u-Maude-Projects-old-w'), 'trust' in r[1])")
+assert_eq "Windows: sandbox-side history moves too, trust note shown" "(True, True, False, True)" "$out"
+
 suite_summary

@@ -2269,18 +2269,25 @@ def claude_history_names(path, env: dict | None = None) -> list:
     return names
 
 
-def move_claude_history(old_names: list, new_names: list, env: dict | None = None) -> str:
-    """Move Claude Code's session dir old -> new, name by name. Never overwrites. Returns "moved", "clash" (a target
-    exists: both are kept), "none" (nothing to move) or "unknown" (names not predictable or the move failed)."""
-    if not old_names or len(old_names) != len(new_names):
-        return "unknown"
+def move_claude_history(old_names: list, new_names: list, env: dict | None = None, extra: tuple = ()) -> str:
+    """Move Claude Code's session dir old -> new, name by name (plus the (src, dst) Path pairs in `extra`). Never
+    overwrites. Returns "moved", "clash" (a target exists: both are kept), "partial" (one moved, another clashed),
+    "none" (nothing to move) or "unknown" (names not predictable or a move failed). A target that is the same
+    directory as the source (case-only rename on a case-insensitive file system) is not a clash."""
     base = claude_projects_dir(env)
+    pairs = [(base / o, base / n) for o, n in zip(old_names, new_names)] + list(extra)
+    if (not old_names or len(old_names) != len(new_names)) and not extra:
+        return "unknown"
     moved = clash = failed = False
-    for o, n in zip(old_names, new_names):
-        src, dst = base / o, base / n
-        if o == n or not os.path.lexists(src):
+    for src, dst in pairs:
+        if src == dst or not os.path.lexists(src):
             continue
         if os.path.lexists(dst):
+            try:
+                if os.path.samefile(src, dst):
+                    continue
+            except OSError:
+                pass
             clash = True
             continue
         try:
@@ -2288,7 +2295,7 @@ def move_claude_history(old_names: list, new_names: list, env: dict | None = Non
             moved = True
         except OSError:
             failed = True
-    return "clash" if clash else "unknown" if failed else "moved" if moved else "none"
+    return "unknown" if failed else "partial" if clash and moved else "clash" if clash else "moved" if moved else "none"
 
 
 def move_project_record(old_key: str, new_key: str) -> bool:
@@ -2363,9 +2370,17 @@ def rename_project(path, raw_name: str, projects_dir=None) -> tuple:
     except OSError as e:
         return None, "Could not rename: %s" % e
     notes = []
-    st = move_claude_history(old_names, claude_history_names(new))
+    extra = []
+    if IS_WIN:  # sandbox-side history of the same folder: WSL's ~/.claude is <share>/.claude (Explorer route)
+        old_enc, new_enc = re.sub(r"[^A-Za-z0-9]", "-", path.name), re.sub(r"[^A-Za-z0-9]", "-", name)
+        wsl = base.parent / ".claude" / "projects"
+        for src in wsl.glob("-home-*-Maude-Projects-" + old_enc):
+            extra.append((src, src.with_name(src.name[:len(src.name) - len(old_enc)] + new_enc)))
+    st = move_claude_history(old_names, claude_history_names(new), extra=tuple(extra))
     if st == "clash":
         notes.append("Claude Code history was not moved: a history folder for the new name exists already (both kept).")
+    elif st == "partial":
+        notes.append("Part of the Claude Code history was not moved (a folder for the new name exists; both kept).")
     elif st == "unknown":
         notes.append("Claude Code history could not be moved.")
     if not move_project_record(old_key, _project_key(new)):
@@ -2374,6 +2389,7 @@ def rename_project(path, raw_name: str, projects_dir=None) -> tuple:
         notes.append("The Perplexity chat history was not moved.")
     notes.append("Other agents start a new session in the renamed folder." if notes else
                  "Claude Code keeps its history. Other agents start a new session in the renamed folder.")
+    notes.append("Claude Code may ask to trust the renamed folder again, and its up-arrow prompt history starts fresh.")
     return new, "Renamed to '%s'. %s" % (name, " ".join(notes))
 
 
@@ -8254,7 +8270,12 @@ class MaudeApp(App):
 
     /* The focused cell gets a small box, the only cursor in the table. */
     #creds-box Checkbox.use-col:focus > .toggle--button {
-        background: #5a4545;
+        background: #7a5a5a;
+        color: #7a5a5a;
+    }
+
+    #creds-box Checkbox.use-col.-on:focus > .toggle--button {
+        color: #72c09a;
     }
 
     #creds-box Checkbox.use-col:focus {
