@@ -255,7 +255,7 @@ assert_eq "migration: runs once" "False {'defaultMode': 'bypassPermissions'}" "$
 assert_eq "migration: claude_bypass on -> left alone (marker set)" "True {'defaultMode': 'bypassPermissions'}" "$(val mig.bypass_on)"
 assert_eq "migration: another mode left alone" "True {'defaultMode': 'plan'}" "$(val mig.other)"
 assert_eq "migration: never on Windows/macOS" "False {'defaultMode': 'bypassPermissions'}" "$(val mig.native)"
-assert_eq "migration: corrupt settings.json untouched" "True {broken" "$(val mig.corrupt)"
+assert_eq "migration: corrupt settings.json untouched, no marker" "False {broken" "$(val mig.corrupt)"
 assert_eq "model flag: auto none, alias kept without backend, id kept, junk dropped" \
     "['/h/.local/bin/claude', '--permission-mode', 'auto', '--continue']|['/h/.local/bin/claude', '--model', 'opus', '--permission-mode', 'auto', '--effort', 'high', '--continue']|['/h/.local/bin/claude', '--model', 'claude-sonnet-5-5', '--permission-mode', 'auto', '--resume']|['/h/.local/bin/claude', '--permission-mode', 'auto']" "$(val m)"
 

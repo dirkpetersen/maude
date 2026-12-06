@@ -2386,8 +2386,10 @@ def migrate_default_mode(home: Path | None = None, settings: dict | None = None,
             path = (home or Path.home()) / ".claude" / "settings.json"
             try:
                 data = json.loads(_decode_state(path.read_bytes()))
+            except FileNotFoundError:
+                data = {}  # nothing to migrate: the marker is fine
             except (OSError, ValueError):
-                data = None
+                return False  # corrupt or unreadable: retry next start, no marker
             perms = data.get("permissions") if isinstance(data, dict) else None
             if isinstance(perms, dict) and perms.get("defaultMode") == "bypassPermissions":
                 set_claude_default_mode("auto", home)
