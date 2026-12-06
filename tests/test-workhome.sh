@@ -34,6 +34,11 @@ for row in \
 prov('$a', $tag)")"
 done
 
+assert_eq "Codex in Work (agent ticked): Bedrock and Foundry, not OpenAI" "bedrock,foundry" "$(py "$PRE
+U2 = usage_defaults(); U2['agents']['Codex']['work'] = True
+prov('Codex', 'work', CA, U2)")"
+assert_eq "Codex Bedrock/Foundry need their platform tick" "AWS Bedrock is not allowed for Home.|Azure Foundry is not allowed for Home." "$(py "$PRE
+'|'.join(provider_block('Codex', p, 'home', U, CA).replace('bedrock', 'AWS Bedrock').replace('foundry', 'Azure Foundry') for p in ('bedrock', 'foundry'))")"
 assert_eq "Codex Custom with OpenAI type (home)" "openai,custom,login" "$(py "$PRE
 prov('Codex', 'home', CO)")"
 assert_eq "Claude Code Custom with OpenAI type is blocked" "anthropic,login" "$(py "$PRE
@@ -222,11 +227,11 @@ provider_block('Perplexity CLI', 'perplexity', 'work', U2, CA)")"
 # ── tick warnings (Settings Save, agent tooltip) ──
 assert_eq "default ticks give no tick warning" "0" "$(py "$PRE
 len(tick_warnings(U, CA)) + len(tick_warnings(U, CO)) + len(tick_warnings(U, None))")"
-assert_eq "Codex Work on, OpenAI Work off: one warning" "Codex is ticked for Work, but none of its platforms are: tick OpenAI or Custom for Work." "$(py "$PRE
-U2 = usage_defaults(); U2['agents']['Codex']['work'] = True
+assert_eq "Codex Work on, OpenAI Work off: one warning" "Codex is ticked for Work, but none of its platforms are: tick AWS Bedrock, Azure Foundry, OpenAI or Custom for Work." "$(py "$PRE
+U2 = usage_defaults(); U2['agents']['Codex']['work'] = True; U2['platforms']['bedrock']['work'] = U2['platforms']['foundry']['work'] = False
 '|'.join(tick_warnings(U2, CO))")"
-assert_eq "Codex warning leaves out Custom of the wrong type" "Codex is ticked for Work, but none of its platforms are: tick OpenAI for Work." "$(py "$PRE
-U2 = usage_defaults(); U2['agents']['Codex']['work'] = True
+assert_eq "Codex warning leaves out Custom of the wrong type" "Codex is ticked for Work, but none of its platforms are: tick AWS Bedrock, Azure Foundry or OpenAI for Work." "$(py "$PRE
+U2 = usage_defaults(); U2['agents']['Codex']['work'] = True; U2['platforms']['bedrock']['work'] = U2['platforms']['foundry']['work'] = False
 '|'.join(tick_warnings(U2, CA))")"
 assert_eq "OpenAI Work on: no warning" "0" "$(py "$PRE
 U2 = usage_defaults(); U2['agents']['Codex']['work'] = True; U2['platforms']['openai']['work'] = True

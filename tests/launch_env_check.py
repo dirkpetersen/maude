@@ -77,7 +77,7 @@ kd.mkdir(parents=True, exist_ok=True)
 _, e = maude.launch_spec("Codex", "openai", "auto", "home", False, ctx0())
 check("provider key added after the scrub", e.get("OPENAI_API_KEY") == "sk-own", e.get("OPENAI_API_KEY"))
 for agent in maude.AGENTS:
-    a, _ = maude.launch_spec(agent, [p for p in maude.AGENT_PROVIDERS[agent] if p != "kiro"][0], "auto", "home", False, ctx0())
+    a, _ = maude.launch_spec(agent, [p for p in maude.AGENT_PROVIDERS[agent] if p not in ("kiro", "bedrock", "foundry")][0], "auto", "home", False, ctx0())
     check("%s: no effort flag" % agent, not any("effort" in x for x in a), a)
 check("Kiro in Home is blocked", maude.launch_block("Kiro CLI", "login", "home", ctx0())[1] == "workhome")
 
@@ -257,6 +257,68 @@ check("OpenCode/Crush custom without a model is refused", all(maude.launch_block
 maude.save_settings({"custom": {"type": "openai", "url": "ftp://bad", "model": "m"}})
 check("a bad custom URL is refused, not launched", maude.launch_block("OpenCode", "custom", "home", cm())[1] == "custom")
 maude.save_settings({"custom": {"type": "openai", "url": "https://gw.example/v1", "model": "my-model"}})
+# Codex with Bedrock and Foundry: credentials from the Claude setup (clauderc, ~/.aws), secret only in the env, one platform
+u = maude.usage_defaults()
+u["agents"]["Codex"]["work"] = True
+maude.save_settings({"usage": u, "custom": {"type": "openai", "url": "https://gw.example/v1", "model": "my-model"}})
+rc.write_text("export CLAUDE_CODE_USE_FOUNDRY='1'\nexport ANTHROPIC_FOUNDRY_BASE_URL='https://res.services.ai.azure.com/anthropic'\n"
+              "export ANTHROPIC_FOUNDRY_API_KEY='fk-secret'\n")
+for v in ("ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_BASE_URL", "CLAUDE_CODE_USE_FOUNDRY", "AWS_REGION"):
+    os.environ.pop(v, None)  # earlier sections copied credentials into os.environ
+os.environ.update({k: "AMBIENT" for k in ALLKEYS + ("AWS_ACCESS_KEY_ID",)})
+a, e = maude.launch_spec("Codex", "foundry", "auto", "work", False, cm())
+cj = " ".join(a)
+check("Codex foundry: provider on the derived /openai/v1 URL, wire responses", 'model_provider="maude-foundry"' in a
+      and 'model_providers.maude-foundry.base_url="https://res.services.ai.azure.com/openai/v1"' in a
+      and 'model_providers.maude-foundry.wire_api="responses"' in a
+      and 'model_providers.maude-foundry.env_key="AZURE_OPENAI_API_KEY"' in a
+      and 'model_providers.maude-foundry.env_http_headers={ api-key = "AZURE_OPENAI_API_KEY" }' in a, a)
+check("Codex foundry: key only in AZURE_OPENAI_API_KEY, not in argv", e.get("AZURE_OPENAI_API_KEY") == "fk-secret"
+      and "fk-secret" not in cj, a)
+check("Codex foundry: every other platform scrubbed", not [k for k in ALLKEYS + ("AWS_ACCESS_KEY_ID",) if k in e], sorted(e))
+check("Codex foundry: auto = first Foundry model as -m", "-m" in a and a[a.index("-m") + 1] == "gpt-6.2-astra", a)
+a2, _ = maude.launch_spec("Codex", "foundry", "my-deployment", "work", False, cm())
+check("Codex foundry: a chosen deployment name is passed", a2[a2.index("-m") + 1] == "my-deployment", a2)
+check("Codex foundry in Work is allowed, in Home is refused with the Settings page of the ticks",
+      maude.launch_block("Codex", "foundry", "work", cm()) == ("", "") and maude.launch_block("Codex", "foundry", "home", cm())[1] == "workhome")
+check("foundry_openai_url forms", [maude.foundry_openai_url(x) for x in ("https://r.services.ai.azure.com/anthropic/", "https://r.openai.azure.com",
+      "https://r.openai.azure.com/openai/v1/", "https://gw.example/x/anthropic")]
+      == ["https://r.services.ai.azure.com/openai/v1", "https://r.openai.azure.com/openai/v1", "https://r.openai.azure.com/openai/v1", "https://gw.example/x/openai/v1"])
+try:
+    maude.foundry_openai_url("https://gw.example/other")
+    check("foundry_openai_url refuses an unknown path", False)
+except ValueError:
+    check("foundry_openai_url refuses an unknown path", True)
+c = cm()
+c["claude"] = dict(c["claude"], rc={})
+check("Codex foundry without key/URL is refused, Settings page foundry", maude.launch_block("Codex", "foundry", "work", c)[1] == "foundry")
+# Claude Code with Foundry is untouched
+ca, ce = maude.launch_spec("Claude Code", "foundry", "opus", "work", False, cm())
+check("Claude Code foundry unchanged", ce.get("ANTHROPIC_BASE_URL") == "https://res.services.ai.azure.com/anthropic" and "AZURE_OPENAI_API_KEY" not in ce, ce.get("ANTHROPIC_BASE_URL"))
+# Bedrock: profile + region from Maude's AWS setup
+rc.write_text("export CLAUDE_CODE_USE_BEDROCK='1'\nexport AWS_REGION='us-east-2'\n")
+maude.AWS_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+maude.AWS_CONFIG_PATH.write_text("[profile bedrock]\nregion = us-east-2\n")
+a, e = maude.launch_spec("Codex", "bedrock", "auto", "work", False, cm())
+check("Codex bedrock: built-in amazon-bedrock-runtime, profile and region as -c, no key anywhere in argv",
+      a[1:3] == ["-c", 'model_provider="amazon-bedrock-runtime"']
+      and 'model_providers.amazon-bedrock-runtime.aws.profile="bedrock"' in a
+      and 'model_providers.amazon-bedrock-runtime.aws.region="us-east-2"' in a
+      and not [x for x in a if "base_url" in x or "AMBIENT" in x], a)
+check("Codex bedrock: AWS_PROFILE/AWS_REGION in env, auto = first Bedrock model",
+      e.get("AWS_PROFILE") == "bedrock" and e.get("AWS_REGION") == "us-east-2"
+      and a[a.index("-m") + 1] == "global.openai.gpt-6-astra", (a, e.get("AWS_PROFILE")))
+check("Codex bedrock: no Foundry/Azure/OpenAI/Anthropic variable", not [k for k in ALLKEYS + ("AZURE_OPENAI_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY") if k in e], sorted(e))
+check("Codex bedrock in Work is allowed", maude.launch_block("Codex", "bedrock", "work", cm()) == ("", ""))
+maude.AWS_CONFIG_PATH.write_text("")
+rc.write_text("")
+check("Codex bedrock without a profile or keys is refused, Settings page bedrock", maude.launch_block("Codex", "bedrock", "work", cm())[1] == "bedrock")
+rc.write_text("export AWS_ACCESS_KEY_ID='AKIAX'\nexport AWS_SECRET_ACCESS_KEY='sk-aws'\nexport AWS_REGION='eu-west-1'\n")
+a, e = maude.launch_spec("Codex", "bedrock", "auto", "work", False, cm())
+check("Codex bedrock with keys in clauderc only (Windows/macOS style): keys in env, not in argv, no profile override",
+      e.get("AWS_ACCESS_KEY_ID") == "AKIAX" and e.get("AWS_SECRET_ACCESS_KEY") == "sk-aws" and "AWS_PROFILE" not in e
+      and "sk-aws" not in " ".join(a) and not [x for x in a if ".aws.profile" in x] and 'model_providers.amazon-bedrock-runtime.aws.region="eu-west-1"' in a, (a, sorted(e)))
+rc.write_text("")
 # Model column
 ids = lambda ag, pv: [i for _, i in maude.agent_models(ag, None, pv, "my-model")]
 check("Model column: auto first, then the provider's models", ids("Crush", "xai")[0] == "auto" and ids("Crush", "xai")[1:] == [i for _, i in maude.provider_models("Crush", "xai")]

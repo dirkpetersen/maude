@@ -1708,6 +1708,19 @@ MODELS_FALLBACK_JSON = r'''{
       {"label": "6 luna", "id": "gpt-6-luna"}
     ],
     "providers": {
+        "bedrock": [
+          {"label": "6 astra", "id": "global.openai.gpt-6-astra"},
+          {"label": "6 sol", "id": "global.openai.gpt-6-sol"},
+          {"label": "6 luna", "id": "global.openai.gpt-6-luna"},
+          {"label": "5.6 sol", "id": "global.openai.gpt-5.6-sol"}
+        ],
+        "foundry": [
+          {"label": "6.2 astra", "id": "gpt-6.2-astra"},
+          {"label": "6.2 sol", "id": "gpt-6.2-sol"},
+          {"label": "6.1 terra", "id": "gpt-6.1-terra"},
+          {"label": "6.1 sol", "id": "gpt-6.1-sol"},
+          {"label": "6 luna", "id": "gpt-6-luna"}
+        ],
         "openai": [
           {"label": "6.2 astra", "id": "gpt-6.2-astra"},
           {"label": "6.2 sol", "id": "gpt-6.2-sol"},
@@ -2131,7 +2144,7 @@ WORK_ONLY_AGENTS = ("Kiro CLI", "GitHub Copilot CLI")  # the migration never tic
 AGENT_PROVIDERS = {
     # Alphabetical by long name (Anthropic, AWS Bedrock, AWS Kiro, Azure Foundry, ...), Custom, then Own login last.
     "Claude Code": ("anthropic", "bedrock", "kiro", "foundry", "custom", "login"),
-    "Codex": ("openai", "custom", "login"),
+    "Codex": ("bedrock", "foundry", "openai", "custom", "login"),
     "Antigravity": ("login",), "Kiro CLI": ("login",), "GitHub Copilot CLI": ("login",),
     "Grok CLI": ("xai", "login"),
     "OpenCode": ("anthropic", "fireworks", "google", "openai", "openrouter", "xai", "custom"),
@@ -2534,7 +2547,8 @@ def provider_missing(agent: str, provider: str, ctx: dict, model: str = MODEL_AU
     if agent in PROVIDER_LAUNCH_AGENTS and provider != "login":
         # OpenCode, Crush, Codex, Grok: a saved key, and a config the builder accepts (it is built here to check it)
         pid = "custom" if provider == "custom" else provider
-        need_key = provider != "custom" or agent != "Crush"  # a keyless custom endpoint works only with Crush
+        # a keyless custom endpoint works only with Crush; Codex Bedrock/Foundry take the Claude setup, _provider_launch checks it
+        need_key = (provider != "custom" or agent != "Crush") and provider not in CODEX_CLOUD
         if need_key and not keys.get(pid):
             return pid
         try:
@@ -2635,6 +2649,8 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
         st = claude_provider_state(provider, ctx["claude"], keep, keys, ctx["custom"], ctx.get("kiro"))
         argv, env = claude_launch(st, model, resume)
     else:
+        if agent == "Codex" and provider in CODEX_CLOUD and model == MODEL_AUTO:  # Codex's own default model is not on these platforms
+            model = next((i for _, i in provider_models("Codex", provider)), MODEL_AUTO)
         argv = tool_command(agent, MODEL_AUTO if agent in ("OpenCode", "Crush") else model, fresh)
         env = scrub_env(ctx["environ"], keep, aws_files=(agent != "Kiro CLI"))
         if provider == "google":  # three variable names read the same key: only the saved one is added below
@@ -2954,15 +2970,48 @@ def _toml_str(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def codex_launch(provider: str, model: str, custom: dict | None) -> tuple[list, dict]:
+CODEX_CLOUD = ("bedrock", "foundry")  # Codex providers that take their credentials from Maude's Bedrock/Foundry setup
+CODEX_BEDROCK_ID = "amazon-bedrock-runtime"  # built-in Codex provider (SigV4 through the AWS SDK chain, no key file)
+CODEX_FOUNDRY_KEY_VAR = "AZURE_OPENAI_API_KEY"
+
+
+def foundry_openai_url(url: str) -> str:
+    """Pure. The OpenAI v1 endpoint of the Foundry resource that Claude Code uses (ANTHROPIC_FOUNDRY_BASE_URL, e.g.
+    https://<res>.services.ai.azure.com/anthropic): a trailing /anthropic becomes /openai/v1, a bare host gets
+    /openai/v1, a URL that already ends in /openai/v1 stays. Anything else: ValueError (Codex needs the /openai/v1 path)."""
+    u = (url or "").strip().rstrip("/")
+    err = opencode_url_error(u)
+    if err:
+        raise ValueError(err)
+    path = urllib.parse.urlsplit(u).path
+    if path == "":
+        return u + "/openai/v1"
+    if path.endswith("/openai/v1"):
+        return u
+    if path.endswith("/anthropic"):  # also a gateway that serves each provider under its own path
+        return u[:-len("/anthropic")] + "/openai/v1"
+    raise ValueError("Foundry URL: cannot derive the OpenAI endpoint (expected .../anthropic or .../openai/v1)")
+
+
+def codex_launch(provider: str, model: str, custom: dict | None, cloud: dict | None = None) -> tuple[list, dict]:
     """(argv_extra, env_extra) for Codex. login: nothing. openai: provider maude-openai, key variable OPENAI_API_KEY
     (None = caller fills). custom (OpenAI type only; Codex speaks /v1/responses only): provider maude-custom, key
-    variable MAUDE_CUSTOM_KEY. The model flag (-m) is tool_command's job, `model` is unused."""
+    variable MAUDE_CUSTOM_KEY. bedrock: the built-in amazon-bedrock-runtime provider with the `bedrock` AWS profile
+    and the region as -c overrides; credentials come from the AWS SDK chain (the AWS_* values of this launch, ~/.aws),
+    nothing secret in argv. foundry: provider maude-foundry on the OpenAI v1 endpoint of the Foundry resource, the key in
+    AZURE_OPENAI_API_KEY (sent as Bearer through env_key and as api-key through env_http_headers). `cloud` = {"rc":
+    parsed clauderc, "environ": ambient env, "aws": text of ~/.aws/config} for these two. The model flag (-m) is
+    tool_command's job, `model` is unused."""
     # shortcut: -c dotted keys with TOML string values follow the docs, not run (codex is not installed here)
     if provider == "login":
         return [], {}
+    if provider in CODEX_CLOUD:
+        cl = cloud or {}
+        rc = cl.get("rc") or {}
+        merged = {**(cl.get("environ") or {}), **rc}
     if provider == "openai":
         pid, name, url, var = "maude-openai", "OpenAI", "https://api.openai.com/v1", KEY_VAR["openai"]
+        env = {var: None}
     elif provider == "custom":
         if (custom or {}).get("type") != "openai":
             raise ValueError("Codex needs an OpenAI-compatible custom endpoint")
@@ -2971,6 +3020,30 @@ def codex_launch(provider: str, model: str, custom: dict | None) -> tuple[list, 
         if err:
             raise ValueError(err)
         pid, name, var = "maude-custom", "Custom endpoint", CUSTOM_KEY_VAR
+        env = {var: None}
+    elif provider == "bedrock":
+        profile = _BEDROCK_PROFILE_RE.search(cl.get("aws") or "")
+        if not profile and not (merged.get("AWS_ACCESS_KEY_ID") and merged.get("AWS_SECRET_ACCESS_KEY")):
+            raise ValueError("no AWS Bedrock credentials saved")
+        region = merged.get("AWS_REGION") or merged.get("AWS_DEFAULT_REGION") or "us-west-2"
+        if not re.fullmatch(r"[a-z]{2}(-[a-z]+)+-\d", region):
+            raise ValueError("bad AWS region")
+        argv = ["-c", "model_provider=%s" % _toml_str(CODEX_BEDROCK_ID)]
+        if profile:
+            argv += ["-c", "model_providers.%s.aws.profile=%s" % (CODEX_BEDROCK_ID, _toml_str("bedrock"))]
+        argv += ["-c", "model_providers.%s.aws.region=%s" % (CODEX_BEDROCK_ID, _toml_str(region))]
+        env = {k: v for k, v in rc.items() if k.startswith("AWS_") and isinstance(v, str)}  # clauderc values are not in the ambient env
+        env["AWS_REGION"] = region
+        if profile:
+            env["AWS_PROFILE"] = "bedrock"
+        return argv, env
+    elif provider == "foundry":
+        key = merged.get("ANTHROPIC_FOUNDRY_API_KEY") or ""
+        if not key or not merged.get("ANTHROPIC_FOUNDRY_BASE_URL"):
+            raise ValueError("no Azure Foundry key or URL saved")
+        url = foundry_openai_url(merged["ANTHROPIC_FOUNDRY_BASE_URL"])
+        pid, name, var = "maude-foundry", "Azure Foundry", CODEX_FOUNDRY_KEY_VAR
+        env = {var: key}
     else:
         raise ValueError("unknown Codex provider: %r" % (provider,))
     argv = []
@@ -2978,7 +3051,9 @@ def codex_launch(provider: str, model: str, custom: dict | None) -> tuple[list, 
                  ("model_providers.%s.base_url" % pid, url), ("model_providers.%s.env_key" % pid, var),
                  ("model_providers.%s.wire_api" % pid, "responses")):
         argv += ["-c", "%s=%s" % (k, _toml_str(v))]
-    return argv, {var: None}
+    if provider == "foundry":  # Azure takes the key as an api-key header too; the value comes from the env var at run time
+        argv += ["-c", "model_providers.%s.env_http_headers={ api-key = %s }" % (pid, _toml_str(var))]
+    return argv, env
 
 
 def grok_launch(provider: str, model: str) -> tuple[list, dict]:
@@ -3034,7 +3109,8 @@ def _provider_launch(agent: str, provider: str, model: str, ctx: dict, cdir: Pat
         a, e, f = crush_launch(provider, m, custom, cdir)
         return a, e, f
     if agent == "Codex":
-        a, e = codex_launch(provider, model, custom)
+        cl = ctx.get("claude") or {}
+        a, e = codex_launch(provider, model, custom, {"rc": cl.get("rc"), "environ": ctx.get("environ"), "aws": cl.get("aws")})
         return a, e, {}
     a, e = grok_launch(provider, model)
     return a, e, {}

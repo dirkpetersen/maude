@@ -15,6 +15,19 @@
       {"label": "6 luna", "id": "gpt-6-luna"}
     ],
     "providers": {
+        "bedrock": [
+          {"label": "6 astra", "id": "global.openai.gpt-6-astra"},
+          {"label": "6 sol", "id": "global.openai.gpt-6-sol"},
+          {"label": "6 luna", "id": "global.openai.gpt-6-luna"},
+          {"label": "5.6 sol", "id": "global.openai.gpt-5.6-sol"}
+        ],
+        "foundry": [
+          {"label": "6.2 astra", "id": "gpt-6.2-astra"},
+          {"label": "6.2 sol", "id": "gpt-6.2-sol"},
+          {"label": "6.1 terra", "id": "gpt-6.1-terra"},
+          {"label": "6.1 sol", "id": "gpt-6.1-sol"},
+          {"label": "6 luna", "id": "gpt-6-luna"}
+        ],
         "openai": [
           {"label": "6.2 astra", "id": "gpt-6.2-astra"},
           {"label": "6.2 sol", "id": "gpt-6.2-sol"},

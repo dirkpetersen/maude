@@ -853,8 +853,10 @@ try:
             # Codex ticked for Work, OpenAI not: Save still saves and warns
             scr = await open_settings(pilot)
             tick("agents", "Codex", "work").value = True
+            tick("platforms", "bedrock", "work").value = False  # Codex also uses Bedrock and Foundry
+            tick("platforms", "foundry", "work").value = False
             await save_and_close(pilot, scr)
-            want = "Codex is ticked for Work, but none of its platforms are: tick OpenAI or Custom for Work."
+            want = "Codex is ticked for Work, but none of its platforms are: tick AWS Bedrock, Azure Foundry, OpenAI or Custom for Work."
             await wait_until(pilot, lambda: any(want in n.message for n in app._notifications))
             assert any(want in n.message and n.severity == "warning" for n in app._notifications), list(app._notifications)
             assert maude.load_usage()["agents"]["Codex"]["work"] is True

@@ -17,6 +17,7 @@ nav = [
     "cli.md",
     "security.md",
     "multi-cli-reviewers.md",
+    "codex-cloud-providers.md",
   ] },
 ]
 
