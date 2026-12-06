@@ -304,6 +304,17 @@ offer_agent_update('Kiro CLI', bad, ask=mk('y'), say=msgs.append, now=5000000)
 assert_eq "offer: Claude Code never asks" "([], 0)" "$(py "$OFFER
 offer_agent_update('Claude Code', up, ask=mk('y'), now=9e9)
 (calls, len(asked))")"
+assert_eq "offer: dialog answer yes -> updates, never asks" "(['Codex'], 0)" "$(py "$OFFER
+offer_agent_update('Codex', up, ask=mk('n'), now=9000000, answer=True)
+(calls, len(asked))")"
+assert_eq "offer: dialog answer no -> no update, never asks, even if due" "([], 0)" "$(py "$OFFER
+offer_agent_update('Codex', up, ask=mk('y'), now=9e9, answer=False)
+(calls, len(asked))")"
+assert_eq "question: installed + never checked" "Check for a Codex update? (never checked)" "$(py 'record_agent_update("Grok CLI", 1) or agent_update_question("Codex", now=9000000, installed=True)')"
+assert_eq "question: not installed -> None" "None" "$(py 'agent_update_question("Codex", now=9000000, installed=False)')"
+assert_eq "question: checked 3 days ago -> None" "None" "$(py 'record_agent_update("Codex", 9000000 - 3*86400) or agent_update_question("Codex", now=9000000, installed=True)')"
+assert_eq "question: Claude Code -> None" "None" "$(py 'agent_update_question("Claude Code", now=9e9, installed=True)')"
+assert_eq "question: lookup error -> None (console decides)" "None" "$(py 'agent_update_question("Nope", now=9e9)')"
 assert_eq "install offer: Enter -> runs and stamps" "(True, 'Codex is not installed. Install it now? [Y/n] ', True)" "$(py "
 qs = []
 ok = sandbox_install_agent('Codex', ask=lambda q: qs.append(q) or '', say=print, run=lambda t, say=print: True)

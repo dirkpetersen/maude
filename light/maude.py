@@ -2042,7 +2042,7 @@ def _after_agent(tool: str, model: str, fresh: bool, effort: str, ret: int, reru
     _pause(agent_exit_note(tool, model, ret, effort))
 
 
-def _open_other_tool(tool: str, model: str, fresh: bool, effort: str = "") -> None:
+def _open_other_tool(tool: str, model: str, fresh: bool, effort: str = "", update_answer: bool | None = None) -> None:
     cmd = tool_command(tool, model, fresh, effort)
     env = _child_env(tools=True, tool=tool)  # raw clauderc exports only
     if IS_MAC:  # offer the install (y/N, never sudo); the TUI is suspended here
@@ -2052,7 +2052,7 @@ def _open_other_tool(tool: str, model: str, fresh: bool, effort: str = "") -> No
             input("Press Enter to go back. ")
             return
         if was:  # already installed: maybe offer an update (a fresh install counts as just checked)
-            offer_agent_update(tool, lambda t: mac_ensure_tool(cmd[0], force=True))
+            offer_agent_update(tool, lambda t: mac_ensure_tool(cmd[0], force=True), answer=update_answer)
         else:
             record_agent_update(tool)
         cmd = [exe, *cmd[1:]]
@@ -2061,7 +2061,7 @@ def _open_other_tool(tool: str, model: str, fresh: bool, effort: str = "") -> No
             input("Press Enter to go back. ")
             return
     else:
-        offer_agent_update(tool, sandbox_agent_run)
+        offer_agent_update(tool, sandbox_agent_run, answer=update_answer)
     if tool == "Kiro CLI" and subprocess.run([cmd[0], "whoami"], capture_output=True, env=env).returncode != 0:
         # Interop is off in the sandbox, so a browser cannot open: use the device code flow.
         subprocess.run([cmd[0], "login", "--use-device-flow"], check=False, env=env)
@@ -2076,7 +2076,8 @@ def _timed(label: str):
     return f(label) if f else contextlib.nullcontext()
 
 
-def _open_project_win(path: Path, model: str, fresh: bool, tool: str, effort: str = "") -> None:
+def _open_project_win(path: Path, model: str, fresh: bool, tool: str, effort: str = "",
+                      update_answer: bool | None = None) -> None:
     """Windows: run the tool natively in the project folder, OUTSIDE the sandbox, with normal
     permission prompts (no bypass flag anywhere). Children go through mx._run so Ctrl+C
     never kills them."""
@@ -2108,7 +2109,8 @@ def _open_project_win(path: Path, model: str, fresh: bool, tool: str, effort: st
         with _timed("ensure_tool " + label):
             exe = mx.ensure_tool(label, mx.find_tool, refresh=mx.refresh_path)
         if exe and was:  # already installed: maybe offer an update
-            offer_agent_update(tool, lambda t: mx.ensure_tool(label, mx.find_tool, refresh=mx.refresh_path, force=True))
+            offer_agent_update(tool, lambda t: mx.ensure_tool(label, mx.find_tool, refresh=mx.refresh_path, force=True),
+                               answer=update_answer)
         elif exe:  # just installed counts as checked
             record_agent_update(tool)
     else:  # no installer known for it: only a hint, when it is truly missing
@@ -2131,7 +2133,7 @@ def _open_project_win(path: Path, model: str, fresh: bool, tool: str, effort: st
 
 
 def open_project(project_path: Path, model: str, *, fresh: bool = False,
-                 tool: str = DEFAULT_TOOL, effort: str = "") -> None:
+                 tool: str = DEFAULT_TOOL, effort: str = "", update_answer: bool | None = None) -> None:
     """Launch the selected AI tool for a project (Claude Code by default).
 
     For Claude Code:
@@ -2148,11 +2150,11 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False,
     with `has_claude_sessions()`; a failed `--continue` is retried once without it.
     """
     if IS_WIN:  # no chdir: the TUI must not hold the folder (delete would fail); children get cwd=
-        _open_project_win(project_path, model, fresh, tool, effort)
+        _open_project_win(project_path, model, fresh, tool, effort, update_answer)
         return
     os.chdir(project_path)
     if tool != DEFAULT_TOOL:
-        _open_other_tool(tool, model, fresh, effort)
+        _open_other_tool(tool, model, fresh, effort, update_answer)
         return
     mw = [model] if (model != MODEL_AUTO and claude_model_ok(model)) else []  # auto: no model argument at all
     head, env = ["claude", *mw], _child_env()  # sandbox: the ~/bin/claude wrapper takes the model as a word
@@ -2317,21 +2319,52 @@ def record_agent_update(tool: str, now: float | None = None) -> None:
         pass
 
 
-def offer_agent_update(tool: str, upgrade, ask=input, say=print, now: float | None = None) -> None:
+def agent_update_question(tool: str, now: float | None = None, installed=None) -> str | None:
+    """The TUI asks the weekly update question in a dialog before it suspends. Returns the question (the
+    console prompt without " [Y/n] ") when `tool` is an installed non-Claude agent whose check is due, else None.
+    The lookup is the one the open path uses (sandbox which, macOS _mac_find, Windows mx.find_tool + installer
+    entry). Unsure or any error: None, and the console prompt in offer_agent_update decides later."""
+    if tool == DEFAULT_TOOL:
+        return None
+    try:
+        binary = AGENT_BIN[tool]
+        if installed is None:
+            if IS_WIN:
+                installed = INSTALL_LABEL.get(tool, tool) in getattr(mx, "TOOL_INSTALL", {}) and bool(mx.find_tool(binary))
+            elif IS_MAC:
+                installed = bool(_mac_find(binary))
+            else:
+                installed = bool(shutil.which(binary))
+        now = time.time() if now is None else now
+        stamp = read_agent_updates().get(tool)
+        if not installed or not agent_update_due(stamp, now):
+            return None
+        return agent_update_prompt(tool, stamp, now).removesuffix(" [Y/n] ")
+    except Exception:
+        return None
+
+
+def offer_agent_update(tool: str, upgrade, ask=input, say=print, now: float | None = None,
+                       answer: bool | None = None) -> None:
     """Called when an installed non-Claude agent is about to start. If its last check is 7+ days ago (or never),
     ask; the time is recorded first, so a yes, a no, a failure and Ctrl+C all count as "checked" and the
-    question comes back after 7 days. upgrade(tool) does the update; nothing here ever blocks opening the project."""
+    question comes back after 7 days. upgrade(tool) does the update; nothing here ever blocks opening the project.
+    answer: the TUI already asked in a dialog (and recorded the time): True runs the update, False does nothing;
+    None (Explorer route, --windows, old callers) keeps the console question."""
     if tool == DEFAULT_TOOL:  # Claude Code is updated by `maude update`
         return
     now = time.time() if now is None else now
-    stamp = read_agent_updates().get(tool)
-    if not agent_update_due(stamp, now):
-        return
-    try:
-        yes = ask(agent_update_prompt(tool, stamp, now)).strip().lower() in ("", "y", "yes")
-    except (EOFError, KeyboardInterrupt):
-        yes = False
-    record_agent_update(tool, now)
+    if answer is None:
+        stamp = read_agent_updates().get(tool)
+        if not agent_update_due(stamp, now):
+            return
+        try:
+            yes = ask(agent_update_prompt(tool, stamp, now)).strip().lower() in ("", "y", "yes")
+        except (EOFError, KeyboardInterrupt):
+            yes = False
+        record_agent_update(tool, now)
+    else:
+        yes = answer
     if not yes:
         return
     try:
@@ -4724,6 +4757,35 @@ class ConfirmDeleteScreen(ModalScreen[bool]):
 
     @on(Button.Pressed, "#btn-no")
     def cancelled(self) -> None:
+        self.dismiss(False)
+
+
+class AgentUpdateScreen(ModalScreen[bool]):
+    """Weekly "Check for a <Agent> update?" question. Yes is focused (Enter = Yes); Escape = No."""
+
+    AUTO_FOCUS = "#btn-yes"
+    BINDINGS = [Binding("escape", "no", show=False)]
+
+    def __init__(self, question: str) -> None:
+        super().__init__()
+        self.question = question
+
+    def compose(self) -> ComposeResult:
+        with Container(id="confirm-box"):
+            yield Label(Text(self.question), id="confirm-title")
+            with Horizontal(id="confirm-buttons"):
+                yield Button("Yes", variant="primary", id="btn-yes")
+                yield Button("No", id="btn-no")
+
+    def action_no(self) -> None:
+        self.dismiss(False)
+
+    @on(Button.Pressed, "#btn-yes")
+    def yes(self) -> None:
+        self.dismiss(True)
+
+    @on(Button.Pressed, "#btn-no")
+    def no(self) -> None:
         self.dismiss(False)
 
 
@@ -7474,8 +7536,21 @@ class MaudeApp(App):
             except Exception:
                 fresh = False
         self._register_selected(path)
+        question = agent_update_question(self._tool)
+        if question is None:
+            self._run_project(path, fresh, None)
+            return
+        tool = self._tool
+
+        def answered(yes: bool | None) -> None:
+            record_agent_update(tool)  # yes, no and Escape all count as checked
+            self._run_project(path, fresh, bool(yes))
+        self.push_screen(AgentUpdateScreen(question), answered)
+
+    def _run_project(self, path: Path, fresh: bool, update_answer: bool | None) -> None:
         with self.suspend():
-            open_project(path, self._model, fresh=fresh, tool=self._tool, effort=self._effort)
+            open_project(path, self._model, fresh=fresh, tool=self._tool, effort=self._effort,
+                         update_answer=update_answer)
         # Auto-clear the checkbox after use — fresh-context is a one-shot
         # exception; the default is always to resume with history.
         if fresh:

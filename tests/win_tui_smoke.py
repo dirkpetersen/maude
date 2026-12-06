@@ -1708,6 +1708,46 @@ try:
             assert app._tool == "Kiro CLI", app._tool
     for size in ((80, 24), (100, 30), (120, 30), (120, 35)):
         asyncio.run(check_reach(size))
+    # M4: the weekly agent update question is a Yes/No dialog before the TUI suspends. Yes is focused (Enter = Yes),
+    # Escape = No; both record the time and tell open_project; not due -> no dialog.
+    import contextlib, time
+    maude.save_settings({"native_only_approved": False}); maude.save_tool("Codex")
+    assert "Codex" in mx.TOOL_INSTALL
+    real_find, real_open = mx.find_tool, maude.open_project
+    mx.find_tool = lambda b, *a, **k: "C:\\fake\\" + b  # the agent is installed
+    got = []
+    maude.open_project = lambda *a, **k: got.append(k.get("update_answer"))
+    async def check_update_dialog(due, key, want_answer):
+        maude.AGENT_UPDATES_FILE.unlink(missing_ok=True)
+        if not due:
+            maude.record_agent_update("Codex")
+        got.clear()
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            app = pilot.app
+            await pilot.pause()
+            await wait_table(pilot, 1)
+            app.suspend = contextlib.nullcontext
+            app._launch_project_now(proj)
+            if not due:
+                await wait_until(pilot, lambda: got)
+                assert got == [None] and len(app.screen_stack) == 1, (got, app.screen_stack)
+                return
+            await wait_until(pilot, lambda: isinstance(app.screen, maude.AgentUpdateScreen))
+            assert isinstance(app.screen, maude.AgentUpdateScreen) and not got, (app.screen, got)
+            await wait_until(pilot, lambda: app.focused is not None and app.focused.id == "btn-yes")
+            assert app.focused is not None and app.focused.id == "btn-yes", app.focused
+            assert "Check for a Codex update? (never checked)" in str(app.screen.query_one("#confirm-title").render())
+            await pilot.press(key); await pilot.pause()
+            await wait_until(pilot, lambda: got)
+            assert got == [want_answer] and len(app.screen_stack) == 1, (got, app.screen_stack)
+            assert abs(maude.read_agent_updates().get("Codex", 0) - time.time()) < 60, maude.read_agent_updates()
+    try:
+        asyncio.run(check_update_dialog(True, "enter", True))
+        asyncio.run(check_update_dialog(True, "escape", False))
+        asyncio.run(check_update_dialog(False, "enter", None))
+    finally:
+        mx.find_tool, maude.open_project = real_find, real_open
+        maude.AGENT_UPDATES_FILE.unlink(missing_ok=True)
     maude.save_settings({"native_only_approved": True}); maude.save_tool("Claude Code")
     print("win_tui_smoke ok")
 finally:
