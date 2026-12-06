@@ -122,6 +122,11 @@ IS_WIN = True
 o = scrub_env({'Path': 'p', 'Anthropic_Api_Key': 'k', 'aws_profile': 'x', 'Azure_Foo': 'z', 'openai_api_key': 'o'}, set())
 sorted(k for k in o if not k.startswith('AWS_'))")"
 
+assert_eq "always-scrubbed secrets go even when every platform is kept" "['HOME', 'ZHIPU_API_KEY']" "$(py "
+E = {'HOME': 'h', 'ZHIPU_API_KEY': 'z', 'ANTHROPIC_CUSTOM_HEADERS': 'x', 'CLAUDE_CODE_USE_VERTEX': '1', 'ANTHROPIC_VERTEX_PROJECT_ID': 'p',
+     'CLOUD_ML_REGION': 'r', 'GOOGLE_APPLICATION_CREDENTIALS': '/f'}
+sorted(scrub_env(E, set(PLATFORM_ENV)))")"
+
 # ── projects.json ──
 assert_eq "no file: empty" "{}" "$(py 'load_projects()')"
 assert_eq "no tag yet" "None" "$(py "project_tag('$d/proj/a')")"
@@ -158,6 +163,10 @@ done
 assert_eq "parked Bedrock counts as bedrock" "bedrock" "$(py "detect_claude_backend({}, False, parked_bedrock=True)")"
 assert_eq "a saved Anthropic key counts" "anthropic" "$(py "detect_claude_backend({}, False, anthropic_key=True)")"
 assert_eq "the environment counts too" "anthropic" "$(py "detect_claude_backend({}, False, {'ANTHROPIC_API_KEY': 'k'})")"
+assert_eq "sandbox: a bedrock profile in ~/.aws/config alone means bedrock" "bedrock" "$(py "detect_claude_backend({}, False, aws_config='[profile bedrock]\\n')")"
+assert_eq "sandbox: [bedrock] section too" "bedrock" "$(py "detect_claude_backend({}, False, aws_config='[bedrock]\\nx=1\\n')")"
+assert_eq "native: the aws config alone selects nothing" "None" "$(py "NATIVE = True; detect_claude_backend({}, False, aws_config='[profile bedrock]\\n')")"
+assert_eq "an active Anthropic key wins over Foundry" "anthropic" "$(py "detect_claude_backend({'CLAUDE_CODE_USE_FOUNDRY':'1','ANTHROPIC_FOUNDRY_BASE_URL':'u'}, True, anthropic_key=True)")"
 assert_eq "a login wins over a Foundry clauderc, like the wrapper" "login" "$(py "detect_claude_backend({'CLAUDE_CODE_USE_FOUNDRY':'1','ANTHROPIC_FOUNDRY_BASE_URL':'u'}, True)")"
 
 P="{'a': {}, 'b': {'tag': 'home', 'agent': 'Codex'}, 'c': {'model': 'm'}}"

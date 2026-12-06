@@ -1854,6 +1854,10 @@ PLATFORM_ENV = {
     "xai": (("XAI_API_KEY",), ()),
     "perplexity": (("PERPLEXITY_API_KEY",), ()),
     "custom": (("MAUDE_CUSTOM_KEY",), ())}
+# Secrets with no Maude platform: always scrubbed, never kept.
+# shortcut: ZHIPU_API_KEY is not scrubbed because lib/opencode.sh uses it, add a platform for it if it must follow Home/Work
+ALWAYS_SCRUB_ENV = (("ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_USE_VERTEX", "CLOUD_ML_REGION",
+                     "GOOGLE_APPLICATION_CREDENTIALS"), ("ANTHROPIC_VERTEX_",))
 
 
 def _project_record(raw) -> dict:
@@ -1966,7 +1970,7 @@ def scrub_env(env: dict, keep_platforms) -> dict:
     """A new env without any variable of a platform not in keep_platforms (names case-insensitive on Windows).
     When bedrock is not kept, the AWS shared files point at the null device so an SDK finds no profile."""
     out = {}
-    drop = [PLATFORM_ENV[p] for p in PLATFORM_ENV if p not in keep_platforms]
+    drop = [PLATFORM_ENV[p] for p in PLATFORM_ENV if p not in keep_platforms] + [ALWAYS_SCRUB_ENV]
     for k, v in env.items():
         n = k.upper() if IS_WIN else k
         if not any(n in names or n.startswith(prefixes) for names, prefixes in drop):
@@ -1977,20 +1981,23 @@ def scrub_env(env: dict, keep_platforms) -> dict:
 
 
 def detect_claude_backend(rc: dict, logged_in: bool, environ=None, parked_bedrock: bool = False,
-                          anthropic_key: bool = False) -> str | None:
+                          anthropic_key: bool = False, aws_config: str = "") -> str | None:
     """"foundry", "bedrock", "login", "anthropic" or None, in the order the backend is chosen (claude_env_from):
-    custom base URL, claude.ai login, Foundry, Bedrock, then a plain key. `rc` = read_clauderc(), `logged_in` =
-    have_claude_login(), `anthropic_key` = a saved Anthropic key is in use."""
+    an active Anthropic key (wins natively), custom base URL, claude.ai login, Foundry, Bedrock, then a plain key.
+    `rc` = read_clauderc(), `logged_in` = have_claude_login(), `anthropic_key` = a saved Anthropic key is in use,
+    `aws_config` = text of ~/.aws/config (the sandbox wrapper picks Bedrock from a bedrock profile alone)."""
     m = {**(environ or {}), **rc}
+    if anthropic_key:
+        return "anthropic"
     if m.get("ANTHROPIC_BASE_URL"):
         return "anthropic"
     if logged_in:
         return "login"
     if m.get("CLAUDE_CODE_USE_FOUNDRY") == "1" and m.get("ANTHROPIC_FOUNDRY_BASE_URL"):
         return "foundry"
-    if m.get("CLAUDE_CODE_USE_BEDROCK") == "1" or parked_bedrock:
+    if m.get("CLAUDE_CODE_USE_BEDROCK") == "1" or parked_bedrock or (not NATIVE and _BEDROCK_PROFILE_RE.search(aws_config)):
         return "bedrock"
-    return "anthropic" if anthropic_key or m.get("ANTHROPIC_API_KEY") or m.get("ANTHROPIC_AUTH_TOKEN") else None
+    return "anthropic" if m.get("ANTHROPIC_API_KEY") or m.get("ANTHROPIC_AUTH_TOKEN") else None
 
 
 def migrate_tags(projects: dict, backend: str | None) -> dict:
