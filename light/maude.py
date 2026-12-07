@@ -8473,14 +8473,15 @@ class MaudeApp(App):
         color: #72c09a;
     }
 
-    /* The focused cell gets a small box, the only cursor in the table. */
+    /* No coloured block on the focused cell (owner): a focused ticked X is only brighter. */
     #creds-box Checkbox.use-col:focus > .toggle--button {
-        background: #7a5a5a;
-        color: #7a5a5a;
+        background: #242424;
+        color: #242424;
     }
 
     #creds-box Checkbox.use-col.-on:focus > .toggle--button {
-        color: #72c09a;
+        color: #ffffff;
+        text-style: bold;
     }
 
     #creds-box Checkbox.use-col:focus {
