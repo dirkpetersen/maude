@@ -5927,6 +5927,9 @@ class CredsEntryScreen(ModalScreen[bool]):
                         w.call_after_refresh(lambda: w.is_attached and body.scroll_home(animate=False))
                     else:
                         w.call_after_refresh(lambda: w.is_attached and w.scroll_visible(animate=False))
+                        # a slow machine may run that hop on the old pane's geometry; check once more when the
+                        # layout has settled (a no-op when the field is already in view)
+                        self.set_timer(0.2, lambda: w.is_attached and w.has_focus and w.scroll_visible(animate=False))
             except Exception:  # the widget is gone (screen closed): nothing to focus
                 pass
         self.call_after_refresh(go)
