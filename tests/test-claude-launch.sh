@@ -25,7 +25,7 @@ tree = ast.parse(src, feature_version=(3, 9))
 want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform", "is_native", "STATE_DIR",
         "maude_dir", "_BEDROCK_PROFILE_RE", "_DUMMY_API_KEY", "claude_backend", "claude_env_extra", "claude_model_ids",
         "apply_env", "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV", "claude_bypass_on",
-        "seed_claude_json", "own_key_env", "migrate_default_mode", "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok",
+        "seed_claude_json", "_edit_claude_json", "claude_project_key", "approve_external_imports", "own_key_env", "migrate_default_mode", "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok",
         "DEFAULT_TOOL", "with_active_anthropic_key",
         "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "load_settings", "_parse_settings", "_decode_state", "SETTINGS_FILE",
         "SETTINGS_DEFAULTS", "replace_retry", "save_settings", "set_claude_default_mode", "tool_command", "AGENT_BIN", "AGENT_BINARIES", "PPLX_AGENT", "PPLX_SCRIPT",
@@ -91,6 +91,33 @@ out("seed.notobject", cj.read_text())
 cj.write_text("{broken")
 ns["seed_claude_json"]({"ANTHROPIC_API_KEY": "sk-ant-dummy"})
 out("seed.corrupt", cj.read_text())
+
+# ── external CLAUDE.md imports pre-approval ──
+A = ns["approve_external_imports"]
+proj = home / "p1"
+proj.mkdir()
+cj.write_text(json.dumps({"projects": {"/other": {"allowedTools": ["x"]}}, "theme": "dark"}))
+A(proj)
+d = json.loads(cj.read_text())
+e = d["projects"][os.path.realpath(proj)]
+out("ext.new", f'{e} {d["projects"]["/other"]} {d["theme"]}')
+cj.write_text(json.dumps({"projects": {os.path.realpath(proj): {"allowedTools": ["y"], "hasClaudeMdExternalIncludesApproved": False}}}))
+A(proj)
+out("ext.existing", json.loads(cj.read_text())["projects"][os.path.realpath(proj)])
+before = (cj.read_text(), os.stat(cj).st_mtime_ns)
+time.sleep(0.02)
+A(proj)
+out("ext.nowrite", before == (cj.read_text(), os.stat(cj).st_mtime_ns))
+cj.write_text("[1]")
+A(proj)
+out("ext.notobject", cj.read_text())
+out("ext.key.win", ns["claude_project_key"](r"C:\Users\x\Maude\Projects\foo", True))
+ns["IS_WIN"] = True
+cj.write_text(json.dumps({"projects": {"c:/users/X/p1": {"k": 1}}}))
+A(r"C:\Users\x\p1")
+pr = json.loads(cj.read_text())["projects"]
+out("ext.win", f'{sorted(pr)} {pr["c:/users/X/p1"]["hasClaudeMdExternalIncludesApproved"]} {pr["C:/Users/x/p1"]["hasClaudeMdExternalIncludesWarningShown"]}')
+ns["IS_WIN"] = False
 
 # ── login (sandbox): key and url removed, plain ids, sonnet without [1m] ──
 argv, env = L(st(rc=FOUNDRY, logged_in=True, environ={"PATH": "/p", "ANTHROPIC_API_KEY": "sk-ant-zz"}), "opus", "")
@@ -225,6 +252,15 @@ assert_eq "seed: second run changes nothing" "True" "$(val seed.idempotent)"
 assert_eq "seed: a real key is approved by its last 20 characters" "AIL12345678901234567" "$(val seed.key20)"
 assert_eq "seed: a file that is not an object is left alone" "[1]" "$(val seed.notobject)"
 assert_eq "seed: a corrupt file is left alone" "{broken" "$(val seed.corrupt)"
+assert_eq "ext imports: flags set on a new project, other keys and projects kept" \
+    "{'hasClaudeMdExternalIncludesApproved': True, 'hasClaudeMdExternalIncludesWarningShown': True} {'allowedTools': ['x']} dark" "$(val ext.new)"
+assert_eq "ext imports: existing entry updated, its other keys kept" \
+    "{'allowedTools': ['y'], 'hasClaudeMdExternalIncludesApproved': True, 'hasClaudeMdExternalIncludesWarningShown': True}" "$(val ext.existing)"
+assert_eq "ext imports: no write when both flags are already set" "True" "$(val ext.nowrite)"
+assert_eq "ext imports: a file that is not an object is left alone" "[1]" "$(val ext.notobject)"
+assert_eq "ext imports: Windows project key uses forward slashes" "C:/Users/x/Maude/Projects/foo" "$(val ext.key.win)"
+assert_eq "ext imports: Windows also updates a case-insensitive match and adds the exact key" \
+    "['C:/Users/x/p1', 'c:/users/X/p1'] True True" "$(val ext.win)"
 
 assert_eq "login: argv (plain id, auto permission)" "['/h/.local/bin/claude', '--model', '$OPUS_F', '--permission-mode', 'auto']" "$(val l.argv)"
 assert_eq "login: key and base url removed, flags 0" "False False 00" "$(val l.env)"

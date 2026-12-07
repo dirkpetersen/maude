@@ -702,6 +702,28 @@ def seed_claude_json(env: dict) -> None:
     if not key:
         return
     entry = key[-20:]
+
+    def edit(data: dict) -> bool:
+        resp = data.get("customApiKeyResponses")
+        if not isinstance(resp, dict):
+            resp = {}
+        approved = resp.get("approved")
+        if not isinstance(approved, list):
+            approved = []
+        if entry in approved:
+            return False
+        resp["approved"] = approved + [entry]
+        resp.setdefault("rejected", [])
+        data["customApiKeyResponses"] = resp
+        return True
+
+    _edit_claude_json(edit)
+
+
+def _edit_claude_json(edit) -> None:
+    """Safe read-modify-write of ~/.claude.json for `edit(data) -> changed`: realpath, keeps every other key and the
+    file mode, a missing file is created, a file that is not a JSON object is left alone, no write when `edit`
+    returns False, atomic temp file + replace. Best effort, never raises."""
     try:
         path = os.path.realpath(Path.home() / ".claude.json")
         try:
@@ -712,17 +734,8 @@ def seed_claude_json(env: dict) -> None:
             mode = os.stat(path).st_mode & 0o777
         except FileNotFoundError:
             data, mode = {"numStartups": 1}, 0o600
-        resp = data.get("customApiKeyResponses")
-        if not isinstance(resp, dict):
-            resp = {}
-        approved = resp.get("approved")
-        if not isinstance(approved, list):
-            approved = []
-        if entry in approved:
+        if not edit(data):
             return
-        resp["approved"] = approved + [entry]
-        resp.setdefault("rejected", [])
-        data["customApiKeyResponses"] = resp
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".claude-json-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -738,6 +751,45 @@ def seed_claude_json(env: dict) -> None:
             raise
     except Exception:
         pass
+
+
+def claude_project_key(path, is_win: bool) -> str:
+    """Pure. The key Claude Code uses for a folder in ~/.claude.json "projects": forward slashes on Windows (not
+    verified there), the real absolute path elsewhere."""
+    return str(path).replace("\\", "/") if is_win else os.path.realpath(str(path))
+
+
+def approve_external_imports(project_path) -> None:
+    """Owner policy: pre-approve Claude Code's "external CLAUDE.md imports" question for this project (Maude's
+    MAUDE.md and the user's rules live outside the project folder). Sets hasClaudeMdExternalIncludesApproved and
+    hasClaudeMdExternalIncludesWarningShown, only these two keys; on Windows an existing project key that differs
+    only in case or slash style is updated too. No write when already set. Never raises."""
+    key = claude_project_key(project_path, IS_WIN)
+    flags = ("hasClaudeMdExternalIncludesApproved", "hasClaudeMdExternalIncludesWarningShown")
+
+    def edit(data: dict) -> bool:
+        projects = data.get("projects")
+        if not isinstance(projects, dict):
+            projects = {}
+        keys = [key]
+        if IS_WIN:
+            keys += [k for k in projects if isinstance(k, str) and k != key
+                     and k.replace("\\", "/").casefold() == key.casefold()]
+        changed = False
+        for k in keys:
+            entry = projects.get(k)
+            if not isinstance(entry, dict):
+                entry = {}
+            if all(entry.get(f) is True for f in flags):
+                continue
+            entry.update({f: True for f in flags})
+            projects[k] = entry
+            changed = True
+        if changed:
+            data["projects"] = projects
+        return changed
+
+    _edit_claude_json(edit)
 
 
 def _decode_text_strict(raw: bytes) -> str:
@@ -3438,6 +3490,7 @@ def _open_claude(path: Path, model: str, fresh: bool, provider: str, tag: str | 
             first = "continue" if mx.has_claude_sessions(str(path), launch_spec(DEFAULT_TOOL, provider, model, tag, fresh, ctx)[1]) else ""
     elif IS_MAC and not _mac_has_claude_sessions(path, launch_spec(DEFAULT_TOOL, provider, model, tag, fresh, ctx)[1]):
         first = ""  # no session, so --continue would only fail and start claude twice
+    approve_external_imports(path)
     ret = run(first)
     if first == "continue" and not agent_quit_normally(ret):  # Ctrl+C / Ctrl+Break is a quit, not a failure
         if not IS_WIN and _has_claude_sessions(path):
