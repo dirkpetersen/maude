@@ -2163,22 +2163,38 @@ def usage_defaults() -> dict:
             for section, rows in (("agents", USAGE_AGENTS), ("platforms", USAGE_PLATFORMS))}
 
 
-def usage_share_file() -> Path | None:
-    """<share root>/.maude-usage.json: the Work/Home ticks shared by the sandbox and maude.exe (never a key).
-    None on macOS (no share) and when the share folder does not exist (it is never created here)."""
+TAGS_SHARE = ".maude-tags.json"
+
+
+def usage_share_file(name: str = ".maude-usage.json") -> Path | None:
+    """<share root>/.maude-usage.json (the Work/Home ticks) or, with name=TAGS_SHARE, the project tags: shared by the
+    sandbox and maude.exe (never a key). None on macOS (no share) and when the share folder does not exist (it is
+    never created here)."""
     if IS_MAC:
         return None
     root = PROJECTS_DIR.parent
-    return root / ".maude-usage.json" if root.is_dir() else None
+    return root / name if root.is_dir() else None
 
 
-def write_usage_share(usage: dict) -> bool:
-    """Write the shared ticks atomically. True when written or when there is no share; False on an error."""
-    f = usage_share_file()
+def _read_share_json(name: str):
+    """The parsed shared file, or None when it is missing, unreadable or invalid JSON."""
+    try:
+        f = usage_share_file(name)
+        # a sandbox agent can write the share: a regular file of at most 64 KiB only (a link to /dev/zero would hang the start)
+        if f and f.is_file() and not f.is_symlink() and f.stat().st_size <= 65536:
+            return json.loads(f.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError, MemoryError):
+        pass
+    return None
+
+
+def write_usage_share(usage: dict, name: str = ".maude-usage.json") -> bool:
+    """Write a shared file atomically. True when written or when there is no share; False on an error."""
+    f = usage_share_file(name)
     if f is None:
         return True
     try:
-        fd, tmp = tempfile.mkstemp(dir=str(f.parent), prefix=".usage-", suffix=".tmp")
+        fd, tmp = tempfile.mkstemp(dir=str(f.parent), prefix=".share-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 json.dump(usage, fh, indent=2, sort_keys=True)
@@ -2206,14 +2222,7 @@ def load_usage(settings: dict | None = None) -> dict:
     """The shared <share>/.maude-usage.json when it is a JSON object, else settings.json "usage", merged over
     usage_defaults(). Anything unknown or not a bool gives the default. Never raises."""
     usage = usage_defaults()
-    saved = None
-    try:
-        f = usage_share_file()
-        # a sandbox agent can write the share: a regular file of at most 64 KiB only (a link to /dev/zero would hang the start)
-        if f and f.is_file() and not f.is_symlink() and f.stat().st_size <= 65536:
-            saved = json.loads(f.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError, RecursionError, MemoryError):
-        pass
+    saved = _read_share_json(".maude-usage.json")
     if not isinstance(saved, dict):
         saved = (load_settings() if settings is None else settings).get("usage")
     for section, rows in usage.items():
@@ -2288,9 +2297,76 @@ def _project_key(path) -> str:
     return _pkey(os.path.realpath(str(path)))
 
 
+def _share_key(base: str, name: str) -> str:
+    return _pkey(os.path.join(base, name))
+
+
+def _share_tags() -> dict | None:
+    """{folder name: "home"|"work"} from <share>/.maude-tags.json, or None when the file is missing or not an object
+    (then the local records are the truth). Bad entries are dropped."""
+    obj = _read_share_json(TAGS_SHARE)
+    if not isinstance(obj, dict):
+        return None
+    return {n: t for n, t in obj.items() if isinstance(n, str) and n not in ("", ".", "..") and t in USAGE_MODES
+            and not any(c in n for c in "/\\\0")}
+
+
 def load_projects() -> dict:
-    """{project key: {"tag", "agent", "provider", "model"}} from ~/.maude/project-tags.json. A missing or corrupt file,
-    or a bad record, gives nothing for it. Never raises."""
+    """{project key: {"tag", "agent", "provider", "model"}}. The tag of a project directly in the share's Projects
+    folder comes from the shared <share>/.maude-tags.json when that file is valid (no entry = untagged); everything
+    else from ~/.maude/project-tags.json. A missing or corrupt file, or a bad record, gives nothing. Never raises."""
+    projects = _load_local_projects()
+    shared = _share_tags()
+    if shared is None:
+        return projects
+    base = os.path.realpath(PROJECTS_DIR)
+    by_key = {_share_key(base, n): t for n, t in shared.items()}
+    pbase = _pkey(base)
+    for k in list(projects):
+        if _pkey(os.path.dirname(k)) == pbase:
+            projects[k].pop("tag", None)
+            if not projects[k]:
+                del projects[k]
+    for k, t in by_key.items():
+        projects.setdefault(k, {})["tag"] = t
+    return projects
+
+
+# Set by every store: False when the last write of the shared tags failed (the TUI then tells the user).
+SHARE_TAGS_OK = True
+
+
+def _sync_share_tags(projects: dict) -> None:
+    """Write the tags of the projects directly in the share's Projects folder to <share>/.maude-tags.json (by folder
+    name), only when they changed. Outside folders are never written. A failure only sets SHARE_TAGS_OK."""
+    global SHARE_TAGS_OK
+    SHARE_TAGS_OK = True
+    if usage_share_file(TAGS_SHARE) is None:
+        return
+    try:
+        base = os.path.realpath(PROJECTS_DIR)
+        old = _share_tags()
+        names = {}
+        for n in [*os.listdir(base), *(old or {})]:  # real folder names (the key may be case-folded)
+            names.setdefault(_share_key(base, n), n)
+        pbase = _pkey(base)
+        new = {names[k]: r["tag"] for k, r in projects.items()
+               if r.get("tag") in USAGE_MODES and _pkey(os.path.dirname(k)) == pbase and k in names}
+        if new != old:
+            SHARE_TAGS_OK = write_usage_share(new, TAGS_SHARE)
+    except OSError:
+        SHARE_TAGS_OK = False
+
+
+def seed_tags_share() -> None:
+    """Share exists, shared tags file missing: write the tags of the local records once. Never overwrites."""
+    f = usage_share_file(TAGS_SHARE)
+    if f is not None and not f.exists():
+        _sync_share_tags(_load_local_projects())
+
+
+def _load_local_projects() -> dict:
+    """The records of ~/.maude/project-tags.json only."""
     try:
         obj = _parse_settings(PROJECTS_FILE.read_bytes())
     except OSError:
@@ -2312,9 +2388,10 @@ def _store_projects(projects: dict) -> bool:
             pass
         _write_private(PROJECTS_FILE, (json.dumps({"version": 1, "projects": projects}, indent=2, sort_keys=True)
                                        + "\n").encode("utf-8"))
-        return True
     except OSError:
         return False
+    _sync_share_tags(projects)
+    return True
 
 
 def save_project(path, **fields) -> bool:
@@ -8878,6 +8955,7 @@ class MaudeApp(App):
         self._bar_on = False  # the warning bar (#win-warning) is active
         self._settings = load_settings()
         seed_usage_share(self._settings)
+        seed_tags_share()
         self._usage = load_usage(self._settings)
         self._custom = load_custom(self._settings)
         self._tag: str | None = None  # Home/Work tag of the highlighted project (None = untagged or none)
@@ -9208,6 +9286,8 @@ class MaudeApp(App):
         if tag not in USAGE_MODES:
             return
         save_project(path, tag=tag)
+        if not SHARE_TAGS_OK:
+            self.notify("The tag is saved here, but not in the shared .maude-tags.json (could not write it).", severity="warning")
         self._refresh_table()
         self._select_project(path)
         self._apply_project(str(path), notify_snap=True)
@@ -9892,6 +9972,7 @@ def headless_open(args: list[str]) -> int:
     migrate_default_mode()
     folder = Path(os.path.realpath(path))
     seed_usage_share(load_settings())
+    seed_tags_share()
     migrate_workhome(lambda: [p["path"] for p in list_projects()] + [f for f in plat_outside_projects() if os.path.isdir(f)])
     rec = load_projects().get(_project_key(folder), {})
     tag = rec.get("tag")

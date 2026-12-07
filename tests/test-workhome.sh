@@ -267,4 +267,34 @@ assert_eq "shared file that is not an object falls back" "True" "$(py "load_usag
 assert_eq "write_usage_share writes and is read back" "False" "$(py "u = usage_defaults(); u['agents']['Codex']['home'] = False; write_usage_share(u); load_usage()['agents']['Codex']['home']")"
 assert_eq "no temp file is left in the share" "1" "$(ls -A "$d/home/Maude" | wc -l)"
 
+# ── shared project tags: <share>/.maude-tags.json (keyed by folder name, share projects only) ──
+TG="$d/home/Maude/.maude-tags.json"
+rm -f "$SH" "$TG"; mkdir -p "$d/home/Maude/Projects/p1" "$d/home/Maude/Projects/p2" "$d/home/Maude/Projects/p3" "$d/out"
+P="$d/home/Maude/Projects"
+printf '{"version": 1, "projects": {"%s": {"tag": "work", "agent": "Codex"}, "%s": {"tag": "home"}, "%s": {"tag": "work"}}}\n' "$P/p1" "$P/p2" "$d/out" > "$d/home/.maude/project-tags.json"
+py "seed_tags_share()" > /dev/null
+assert_eq "seed copies the share tags once, outside folders never" '{"p1": "work", "p2": "home"}' "$(py "json.dumps(json.load(open('$TG')), sort_keys=True)")"
+echo '{"p1": "home"}' > "$TG"
+py "seed_tags_share()" > /dev/null
+assert_eq "seed never overwrites" '{"p1": "home"}' "$(py "json.dumps(json.load(open('$TG')))")"
+assert_eq "the shared tag wins over the local one" "home" "$(py "project_tag('$P/p1')")"
+assert_eq "no entry in a valid file = untagged, even with a local tag" "None" "$(py "project_tag('$P/p2')")"
+assert_eq "agent stays from the local record" "Codex" "$(py "load_projects()[_project_key('$P/p1')]['agent']")"
+assert_eq "an outside folder keeps its local tag" "work" "$(py "project_tag('$d/out')")"
+py "save_project('$P/p3', tag='work')" > /dev/null
+py "save_project('$d/out', tag='home')" > /dev/null
+assert_eq "set writes the file, an outside folder never" '{"p1": "home", "p3": "work"}' "$(py "json.dumps(json.load(open('$TG')), sort_keys=True)")"
+py "clear_project_tag('$P/p3')" > /dev/null
+assert_eq "clear removes the entry" '{"p1": "home"}' "$(py "json.dumps(json.load(open('$TG')))")"
+py "move_project_record(_project_key('$P/p1'), _project_key('$P/p2'))" > /dev/null
+assert_eq "rename moves the entry" '{"p2": "home"}' "$(py "json.dumps(json.load(open('$TG')))")"
+py "forget_project('$P/p2')" > /dev/null
+assert_eq "delete removes the entry" '{}' "$(py "json.dumps(json.load(open('$TG')))")"
+echo 'not json {' > "$TG"
+assert_eq "an invalid file falls back to the local record" "home" "$(py "project_tag('$d/out')")"
+py "save_project('$P/p1', tag='work')" > /dev/null
+assert_eq "a write replaces an invalid file" '{"p1": "work"}' "$(py "json.dumps(json.load(open('$TG')))")"
+rm -f "$TG"
+assert_eq "a missing file falls back to the local record" "work" "$(py "project_tag('$P/p1')")"
+
 suite_summary
