@@ -1794,7 +1794,7 @@ try:
             await pilot.pause()
             scr.query_one("#btn-create").press()
             await pilot.pause()
-            assert app.screen is scr and not (maude.PROJECTS_DIR / "nul").exists()
+            assert app.screen is scr and "nul" not in os.listdir(maude.PROJECTS_DIR)  # not .exists(): Windows answers True for the NUL device
             scr.query_one("#btn-cancel").press()
             await wait_until(pilot, lambda: len(app.screen_stack) == 1)
             # t on a project opens the tag dialog; Cancel changes nothing, Work sets it
