@@ -104,6 +104,11 @@ assert_eq "refuse a worktree (.git is a file)" "True" "$(py "P='$RP'
 r = rename_project(P + '/wt', 'wt2', P); r[0] is None and 'worktree' in r[1]")"
 assert_eq "refuse outside the Projects folder" "True" "$(py "P='$RP'
 r = rename_project('$R/outside/x', 'y', P); r[0] is None and os.path.isdir('$R/outside/x')")"
+# Rename from inside the folder: Maude moves its own cwd home first (drvfs refuses to rename a held cwd: EACCES)
+mkdir -p "$RP/held/sub"
+assert_eq "rename moves out of its own cwd" "(True, True)" "$(py "P='$RP'
+os.chdir(P + '/held/sub'); new, msg = rename_project(P + '/held', 'held2', P)
+(new is not None and os.path.isdir(P + '/held2'), os.getcwd() == os.path.expanduser('~'))")"
 # Claude history clash: both kept, warning, folder still renamed
 E1=$(printf '%s' "$RP/c1" | sed 's/[^A-Za-z0-9]/-/g'); E2=$(printf '%s' "$RP/c2" | sed 's/[^A-Za-z0-9]/-/g')
 mkdir -p "$d/home/.claude/projects/$E1" "$d/home/.claude/projects/$E2"

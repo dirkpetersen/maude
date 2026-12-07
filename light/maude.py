@@ -2388,11 +2388,7 @@ def rename_project(path, raw_name: str, projects_dir=None) -> tuple:
         return None, err
     new = path.parent / name
     old_names, old_key = claude_history_names(path), _project_key(path)
-    try:
-        if Path.cwd().resolve().is_relative_to(path.resolve()):  # our own cwd inside it blocks a rename on drvfs/NTFS
-            os.chdir(Path.home())
-    except OSError:
-        pass
+    _leave_cwd(path)
     try:
         os.rename(path, new)
     except PermissionError as e:
@@ -3932,8 +3928,18 @@ def features(github: bool, outside: bool) -> str:
     return mx.features(github, outside and HAS_SANDBOX) if IS_WIN else "GitHub" if github else ""
 
 
+def _leave_cwd(path: Path) -> None:
+    """Our own cwd inside `path` blocks a rename or move on drvfs/NTFS (EACCES): go home first."""
+    try:
+        if Path.cwd().resolve().is_relative_to(path.resolve()):
+            os.chdir(Path.home())
+    except OSError:
+        pass
+
+
 def soft_delete(project_path: Path) -> None:
     """Move project to .deleted/ and forget its Home/Work record."""
+    _leave_cwd(project_path)
     DELETED_DIR.mkdir(parents=True, exist_ok=True)
     dest = DELETED_DIR / project_path.name
     if dest.exists():
