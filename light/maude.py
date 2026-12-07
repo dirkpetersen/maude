@@ -5826,6 +5826,10 @@ class CredsEntryScreen(ModalScreen[bool]):
             if is_native():  # a bypass: sandbox only. An old managed permissions.yaml is removed (a user's own file stays).
                 try:
                     apply_kiro_allow_all(False)
+                    s = load_settings()
+                    if s.get("kiro_allow_all"):  # a stale True from an older build: clear it, the box is gone natively
+                        s["kiro_allow_all"] = False
+                        save_settings(s)
                 except OSError:
                     pass
                 yield Label("Kiro: allow all actions is offered only in the Maude sandbox.", id="creds-kiro-warn")

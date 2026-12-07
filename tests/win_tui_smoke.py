@@ -1185,12 +1185,13 @@ try:
         kf = home / ".kiro" / "settings" / "permissions.yaml"
         kf.parent.mkdir(parents=True, exist_ok=True)
         kf.write_text(maude.KIRO_RULES)  # an old managed file: opening Settings natively removes it
+        st = maude.load_settings(); st["kiro_allow_all"] = True; maude.save_settings(st)  # and clears the old setting
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             scr = await open_settings(pilot)
             assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 40
             assert not scr.query("#creds-kiro"), "Kiro allow-all is a bypass: not offered natively"
             assert "only in the Maude sandbox" in str(scr.query_one("#creds-kiro-warn").render())
-            assert not kf.exists()
+            assert not kf.exists() and maude.load_settings().get("kiro_allow_all") is False
             assert not maude.claude_bypass_on(maude.load_settings(), "windows"), "Claude bypass is never native"
             scr.query_one("#btn-creds-save").press(); await pilot.pause()
             await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
@@ -2035,7 +2036,7 @@ try:
             await choose("unflag")
             await wait_until(pilot, lambda: maude.project_tag(pm2) is None)
             rec = maude.load_projects()[maude._project_key(pm2)]
-            assert maude.project_tag(pm2) is None and rec.get("agent") in maude.AGENTS and "tag" not in rec, rec  # natively AWS Kiro is skipped: the first viable agent
+            assert maude.project_tag(pm2) is None and rec.get("agent") == "Kiro CLI" and "tag" not in rec, rec  # natively, Work with nothing configured: AWS Kiro is refused, the first viable agent is Kiro CLI (owner decision), never the global last agent
             # Rename: bad names keep the dialog open, a good one moves the folder, the Claude history dir, the record
             maude.save_project(pm2, tag="work")
             enc = lambda p: __import__("re").sub(r"[^A-Za-z0-9]", "-", str(p))
