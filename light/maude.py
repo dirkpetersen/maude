@@ -2389,7 +2389,15 @@ def rename_project(path, raw_name: str, projects_dir=None) -> tuple:
     new = path.parent / name
     old_names, old_key = claude_history_names(path), _project_key(path)
     try:
+        if Path.cwd().resolve().is_relative_to(path.resolve()):  # our own cwd inside it blocks a rename on drvfs/NTFS
+            os.chdir(Path.home())
+    except OSError:
+        pass
+    try:
         os.rename(path, new)
+    except PermissionError as e:
+        return None, ("Could not rename: %s. A program still has the folder open (Explorer, an editor, a terminal "
+                      "in that folder, a running agent). Close it and try again." % e)
     except OSError as e:
         return None, "Could not rename: %s" % e
     notes = []
@@ -3465,10 +3473,17 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: s
         if IS_MAC:
             mac_offer("git")
             mac_offer("gh")
-    if tool == DEFAULT_TOOL:
-        _open_claude(project_path, model, fresh, provider, tag, ctx)
-    else:
-        _open_other(project_path, tool, model, fresh, provider, tag, ctx, update_answer)
+    try:
+        if tool == DEFAULT_TOOL:
+            _open_claude(project_path, model, fresh, provider, tag, ctx)
+        else:
+            _open_other(project_path, tool, model, fresh, provider, tag, ctx, update_answer)
+    finally:
+        if not IS_WIN:  # leave the folder: on the drvfs share a held cwd makes Rename and Delete fail (EACCES)
+            try:
+                os.chdir(Path.home())
+            except OSError:
+                pass
     return ""
 
 
