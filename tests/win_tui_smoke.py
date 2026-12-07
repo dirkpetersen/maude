@@ -570,6 +570,7 @@ try:
     OP(proj, "sonnet", fresh=False)
     assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     # retry rules with a failing agent: no sessions = exactly one run; sessions = --continue, then one retry without it
+    import builtins; _real_in0, pauses0 = builtins.input, []; builtins.input = lambda q="": pauses0.append(q) or ""
     real_run = mx._run
     mx._run = lambda cmd, **kw: calls.append((cmd, kw.get("cwd"))) or 1
     calls.clear()
@@ -581,6 +582,8 @@ try:
     assert calls == [(["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto", "--continue"], str(proj)),
                      (["C:/c.exe", "--model", "sonnet", "--permission-mode", "auto"], str(proj))], calls
     mx._run = real_run
+    import builtins; builtins.input = _real_in0
+    assert pauses0 and "exited with code 1" in pauses0[0], pauses0   # Claude's last error is shown, not painted over
     # the session check gets the env Claude runs with (the launch env, so a CLAUDE_CONFIG_DIR of it is honoured)
     seen = []
     mx.has_claude_sessions = lambda folder, env=None: seen.append(env) or True
