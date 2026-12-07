@@ -2359,10 +2359,27 @@ def _sync_share_tags(projects: dict) -> None:
 
 
 def seed_tags_share() -> None:
-    """Share exists, shared tags file missing: write the tags of the local records once. Never overwrites."""
+    """Once per machine (marker "tags_seeded" in the local settings.json), when the share exists: add the local
+    home/work tags of share projects to <share>/.maude-tags.json, only for projects the file does not list yet. The
+    file is created only when there is something to add. A tag cleared later cannot come back: no second merge."""
+    st = load_settings()
     f = usage_share_file(TAGS_SHARE)
-    if f is not None and not f.exists():
-        _sync_share_tags(_load_local_projects())
+    if f is None or st.get("tags_seeded") == 1 or (f.exists() and _share_tags() is None):
+        return
+    merged = load_projects()
+    base = os.path.realpath(PROJECTS_DIR)
+    pbase = _pkey(base)
+    listed = {_share_key(base, n) for n in (_share_tags() or {})}
+    added = False
+    for k, r in _load_local_projects().items():
+        if r.get("tag") in USAGE_MODES and _pkey(os.path.dirname(k)) == pbase and k not in listed:
+            merged.setdefault(k, {})["tag"] = r["tag"]
+            added = True
+    if added:
+        _sync_share_tags(merged)
+        if not SHARE_TAGS_OK:
+            return
+    save_settings({**st, "tags_seeded": 1})
 
 
 def _load_local_projects() -> dict:
