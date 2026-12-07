@@ -12,6 +12,9 @@ nav = [
     "windows-exe.md",
     "windows-setup.md",
   ] },
+  { "macOS" = [
+    "macos.md",
+  ] },
   { "Using Maude" = [
     "tui.md",
     "cli.md",
