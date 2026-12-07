@@ -5809,6 +5809,9 @@ class CredsEntryScreen(ModalScreen[bool]):
                 if self._FOCUS[self.mode] == selector and self.is_attached:  # only the active pane's field
                     w = self.query_one(selector)
                     w = self.query_one("#btn-creds-login") if w.disabled else w  # sandbox: the key field is disabled
+                    # a new pane starts at the top; scrolling home never depends on the new pane's size, so it
+                    # cannot be clamped by the old one (slow machines kept the previous tab's scroll position)
+                    self.query_one("#creds-body").scroll_home(animate=False)
                     f = self.focused
                     pane = next((a for a in w.ancestors if a.has_class("creds-pane")), None)
                     if self.mode == self.MODE_WORKHOME and f is not None and pane is not None and f in pane.walk_children(with_self=False):
