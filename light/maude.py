@@ -2352,7 +2352,7 @@ def _sync_share_tags(projects: dict) -> None:
         pbase = _pkey(base)
         new = {names[k]: r["tag"] for k, r in projects.items()
                if r.get("tag") in USAGE_MODES and _pkey(os.path.dirname(k)) == pbase and k in names}
-        if new != old:
+        if new != old and (old is not None or new):  # never publish {} into a missing file: it would hide the other side's tags
             SHARE_TAGS_OK = write_usage_share(new, TAGS_SHARE)
     except OSError:
         SHARE_TAGS_OK = False
