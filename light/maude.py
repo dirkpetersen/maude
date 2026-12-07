@@ -2111,11 +2111,57 @@ def usage_defaults() -> dict:
             for section, rows in (("agents", USAGE_AGENTS), ("platforms", USAGE_PLATFORMS))}
 
 
+def usage_share_file() -> Path | None:
+    """<share root>/.maude-usage.json: the Work/Home ticks shared by the sandbox and maude.exe (never a key).
+    None on macOS (no share) and when the share folder does not exist (it is never created here)."""
+    if IS_MAC:
+        return None
+    root = PROJECTS_DIR.parent
+    return root / ".maude-usage.json" if root.is_dir() else None
+
+
+def write_usage_share(usage: dict) -> bool:
+    """Write the shared ticks atomically. True when written or when there is no share; False on an error."""
+    f = usage_share_file()
+    if f is None:
+        return True
+    try:
+        fd, tmp = tempfile.mkstemp(dir=str(f.parent), prefix=".usage-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(usage, fh, indent=2, sort_keys=True)
+                fh.write("\n")
+            replace_retry(tmp, f)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return True
+    except OSError:
+        return False
+
+
+def seed_usage_share(settings: dict) -> None:
+    """Share exists, shared file missing, local settings.json has "usage": copy it once. Never overwrites."""
+    f = usage_share_file()
+    if f is not None and not f.exists() and isinstance(settings.get("usage"), dict):
+        write_usage_share(settings["usage"])
+
+
 def load_usage(settings: dict | None = None) -> dict:
-    """settings.json "usage" merged over usage_defaults(). Anything unknown or not a bool gives the default.
-    Never raises."""
+    """The shared <share>/.maude-usage.json when it is a JSON object, else settings.json "usage", merged over
+    usage_defaults(). Anything unknown or not a bool gives the default. Never raises."""
     usage = usage_defaults()
-    saved = (load_settings() if settings is None else settings).get("usage")
+    saved = None
+    try:
+        f = usage_share_file()
+        saved = json.loads(f.read_text(encoding="utf-8-sig")) if f else None
+    except (OSError, ValueError, RecursionError):
+        pass
+    if not isinstance(saved, dict):
+        saved = (load_settings() if settings is None else settings).get("usage")
     for section, rows in usage.items():
         got = saved.get(section) if isinstance(saved, dict) else None
         for key, modes in rows.items():
@@ -3228,6 +3274,7 @@ def migrate_workhome(folders, state: dict | None = None) -> dict | None:
                     raised.append((sec, key, t))
         if raised:
             st["usage"] = usage
+            write_usage_share(usage)  # a failure here never breaks the migration
         tag = next(iter(tagged.values()))["tag"] if tagged else ""
         res = {"backend": backend or "", "tag": tag, "count": len(new),
                "raised": [[sec, key, t] for sec, key, t in raised]}
@@ -6042,6 +6089,8 @@ class CredsEntryScreen(ModalScreen[bool]):
         s["usage"] = shown
         if not save_settings(s):
             raise OSError("the Work/Home ticks (could not write ~/.maude/settings.json)")
+        if not write_usage_share(shown):
+            raise OSError("the shared Work/Home ticks (could not write .maude-usage.json in the share)")
 
     def _save_bypass(self) -> None:
         """Sandbox: store the "skip permission prompts" tick, only when it changed, and make ~/.claude/settings.json
@@ -8766,6 +8815,7 @@ class MaudeApp(App):
         self._extra: tuple = (self._select,) if (self._select and native) else ()
         self._bar_on = False  # the warning bar (#win-warning) is active
         self._settings = load_settings()
+        seed_usage_share(self._settings)
         self._usage = load_usage(self._settings)
         self._custom = load_custom(self._settings)
         self._tag: str | None = None  # Home/Work tag of the highlighted project (None = untagged or none)
@@ -9779,6 +9829,7 @@ def headless_open(args: list[str]) -> int:
         return 2
     migrate_default_mode()
     folder = Path(os.path.realpath(path))
+    seed_usage_share(load_settings())
     migrate_workhome(lambda: [p["path"] for p in list_projects()] + [f for f in plat_outside_projects() if os.path.isdir(f)])
     rec = load_projects().get(_project_key(folder), {})
     tag = rec.get("tag")

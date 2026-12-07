@@ -237,4 +237,28 @@ assert_eq "OpenAI Work on: no warning" "0" "$(py "$PRE
 U2 = usage_defaults(); U2['agents']['Codex']['work'] = True; U2['platforms']['openai']['work'] = True
 len(tick_warnings(U2, CA))")"
 
+# ── shared Work/Home ticks: <share>/.maude-usage.json (fake HOME, fake ~/Maude, never a key) ──
+SH="$d/home/Maude/.maude-usage.json"
+mkdir -p "$d/home/.maude"
+echo '{"usage": {"agents": {"Codex": {"home": true, "work": false}}}}' > "$d/home/.maude/settings.json"
+assert_eq "no share folder: no file path, write is a no-op" "None|True" "$(py "seed_usage_share(load_settings()); str(usage_share_file()) + '|' + str(write_usage_share(usage_defaults()))")"
+assert_eq "no share folder: nothing created" "no" "$([[ -e $d/home/Maude ]] && echo yes || echo no)"
+assert_eq "no share folder: settings.json usage is used" "True" "$(py "load_usage()['agents']['Codex']['home']")"
+mkdir -p "$d/home/Maude"
+py "seed_usage_share(load_settings())" > /dev/null
+assert_file_exists "seed copies settings.json usage to the share" "$SH"
+assert_eq "seeded file holds exactly the usage dict" "['agents']" "$(py "str(list(json.load(open('$SH')).keys()))")"
+echo '{"agents": {"Codex": {"home": false, "work": true}}}' > "$SH"
+py "seed_usage_share(load_settings())" > /dev/null
+assert_eq "seed never overwrites" "False" "$(py "json.load(open('$SH'))['agents']['Codex']['home']")"
+assert_eq "shared file wins over settings.json" "False,True" "$(py "u = load_usage()['agents']['Codex']; str(u['home']) + ',' + str(u['work'])")"
+echo '{"agents": {"Codex": {"home": "yes", "work": 1}}, "x": 1}' > "$SH"
+assert_eq "shared file: non-bool values give the defaults" "True" "$(py "load_usage()['agents']['Codex'] == usage_defaults()['agents']['Codex']")"
+echo 'not json {' > "$SH"
+assert_eq "corrupt shared file falls back to settings.json" "True" "$(py "load_usage()['agents']['Codex']['home']")"
+echo '[1]' > "$SH"
+assert_eq "shared file that is not an object falls back" "True" "$(py "load_usage()['agents']['Codex']['home']")"
+assert_eq "write_usage_share writes and is read back" "False" "$(py "u = usage_defaults(); u['agents']['Codex']['home'] = False; write_usage_share(u); load_usage()['agents']['Codex']['home']")"
+assert_eq "no temp file is left in the share" "1" "$(ls -A "$d/home/Maude" | wc -l)"
+
 suite_summary

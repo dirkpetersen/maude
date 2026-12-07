@@ -1,0 +1,86 @@
+{
+  "agents": {
+    "Antigravity": {
+      "home": false,
+      "work": false
+    },
+    "Claude Code": {
+      "home": true,
+      "work": true
+    },
+    "Codex": {
+      "home": true,
+      "work": true
+    },
+    "Crush": {
+      "home": true,
+      "work": false
+    },
+    "GitHub Copilot CLI": {
+      "home": false,
+      "work": true
+    },
+    "Grok CLI": {
+      "home": true,
+      "work": false
+    },
+    "Kiro CLI": {
+      "home": false,
+      "work": true
+    },
+    "OpenCode": {
+      "home": true,
+      "work": false
+    },
+    "Perplexity CLI": {
+      "home": false,
+      "work": true
+    }
+  },
+  "platforms": {
+    "anthropic": {
+      "home": true,
+      "work": false
+    },
+    "bedrock": {
+      "home": false,
+      "work": false
+    },
+    "custom": {
+      "home": true,
+      "work": false
+    },
+    "fireworks": {
+      "home": true,
+      "work": false
+    },
+    "foundry": {
+      "home": false,
+      "work": false
+    },
+    "google": {
+      "home": false,
+      "work": false
+    },
+    "kiro": {
+      "home": false,
+      "work": true
+    },
+    "openai": {
+      "home": true,
+      "work": false
+    },
+    "openrouter": {
+      "home": true,
+      "work": false
+    },
+    "perplexity": {
+      "home": false,
+      "work": true
+    },
+    "xai": {
+      "home": true,
+      "work": false
+    }
+  }
+}

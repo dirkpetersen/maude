@@ -100,6 +100,15 @@ try:
         maude.NATIVE = True
         maude.PROJECTS_DIR = share / "Projects"
     assert maude.IS_WIN and Path(maude.PROJECTS_DIR).name == "Projects", maude.PROJECTS_DIR
+    _ss = maude.save_settings  # one source of ticks for the older checks: the shared file follows settings.json
+    def _ss_usage(st, _ss=_ss):
+        ok = _ss(st)
+        if isinstance(st.get("usage"), dict):
+            maude.write_usage_share(st["usage"])
+        else:
+            (share / ".maude-usage.json").unlink(missing_ok=True)
+        return ok
+    maude.save_settings = _ss_usage
     MARK = {"workhome_notice": 1, "projects_migrated": 1}  # the one-time notice and the migration have their own check below
     maude.save_settings(dict(MARK))
     OP = lambda *a, **k: maude.open_project(*a, **{"tag": "work" if k.get("tool") in ("Kiro CLI", "GitHub Copilot CLI") else "home", "provider": "login", **k})  # a tagged project, own login
@@ -869,6 +878,7 @@ try:
             await wait_until(pilot, lambda: any(want in n.message for n in app._notifications))
             assert any(want in n.message and n.severity == "warning" for n in app._notifications), list(app._notifications)
             assert maude.load_usage()["agents"]["Codex"]["work"] is True
+            assert json.loads((share / ".maude-usage.json").read_text())["agents"]["Codex"]["work"] is True, "Save must write the shared ticks"
             maude.save_settings(dict(MARK))
             scr = await open_settings(pilot)
             # Anthropic: Claude Login button, masked key field, "Use this API key" unchecked

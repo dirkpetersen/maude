@@ -38,7 +38,7 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "claude_model_ids", "apply_env", "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV",
         "claude_bypass_on", "have_claude_login", "plat_real_claude",
         "drop_parked_key_dup", "_PARKED_ENV_VARS", "_AMBIENT_ENV_VAR", "_load_ambient_snapshot", "_AMBIENT_AT_START", "parked_env_to_drop", "_DUMMY_API_KEY", "_BEDROCK_PROFILE_RE", "AWS_CONFIG_PATH", "credentials_configured", "NATIVE_CRED_ENV",
-        "AGENTS", "USAGE_MODES", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "USAGE_HOME_TOO", "USAGE_OFF_BY_DEFAULT", "usage_defaults", "load_usage",
+        "AGENTS", "USAGE_MODES", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "USAGE_HOME_TOO", "USAGE_OFF_BY_DEFAULT", "usage_defaults", "load_usage", "usage_share_file",
         "agent_allowed_in", "platform_allowed_in", "CUSTOM_TYPES", "load_custom"}
 
 def load(platform, login=False):
@@ -48,6 +48,7 @@ def load(platform, login=False):
         names = {t.id for t in getattr(n, "targets", []) if isinstance(t, ast.Name)} | {getattr(n, "name", "")}
         if names & want:
             exec(compile(ast.Module([n], []), "maude.py", "exec"), ns)
+    ns["PROJECTS_DIR"] = Path(tempfile.gettempdir()) / "maude-no-share" / "Projects"  # its parent does not exist: no shared ticks
     ns["have_claude_login"] = lambda: login
     ns["plat_real_claude"] = lambda: "claude-fake"
     return ns
