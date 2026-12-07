@@ -1362,8 +1362,16 @@ def selftest() -> int:
             for cls, args in ((maude.CredsEntryScreen, ()), (maude.GitSetupWizard, ()),
                               (maude.NewProjectScreen, ()), (maude.ConfirmDeleteScreen, ("x",))):
                 pilot.app.push_screen(cls(*args))
-                await pilot.pause()
-                assert isinstance(pilot.app.screen, cls), cls.__name__
+                # A slow runner can show a startup screen (one-time notice, credential gate) after ours: ours must
+                # still be on the stack, then the screens above it are closed and it must be the top one.
+                for _ in range(100):
+                    await pilot.pause(0.1)
+                    if any(isinstance(sc, cls) for sc in pilot.app.screen_stack):
+                        break
+                assert any(isinstance(sc, cls) for sc in pilot.app.screen_stack), (cls.__name__, [type(sc).__name__ for sc in pilot.app.screen_stack])
+                while not isinstance(pilot.app.screen, cls):
+                    pilot.app.pop_screen()
+                    await pilot.pause()
                 pilot.app.pop_screen()
                 await pilot.pause()
     asyncio.run(go())
