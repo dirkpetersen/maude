@@ -15,7 +15,7 @@ mkdir -p "$d/home"
 # textual may be absent: tests/maude-extract.py pulls only the needed names out of maude.py.
 py() { HOME="$d/home" python3 -I "${SCRIPT_DIR}/maude-extract.py" "$MAUDE_PY" "$1"; }
 
-assert_eq "agents, in order" "('Claude Code', 'Codex', 'Antigravity', 'Grok CLI', 'Kiro CLI', 'GitHub Copilot CLI', 'OpenCode', 'Crush', 'Perplexity CLI')" "$(py 'AGENTS')"
+assert_eq "agents, in order" "('Antigravity', 'Claude Code', 'Codex', 'Crush', 'GitHub Copilot CLI', 'Grok CLI', 'Kiro CLI', 'OpenCode', 'Perplexity CLI')" "$(py 'AGENTS')"
 assert_eq "agent_display shortens Grok and GitHub Copilot, Kiro CLI keeps its name; Perplexity CLI -> Perplexity" "Grok|Kiro CLI|GH Copilot|Codex" "$(py '"|".join(agent_display(a) for a in ("Grok CLI", "Kiro CLI", "GitHub Copilot CLI", "Codex"))')"
 assert_eq "binaries come from AGENT_BINARIES" "{'Claude Code': 'claude', 'Codex': 'codex', 'Antigravity': 'agy', 'Grok CLI': 'grok', 'Kiro CLI': 'kiro-cli', 'GitHub Copilot CLI': 'copilot', 'OpenCode': 'opencode', 'Crush': 'crush', 'Perplexity CLI': 'perplexity-tui.py'}" "$(py 'AGENT_BIN')"
 assert_eq "tool file missing -> default" "Claude Code" "$(py 'read_tool()')"

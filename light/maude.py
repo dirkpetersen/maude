@@ -837,8 +837,8 @@ STATE_DIR     = Path.home() / ".maude"
 MODEL_FILE    = STATE_DIR / "maude-model"
 OLD_MODEL_FILE = Path.home() / ".maude-model"  # previous location, migrated on first read
 # The Agent column, in display order. AI_TOOLS is the old name of the same tuple.
-AGENTS        = ("Claude Code", "Codex", "Antigravity", "Grok CLI", "Kiro CLI",
-                 "GitHub Copilot CLI", "OpenCode", "Crush", "Perplexity CLI")
+AGENTS        = ("Antigravity", "Claude Code", "Codex", "Crush", "GitHub Copilot CLI",
+                 "Grok CLI", "Kiro CLI", "OpenCode", "Perplexity CLI")  # alphabetical by display name
 AI_TOOLS      = AGENTS
 # Display-only names for the Agent column (the internal names above are persistent keys: files, models json, dicts).
 AGENT_DISPLAY = {"Grok CLI": "Grok", "GitHub Copilot CLI": "GH Copilot",
@@ -877,6 +877,7 @@ USAGE_PLATFORMS = (("anthropic", "Anthropic"), ("bedrock", "AWS Bedrock"), ("kir
 # Ticked for Work by default (Claude Code for Home too); every other row is ticked for Home only.
 USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI", "Perplexity CLI"), "platforms": ("bedrock", "foundry", "perplexity", "kiro")}
 USAGE_HOME_TOO = {"agents": ("Claude Code",), "platforms": ()}  # ticked for Work AND Home by default
+USAGE_OFF_BY_DEFAULT = {"agents": ("Antigravity",), "platforms": ("google",)}  # ticked for neither by default (saved ticks are never changed)
 KEY_ONLY_PLATFORMS = ("fireworks", "google", "openai", "openrouter", "perplexity", "xai")  # one API key each, ~/.maude/keys/<id>
 KEY_PLATFORMS = ("anthropic", "bedrock", "kiro", "foundry") + KEY_ONLY_PLATFORMS  # the Keys/Auth tab ("custom" has its own); kiro shows a note, no key
 CUSTOM_TYPES = ("openai", "anthropic")  # Settings > Custom: OpenAI-compatible or Anthropic-compatible
@@ -2103,8 +2104,10 @@ def save_settings(d: dict) -> bool:
 
 
 def usage_defaults() -> dict:
-    return {section: {key: {"home": key not in USAGE_WORK_BY_DEFAULT[section] or key in USAGE_HOME_TOO[section],
-                            "work": key in USAGE_WORK_BY_DEFAULT[section]} for key, _ in rows}
+    return {section: {key: {"home": key not in USAGE_OFF_BY_DEFAULT[section]
+                            and (key not in USAGE_WORK_BY_DEFAULT[section] or key in USAGE_HOME_TOO[section]),
+                            "work": key not in USAGE_OFF_BY_DEFAULT[section] and key in USAGE_WORK_BY_DEFAULT[section]}
+                        for key, _ in rows}
             for section, rows in (("agents", USAGE_AGENTS), ("platforms", USAGE_PLATFORMS))}
 
 
@@ -5787,9 +5790,10 @@ class CredsEntryScreen(ModalScreen[bool]):
                     w = self.query_one("#btn-creds-login") if w.disabled else w  # sandbox: the key field is disabled
                     f = self.focused
                     pane = next((a for a in w.ancestors if a.has_class("creds-pane")), None)
-                    if f is not None and f is not w and pane is not None and f in pane.walk_children(with_self=False):
-                        return  # a late hop must not take the focus back from a field the user already moved to in this pane
-                    w.focus()
+                    if self.mode == self.MODE_WORKHOME and f is not None and f is not w and pane is not None and f in pane.walk_children(with_self=False):
+                        pass  # a late hop must not take the focus back from a field the user already moved to in this pane
+                    else:
+                        w.focus()
                     # go() runs before the body has the shown pane's size (scroll_to_region clamps to the old
                     # max_scroll_y): one hop through w's own queue lands after that Layout
                     if self.mode == self.MODE_WORKHOME:  # the table header row must stay in view

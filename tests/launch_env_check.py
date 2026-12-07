@@ -393,6 +393,11 @@ check("Work with only a Bedrock credential (no hint): Claude Code + Bedrock, bef
       maude.default_choice("work", us, cu, dctx(BRC)) == ("Claude Code", "bedrock"))
 check("Home with an Anthropic key: Claude Code + Anthropic",
       maude.default_choice("home", us, cu, dctx(None, {"anthropic": "sk-x"})) == ("Claude Code", "anthropic"))
+check("default ticks: Antigravity is off for Home and Work", maude.usage_defaults()["agents"]["Antigravity"] == {"home": False, "work": False})
+check("default ticks give no tick warning", not maude.tick_warnings(maude.usage_defaults(), None))
+maude.save_tool("Codex")  # the global last agent must not leak
+_ag = maude.load_usage(); _ag["agents"]["Antigravity"]["home"] = True; _ag["platforms"]["google"]["home"] = True
+check("strict order: Antigravity ticked for Home is the Home default, not Claude Code", maude.default_choice("home", _ag, cu, dctx())[0] == "Antigravity")
 check("Home with nothing saved: Claude Code + Own login", maude.default_choice("home", us, cu, dctx()) == ("Claude Code", "login"))
 check("Work with nothing saved: Claude Code + Foundry (no credentials needed)", maude.default_choice("work", us, cu, dctx()) == ("Claude Code", "foundry"))
 check("Work with an AWS Kiro hint: Claude Code + AWS Kiro", maude.default_choice("work", us, cu, dctx(), prefer="kiro") == ("Claude Code", "kiro"))

@@ -168,14 +168,14 @@ try:
             assert cols == sorted(cols) and len(set(cols)) == 3, cols            # Agent | Provider | Model, left to right
             assert [str(app.query_one(i).render()) for i in ("#agent-label", "#provider-label", "#model-label")] == ["Agent", "Provider", "Model"]
             assert len(app.query("#effort-select")) == 0 and len(app.query("#effort-col")) == 0, "no Thinking column"
-            AG = ["Claude Code", "Codex", "Antigravity", "Grok CLI", "Kiro CLI", "GitHub Copilot CLI", "OpenCode", "Crush", "Perplexity CLI"]
+            AG = ["Antigravity", "Claude Code", "Codex", "Crush", "GitHub Copilot CLI", "Grok CLI", "Kiro CLI", "OpenCode", "Perplexity CLI"]
             assert AG == list(maude.AGENTS)
-            SHOWN = ["Claude Code", "Codex", "Antigravity", "Grok", "Kiro CLI", "GH Copilot", "OpenCode", "Crush", "Perplexity"]
+            SHOWN = ["Antigravity", "Claude Code", "Codex", "Crush", "GH Copilot", "Grok", "Kiro CLI", "OpenCode", "Perplexity"]
             assert labels("#agent-select") == SHOWN == [maude.agent_display(a) for a in AG], labels("#agent-select")
             assert [l for l, _ in maude.agent_models("Perplexity CLI")] == ["auto", "sonar", "sonar pro", "reasoning", "deep res"]
             assert maude.AGENT_PROVIDERS["Perplexity CLI"] == ("perplexity",)
             dis = lambda:[back(str(b.label)) for b in app.query_one("#agent-select").query(RadioButton) if b.disabled]
-            assert dis() == [], dis()                                    # the union allows every agent (Perplexity CLI: Work agent tick, Perplexity platform ticked for Work)
+            assert dis() == ["Antigravity"], dis()                # Antigravity is ticked for neither Home nor Work by default (greyed); the union allows every other agent
             assert get_on() == {"#agent-select": ["Claude Code"], "#model-select": ["opus"]}, get_on()
             assert maude.PROVIDER_IDS == tuple(maude.PROVIDER_LABELS) == ("anthropic", "bedrock", "kiro", "foundry", "fireworks", "google", "openai", "openrouter", "perplexity", "xai", "custom", "login")
             assert [str(b.label) for b in app.query_one("#provider-select").query(RadioButton)] == \
@@ -186,29 +186,29 @@ try:
             assert plabels() == ["Anthropic", "Bedrock", "AWS Kiro", "Foundry", "Custom", "Own login"] and pon() == ["Own login"], (plabels(), pon())
             assert pdis() == ["Custom"], pdis()   # Claude Code is ticked for Work too, so Bedrock/Foundry are allowed; Custom needs an Anthropic type endpoint
             assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku"], labels("#model-select")
-            await pilot.click(rb("#agent-select", 4)); await pilot.pause()    # Kiro: only its own login
+            await pilot.click(rb("#agent-select", 6)); await pilot.pause()    # Kiro: only its own login
             await wait_until(pilot, lambda: app._tool == "Kiro CLI" and plabels() == ["Own login"])
             assert plabels() == ["Own login"] and pon() == ["Own login"] and app._provider == "login", (plabels(), pon())
             assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku", "6.2 astra", "grok 4.7"], labels("#model-select")
             await pilot.click(rb("#model-select", 2)); await pilot.pause()    # Kiro: opus
             await wait_until(pilot, lambda: app._model == "claude-opus-5.5")
             assert maude.read_agent_models().get("Kiro CLI") == "claude-opus-5.5" and not maude.MODEL_FILE.exists(), get_on()
-            await pilot.click(rb("#agent-select", 5)); await pilot.pause()    # GitHub Copilot CLI: its own list
+            await pilot.click(rb("#agent-select", 4)); await pilot.pause()    # GitHub Copilot CLI: its own list
             await wait_until(pilot, lambda: app._tool == "GitHub Copilot CLI" and labels("#model-select")[-1] == "5.6 sol")
             assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku", "6.2 sol", "6.2 astra", "6.1 terra", "5.6 sol"], labels("#model-select")
             assert get_on() == {"#agent-select": ["GitHub Copilot CLI"], "#model-select": ["opus"]} and app._model == "claude-opus-5.5", get_on()
             await pilot.click(rb("#model-select", 5)); await pilot.pause()    # 6.2 sol
             await wait_until(pilot, lambda: app._model == "gpt-6.2-sol")
             assert maude.read_agent_models().get("GitHub Copilot CLI") == "gpt-6.2-sol" and maude.read_tool() == "GitHub Copilot CLI"
-            await pilot.click(rb("#agent-select", 4)); await pilot.pause()    # back to Kiro CLI: remembers opus (gpt-6.2-sol is not in its list)
+            await pilot.click(rb("#agent-select", 6)); await pilot.pause()    # back to Kiro CLI: remembers opus (gpt-6.2-sol is not in its list)
             await wait_until(pilot, lambda: app._tool == "Kiro CLI" and app._model == "claude-opus-5.5")
-            await pilot.click(rb("#agent-select", 7)); await pilot.pause()    # Crush: no own login; the first allowed provider
+            await pilot.click(rb("#agent-select", 3)); await pilot.pause()    # Crush: no own login; the first allowed provider
             await wait_until(pilot, lambda: app._tool == "Crush")
             assert plabels() == ["Anthropic", "Fireworks", "Google", "OpenAI", "OpenRouter", "xAI", "Custom"] and pon() == ["Anthropic"], (plabels(), pon())
             await pilot.click(rb("#provider-select", 9)); await pilot.pause()  # xAI
             await wait_until(pilot, lambda: app._provider == "xai")
             assert pon() == ["xAI"], pon()
-            await pilot.click(rb("#agent-select", 0)); await pilot.pause()    # Claude Code again: xAI is not its provider, so the first one
+            await pilot.click(rb("#agent-select", 1)); await pilot.pause()    # Claude Code again: xAI is not its provider, so the first one
             await wait_until(pilot, lambda: app._tool == "Claude Code" and app._provider == "login")
             assert pon() == ["Own login"] and get_on()["#agent-select"] == ["Claude Code"], (pon(), get_on())
             # PowerShell button (Windows): suspends, runs powershell.exe -NoLogo in the selected
@@ -485,15 +485,15 @@ try:
             tips = str(app.query_one("#tips", Static).render())
             assert "Alt+V" in tips and "Paste image" in tips and "drop" not in tips, tips
             assert maude.read_tool() == "Kiro CLI"  # the global file is only the last used agent; a project without a record shows Claude Code
-            await pilot.click(app.query_one("#agent-select").query(RadioButton)[4]); await pilot.pause()   # pick Kiro by hand
+            await pilot.click(app.query_one("#agent-select").query(RadioButton)[6]); await pilot.pause()   # pick Kiro by hand
             await wait_until(pilot, lambda: tf.read_text().strip() == "Kiro CLI" and lit("#model-select") == ["sonnet"])
             await pilot.click(app.query_one("#model-select").query(RadioButton)[4]); await pilot.pause()   # Kiro: haiku
             await wait_until(pilot, lambda: maude.read_agent_models().get("Kiro CLI") == "claude-haiku-5.5")
             assert mf.read_text().strip() == "sonnet,high", mf.read_text().strip()                # maude-model stays Claude Code's, old suffix kept
-            await pilot.click(app.query_one("#agent-select").query(RadioButton)[1]); await pilot.pause()   # Codex
+            await pilot.click(app.query_one("#agent-select").query(RadioButton)[2]); await pilot.pause()   # Codex
             await wait_until(pilot, lambda: tf.read_text().strip() == "Codex")
             assert mf.read_text().strip() == "sonnet,high" and app._model == "auto", (tf.read_text().strip(), mf.read_text().strip())
-            await pilot.click(app.query_one("#agent-select").query(RadioButton)[4]); await pilot.pause()   # back to Kiro: remembered haiku
+            await pilot.click(app.query_one("#agent-select").query(RadioButton)[6]); await pilot.pause()   # back to Kiro: remembered haiku
             await wait_until(pilot, lambda: tf.read_text().strip() == "Kiro CLI" and app._model == "claude-haiku-5.5")
             assert "Codex" not in maude.read_agent_models() or maude.read_agent_models()["Codex"] == "auto"
     asyncio.run(check_files())
@@ -845,6 +845,8 @@ try:
                 for key, _ in rows:
                     work = key in maude.USAGE_WORK_BY_DEFAULT[sec]
                     hm = (not work) or key in maude.USAGE_HOME_TOO[sec]
+                    if key in maude.USAGE_OFF_BY_DEFAULT[sec]:
+                        hm = work = False
                     assert (tick(sec, key, "home").value, tick(sec, key, "work").value) == (hm, work), (sec, key)
             assert tick("agents", "Claude Code", "home").value and tick("agents", "Claude Code", "work").value
             assert (tick("agents", "Perplexity CLI", "home").value, tick("agents", "Perplexity CLI", "work").value) == (False, True)

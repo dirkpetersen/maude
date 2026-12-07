@@ -24,9 +24,9 @@ def prov(agent, tag, c=CA, u=None):
 # ── matrix: every agent, default ticks ──
 for row in \
   "Claude Code|home|anthropic,custom,login" "Claude Code|work|bedrock,kiro,foundry" "Claude Code|None|anthropic,bedrock,kiro,foundry,custom,login" \
-  "Codex|home|openai,login" "Antigravity|home|login" "Kiro CLI|home|" "GitHub Copilot CLI|home|" \
-  "Grok CLI|home|xai,login" "OpenCode|home|anthropic,fireworks,google,openai,openrouter,xai,custom" \
-  "Crush|home|anthropic,fireworks,google,openai,openrouter,xai,custom" \
+  "Codex|home|openai,login" "Antigravity|home|" "Kiro CLI|home|" "GitHub Copilot CLI|home|" \
+  "Grok CLI|home|xai,login" "OpenCode|home|anthropic,fireworks,openai,openrouter,xai,custom" \
+  "Crush|home|anthropic,fireworks,openai,openrouter,xai,custom" \
   "Kiro CLI|work|login" "GitHub Copilot CLI|work|login" "Kiro CLI|None|login" "Codex|work|" "Crush|work|" "Grok CLI|None|xai,login"; do
   IFS='|' read -r a t want <<< "$row"
   [[ $t == None ]] && tag=None || tag="'$t'"
@@ -79,11 +79,11 @@ U['agents']['Claude Code'] = {'home': False, 'work': True}
 provider_block('Claude Code', 'anthropic', None, U, CA)")"
 
 # ── allowed_agents ──
-assert_eq "allowed_agents home" "('Claude Code', 'Codex', 'Antigravity', 'Grok CLI', 'OpenCode', 'Crush')" "$(py "$PRE
+assert_eq "allowed_agents home" "('Claude Code', 'Codex', 'Crush', 'Grok CLI', 'OpenCode')" "$(py "$PRE
 allowed_agents('home', U, CA)")"
-assert_eq "allowed_agents work" "('Claude Code', 'Kiro CLI', 'GitHub Copilot CLI', 'Perplexity CLI')" "$(py "$PRE
+assert_eq "allowed_agents work" "('Claude Code', 'GitHub Copilot CLI', 'Kiro CLI', 'Perplexity CLI')" "$(py "$PRE
 allowed_agents('work', U, CA)")"
-assert_eq "allowed_agents untagged = all" "9" "$(py "$PRE
+assert_eq "allowed_agents untagged = all but Antigravity (off by default)" "8" "$(py "$PRE
 len(allowed_agents(None, U, CA))")"
 assert_eq "Claude Code with only Custom ticked needs the right type" "()" "$(py "$PRE
 U['agents'] = {k: {'home': k == 'Claude Code', 'work': False} for k in U['agents']}
@@ -131,7 +131,7 @@ o = scrub_env(E, {'openai', 'perplexity', 'bedrock'}); sorted(k for k in o if k.
 assert_eq "google: GEMINI/GOOGLE variables go unless google is kept; Vertex always" "(['PATH'], ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY', 'PATH'])" "$(py "
 E = {'PATH': '/b', 'GEMINI_API_KEY': 'g', 'GOOGLE_API_KEY': 'g', 'GOOGLE_GENERATIVE_AI_API_KEY': 'g', 'GOOGLE_APPLICATION_CREDENTIALS': '/c', 'CLAUDE_CODE_USE_VERTEX': '1'}
 (sorted(scrub_env(E, {'anthropic'}, False)), sorted(scrub_env(E, {'google'}, False)))")"
-assert_eq "google platform: label, Home only by default, key file, Antigravity login follows it" "('Google', True, False, True, 'google')" "$(py "$PRE
+assert_eq "google platform: label, off by default, key file, Antigravity login follows it" "('Google', False, False, True, 'google')" "$(py "$PRE
 u = usage_defaults()['platforms']['google']
 (dict(USAGE_PLATFORMS)['google'], u['home'], u['work'], 'google' in KEY_ONLY_PLATFORMS, LOGIN_PLATFORM['Antigravity'])")"
 assert_eq "platform order stays alphabetical by label (Custom last)" "True" "$(py "$PRE
