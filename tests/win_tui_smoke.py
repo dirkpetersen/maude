@@ -90,6 +90,10 @@ try:
     mx.remove_project = lambda f: reg.remove(f)
     mx.lxss_names = lambda: ["Ubuntu", "maude"]  # fake WSL registry: the Maude distro is installed
     import maude
+    import builtins  # a console prompt (agent update question, failed-run pause) must never wait on a terminal; checks that count prompts replace this
+    builtins.input = lambda q="": print(q, end="") or "n"
+    _oau = maude.offer_agent_update  # its ask=input default is bound at import: give it the same stub unless a check passes its own
+    maude.offer_agent_update = lambda *a, **k: _oau(*a, **{"ask": builtins.input, **k})
     assert maude.HAS_SANDBOX is True
     if os.name != "nt":                      # Linux: force Windows mode for the checks below
         maude.IS_WIN, maude.mx = True, mx
@@ -1711,7 +1715,9 @@ try:
             # an agent the tag of the highlighted project allows (Kiro is Work only), other than the one shown
             tgt = next(a for a in maude.allowed_agents(app._tag, app._usage, app._custom) if a != app._tool)
             btn = app.query_one("#agent-select").query(_RB)[maude.AGENTS.index(tgt)]
+            btn.scroll_visible(animate=False); await pilot.pause()  # one more row above Codex: at 80x24 it starts below the sidebar
             await wait_until(pilot, lambda: visible(btn))
+            assert visible(btn), (size, btn.region, sb.region)
             await pilot.click(btn); await pilot.pause()
             await wait_until(pilot, lambda: app._tool == tgt)
             assert app._tool == tgt, (app._tool, tgt, app._tag)
