@@ -20,7 +20,7 @@ assert_exit_zero "self-update marker: def maybe_self_update" grep -q 'def maybe_
 assert_exit_zero "self-update marker: column-0 __main__ guard" grep -qE '^if __name__ == "__main__":' "$MAUDE_PY"
 
 cat > "$d/run.py" <<'PY'
-import ast, json, os, re, shutil, subprocess, sys, types
+import ast, json, os, re, shutil, subprocess, sys, types, unicodedata
 from pathlib import Path
 
 src_path, tmp = sys.argv[1], Path(sys.argv[2])
@@ -36,7 +36,7 @@ want = {"FROZEN", "PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "FEATUR
 def load(platform):
     import stat, tempfile
     ns = {"os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "Path": Path,
-          "stat": stat, "tempfile": tempfile, "sys": types.SimpleNamespace(platform=platform)}
+          "stat": stat, "tempfile": tempfile, "unicodedata": unicodedata, "sys": types.SimpleNamespace(platform=platform)}
     for n in tree.body:
         names = {t.id for t in getattr(n, "targets", []) if isinstance(t, ast.Name)} | {getattr(n, "name", "")}
         if names & want:
@@ -155,6 +155,7 @@ out("cont.elsewhere", repr(P('[alias]\n\tx = !echo a \\\n b\n[remote "origin"]\n
 # macOS: case-insensitive keys
 nm = load("darwin")
 out("mac.pkey", nm["_pkey"]("/Users/X/Maude/Projects/Foo") == nm["_pkey"]("/users/x/maude/projects/foo"))
+out("mac.pkey.nfd", nm["_pkey"]("/p/\u00e9") == nm["_pkey"]("/p/e\u0301"))
 out("mac.inshare", nm["_outside_share"]("/Users/X/MAUDE/Projects/a", "/users/x/Maude"))
 out("mac.outshare", nm["_outside_share"]("/Users/x/Other", "/Users/x/Maude"))
 
@@ -281,6 +282,7 @@ assert_eq "BOM before first header (file)"     "git@github.com:o/r.git" "$(get b
 assert_eq "continuation inside remote -> fall back" "None" "$(get cont.url)"
 assert_eq "continuation anywhere -> fall back" "None" "$(get cont.elsewhere)"
 assert_eq "macOS keys casefold"                "True"  "$(get mac.pkey)"
+assert_eq "macOS keys: NFC and NFD are one key" "True"  "$(get mac.pkey.nfd)"
 assert_eq "macOS share check casefolds (inside)" "False" "$(get mac.inshare)"
 assert_eq "macOS share check (outside)"        "True"  "$(get mac.outshare)"
 assert_eq "json: unparseable file kept as .bad" "{broken" "$(get jsonx.bad.copy)"

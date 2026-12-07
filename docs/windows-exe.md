@@ -31,7 +31,7 @@ Open Project runs these commands (working directory is the project folder):
 
 Each tool is found on PATH, else in `%USERPROFILE%\.local\bin` (claude), `%USERPROFILE%\.bun\bin` (bun and its global tools) or `%ProgramFiles%\Kiro-Cli` (Kiro CLI). If it is missing, the TUI is suspended and asks (see "Tool install offers" below). A one-line OUTSIDE-the-sandbox banner is printed before every launch. No bypass flag (`--dangerously-skip-permissions` or similar) is ever passed on Windows. Ctrl+C belongs to the child tool and never kills it. With the Perplexity box ticked, the connector is set up with the real `claude` binary before Claude Code starts.
 
-The sandbox and the `claude` wrapper (with its positional model alias) do not exist on Windows. Claude Code starts with `--permission-mode auto` and `--model <alias>`; the Explorer route reads the saved credentials only when a clauderc or an active Anthropic key exists, so a plain login keeps Claude Code's own model ids there. Folder arguments and the Explorer menu keep their behaviour (next sections).
+The sandbox and the `claude` wrapper (with its positional model alias) do not exist on Windows. Claude Code starts with `--permission-mode auto` and `--model <alias>`; with nothing saved by Maude (no clauderc, no active Anthropic key) a plain login keeps Claude Code's own model ids. Ctrl+C and Ctrl+Break end Claude Code without a restart; any other failure is shown and waits for Enter. The old direct Claude start (`run_windows`) is gone: every start goes through the Home/Work rules. Folder arguments and the Explorer menu keep their behaviour (next sections).
 
 ## Tool install offers (first run on a new PC)
 
@@ -106,7 +106,7 @@ The Windows TUI shows two groups of projects. The red logo tells you that you ar
 
 Each group is sorted by last change, newest first. Last change = the newest modification time of the folder and its direct children (no deep scan, `.git` is skipped). A folder that no longer exists is hidden, but its registry value stays. If two projects have the same folder name, the list shows `name (parent folder)`.
 
-The third column is "Features". It lists `GitHub` (the project has a GitHub remote), `No Sandbox` (outside-sandbox project) and the Home/Work tag (`Home` for Home, nothing for Work, `Untagged` when not chosen yet), joined with `, `. In the sandbox only `GitHub` can appear.
+The Home/Work record of a project in the share is kept per side: the Windows side (`%USERPROFILE%\.maude\project-tags.json`) and the sandbox side (`~/.maude/project-tags.json` in WSL) are separate files, so a project can be Home on one side and Work on the other. Change the tag where you open it. The third column is "Features". It lists `GitHub` (the project has a GitHub remote), `No Sandbox` (outside-sandbox project) and the Home/Work tag (`Home` for Home, nothing for Work, `Untagged` when not chosen yet), joined with `, `. In the sandbox only `GitHub` can appear.
 
 Registry (current user, REG_SZ values):
 

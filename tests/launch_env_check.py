@@ -515,4 +515,70 @@ cj["keys"]["perplexity"] = ""
 check("J: no saved key opens Settings on Perplexity", maude.launch_block("Perplexity CLI", "perplexity", "work", cj)[1] == "perplexity")
 
 
+# K: native fixes (item numbers of the native-mode review). Platform flags are forced for the block and restored.
+def native_ctx(plat="macos", rc=None, environ=None, aws="", parked=False):
+    c = ctx0()
+    c["platform"] = plat
+    c["claude"] = dict(c["claude"], platform=plat, rc=rc or {}, environ=environ or {}, aws=aws, parked=parked, logged_in=False)
+    return c
+kn = native_ctx()
+check("K1: AWS Kiro refused natively, Settings page workhome",
+      maude.launch_block("Claude Code", "kiro", "work", kn) == ("AWS Kiro works only in the Maude sandbox.", "workhome"), maude.launch_block("Claude Code", "kiro", "work", kn))
+check("K1: default_choice never picks AWS Kiro natively", maude.default_choice("work", maude.load_usage(), maude.load_custom(), kn)[1] != "kiro")
+check("K3: an ambient bedrock profile alone is not Bedrock natively",
+      maude.provider_missing("Claude Code", "bedrock", native_ctx(aws="[profile bedrock]\nregion=x\n")) == "bedrock")
+check("K3: the sandbox still accepts the ambient profile",
+      maude.provider_missing("Claude Code", "bedrock", native_ctx("linux-sandbox", aws="[profile bedrock]\n")) == "")
+check("K3/K6: Bedrock flag in the Windows environment counts natively",
+      maude.provider_missing("Claude Code", "bedrock", native_ctx("windows", environ={"CLAUDE_CODE_USE_BEDROCK": "1"})) == "")
+fenv = {"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic", "ANTHROPIC_FOUNDRY_API_KEY": "fk6"}
+check("K6: Foundry from Windows environment variables is accepted", maude.provider_missing("Claude Code", "foundry", native_ctx("windows", environ=fenv)) == "")
+kf = native_ctx("windows", environ={**fenv, "PATH": "x"})
+kf["claude"].update(exe="claude", bypass=False, key="")
+_, fe = maude.launch_spec("Claude Code", "foundry", "opus", "work", False, kf)[0:2]
+check("K6: launch_spec passes the Foundry variables to Claude", fe.get("CLAUDE_CODE_USE_FOUNDRY") == "1" and fe.get("ANTHROPIC_FOUNDRY_API_KEY") == "fk6", {k: v for k, v in fe.items() if "FOUNDRY" in k})
+_, ce = maude.claude_env_extra({"platform": "macos", "custom": {"url": "https://c.example", "key": "", "model": ""}, "bypass": False})
+check("K4: a keyless custom Anthropic endpoint gets the dummy key", ce.get("ANTHROPIC_API_KEY") == maude._DUMMY_API_KEY and "ANTHROPIC_AUTH_TOKEN" not in ce, ce)
+_, ce = maude.claude_env_extra({"platform": "macos", "custom": {"url": "https://c.example", "key": "tok", "model": ""}, "bypass": False})
+check("K4: a custom key stays the Bearer token", ce.get("ANTHROPIC_AUTH_TOKEN") == "tok" and ce.get("ANTHROPIC_API_KEY") is None, ce)
+real_mac = maude.IS_MAC
+_st = maude.load_settings(); _st.pop("projects_migrated", None); maude.save_settings(_st)  # earlier sections ran the migration
+maude.IS_MAC = True
+try:
+    kp.parent.mkdir(parents=True, exist_ok=True)
+    check("K5: allow-all is refused natively", "sandbox" in maude.apply_kiro_allow_all(True) and not kp.exists())
+    kp.write_text(maude.KIRO_RULES)
+    check("K5: native off removes an old managed file", maude.apply_kiro_allow_all(False) == "" and not kp.exists())
+    check("K9: native with no detected backend does not mark the migration done",
+          maude.migrate_workhome([], {"rc": {}, "logged_in": False, "environ": {}, "parked": False, "key": "", "aws": ""}) is None
+          and maude.load_settings().get("projects_migrated") != 1)
+    check("Kd: macOS keys treat NFC and NFD names as one", maude._pkey("/p/\u00e9A") == maude._pkey("/p/e\u0301a"))
+    check("Ka: natively only the Perplexity CLI keeps the Perplexity key",
+          "perplexity" not in maude.launch_keep("login", "work", usage, "Codex") and "perplexity" in maude.launch_keep("perplexity", "work", usage, "Perplexity CLI"))
+finally:
+    maude.IS_MAC = real_mac
+check("Ka: in the sandbox every agent still gets it (pplx is a tool)", "perplexity" in maude.launch_keep("login", "work", usage, "Codex"))
+check("K9: the sandbox migration still marks itself done",
+      maude.migrate_workhome([], {"rc": {}, "logged_in": False, "environ": {}, "parked": False, "key": "", "aws": ""}) is not None
+      and maude.load_settings().get("projects_migrated") == 1)
+# K7: project names
+vp = home / "vp"
+vp.mkdir(exist_ok=True)
+for bad in ("..", ".", ".git", "foo.", "nul", "CON", "com1.txt", "LPT9", "a/b"):
+    check("K7: bad name %r refused" % bad, maude.valid_project_name(bad, vp)[1] != "", maude.valid_project_name(bad, vp))
+check("K7: ordinary names stay valid", all(maude.valid_project_name(n, vp)[0] == n for n in ("console", "my-app", "a.b", "com10")))
+# K8/Kf: Ctrl+C is a quit, a failure is shown and not repainted
+spawned2, pauses = [], []
+real_spawn, real_pause = maude._spawn, maude._pause
+maude._pause = lambda m="": pauses.append(m)
+try:
+    for code, n_spawn, n_pause in ((130, 1, 0), (3, 2, 1)):
+        spawned2.clear(); pauses.clear()
+        maude._spawn = lambda argv, env, cwd, c=code: spawned2.append(argv) or c
+        maude.open_project(proj, "opus", tool="Claude Code", provider="login", tag="home")
+        check("K8/Kf: exit code %d -> %d run(s), %d pause(s)" % (code, n_spawn, n_pause), len(spawned2) == n_spawn and len(pauses) == n_pause, (len(spawned2), pauses))
+finally:
+    maude._spawn, maude._pause = real_spawn, real_pause
+
+
 sys.exit(1 if fails else 0)

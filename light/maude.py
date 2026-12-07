@@ -611,6 +611,8 @@ def claude_env_extra(st: dict) -> tuple[str, dict]:
         extra = {"ANTHROPIC_BASE_URL": c["url"], "ANTHROPIC_API_KEY": None}
         if c["key"]:
             extra["ANTHROPIC_AUTH_TOKEN"] = c["key"]
+        else:  # keyless: without any key Claude Code would send the claude.ai login to this host; the dummy is no credential
+            extra["ANTHROPIC_API_KEY"] = _DUMMY_API_KEY
         if sandbox and st["bypass"]:
             extra.update(BYPASS_ENV)
         return "", extra
@@ -798,10 +800,6 @@ def _child_env(tools: bool = False, tool: str | None = None) -> dict | None:
     if not tools:
         seed_claude_json(own_key_env(extra, active_anthropic_key()))
     return env
-
-if IS_WIN:
-    mx.child_env = _child_env  # maude_exe.run_windows (Explorer / --windows route) picks up the same env
-
 
 def plat_open_url(url: str) -> bool:
     """Open a URL in the user's browser. No-op in the sandbox (interop is off there)."""
@@ -1415,7 +1413,7 @@ def _pkey(folder: str) -> str:
     if IS_WIN:
         return mx.project_key(folder)
     k = os.path.normpath(folder)
-    return k.casefold() if IS_MAC else k
+    return unicodedata.normalize("NFC", k).casefold() if IS_MAC else k  # macOS names may come NFD or NFC
 
 
 def plat_banner_text(folder: str) -> str:
@@ -2341,6 +2339,10 @@ def move_pplx_history(old_path, new_path, base: Path | None = None) -> bool:
         return False
 
 
+# The share is NTFS: these device names (with any extension) cannot be folders there, on any platform.
+WIN_RESERVED_RE = re.compile(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?")
+
+
 def valid_project_name(raw: str, parent, current: str = "") -> tuple:
     """(name, "") or ("", reason). Same rules as New project: spaces become hyphens, other odd characters are
     dropped (slugify); in addition no path separator, no leading dot, not the current name, no clash with another
@@ -2353,6 +2355,10 @@ def valid_project_name(raw: str, parent, current: str = "") -> tuple:
         return "", "Enter a name (letters, digits, dot, dash, underscore)."
     if name.startswith("."):
         return "", "A name cannot start with a dot."
+    if name.endswith((".", " ")):
+        return "", "A name cannot end with a dot or a space."
+    if WIN_RESERVED_RE.fullmatch(name):
+        return "", "'%s' is a reserved name on Windows." % name
     if name == current:
         return "", "That is the current name."
     try:
@@ -2524,11 +2530,12 @@ KEY_VAR = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "openro
            "fireworks": "FIREWORKS_API_KEY", "google": "GEMINI_API_KEY", "xai": "XAI_API_KEY", "perplexity": "PERPLEXITY_API_KEY"}
 
 
-def launch_keep(provider: str, tag: str | None, usage: dict) -> set:
+def launch_keep(provider: str, tag: str | None, usage: dict, agent: str = "") -> set:
     """The platforms whose variables a launch may keep: the provider's own (an own login keeps none: it is the
-    agent's own sign-in) and perplexity when the tag allows it."""
+    agent's own sign-in) and perplexity when the tag allows it. Perplexity reaches the other agents only in the
+    sandbox (`pplx` is a tool there); natively only the Perplexity CLI agent gets it."""
     keep = {provider} - {"login"}
-    if tag in USAGE_MODES and platform_allowed_in(tag, "perplexity", usage):
+    if tag in USAGE_MODES and platform_allowed_in(tag, "perplexity", usage) and (agent == PPLX_AGENT or not is_native()):
         keep.add("perplexity")
     return keep
 
@@ -2563,12 +2570,16 @@ def provider_missing(agent: str, provider: str, ctx: dict, model: str = MODEL_AU
     if provider == "custom":
         return "" if custom.get("url") else "custom"
     if agent == DEFAULT_TOOL:
+        merged = {**cl.get("environ", {}), **rc}  # the same merge detect_claude_backend uses: Windows env vars count
         if provider == "foundry":
-            ok = (rc.get("CLAUDE_CODE_USE_FOUNDRY") == "1" and rc.get("ANTHROPIC_FOUNDRY_BASE_URL")
-                  and rc.get("ANTHROPIC_FOUNDRY_API_KEY"))
+            ok = (merged.get("CLAUDE_CODE_USE_FOUNDRY") == "1" and merged.get("ANTHROPIC_FOUNDRY_BASE_URL")
+                  and merged.get("ANTHROPIC_FOUNDRY_API_KEY"))
             return "" if ok else "foundry"
         if provider == "bedrock":
-            ok = rc.get("CLAUDE_CODE_USE_BEDROCK") == "1" or _BEDROCK_PROFILE_RE.search(cl.get("aws", "")) or cl.get("parked")
+            if cl.get("platform", "linux-sandbox") == "linux-sandbox":
+                ok = rc.get("CLAUDE_CODE_USE_BEDROCK") == "1" or _BEDROCK_PROFILE_RE.search(cl.get("aws", "")) or cl.get("parked")
+            else:  # natively an ambient [profile bedrock] alone selects nothing (claude_backend): the flag is needed
+                ok = merged.get("CLAUDE_CODE_USE_BEDROCK") == "1" or (cl.get("parked") and _BEDROCK_PROFILE_RE.search(cl.get("aws", "")))
             return "" if ok else "bedrock"
         if provider == "anthropic":
             # a custom endpoint in clauderc (ANTHROPIC_BASE_URL) may need no key (dummy key, header auth proxy)
@@ -2588,6 +2599,8 @@ def launch_block(agent: str, provider: str, tag: str | None, ctx: dict, model: s
         return why + " Change it in Settings > Work/Home.", "workhome"
     if provider == "kiro" and ctx.get("kiro_allow_all"):  # Kiro's own tools would run with no questions under `kiro-cli acp`
         return "AWS Kiro for Claude Code needs 'Kiro: allow all actions' off in Settings.", "workhome"
+    if provider == "kiro" and ctx.get("platform", "linux-sandbox") != "linux-sandbox":  # kiro_prepare would refuse after the TUI suspends
+        return "AWS Kiro works only in the Maude sandbox.", "workhome"
     page = provider_missing(agent, provider, ctx, model)
     if page:
         return "%s has no saved key or login for %s yet." % (agent, PROVIDER_LABELS.get(provider, provider)), page
@@ -2641,7 +2654,7 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
     ctx["environ"] (only the provider's platform and, if the tag allows it, perplexity are kept), then the
     provider's own variables are added after the scrub. Claude Code: claude_launch (resume = "continue", "resume" or
     ""); the other agents: tool_command plus the provider's key variable. Never an effort flag."""
-    keep = launch_keep(provider, tag, ctx["usage"])
+    keep = launch_keep(provider, tag, ctx["usage"], agent)
     keys = ctx["keys"]
     if agent == DEFAULT_TOOL:
         if provider == "kiro" and not ctx.get("kiro"):
@@ -3172,6 +3185,8 @@ def migrate_workhome(folders, state: dict | None = None) -> dict | None:
         folders = folders() if callable(folders) else folders
         cs = state if state is not None else claude_state()
         backend = detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], cs["parked"], bool(cs["key"]), cs["aws"])
+        if backend is None and is_native():  # a macOS Keychain login is invisible here: do not mark done, retry next start
+            return None
         projects = load_projects()
         todo = {_project_key(f): dict(projects.get(_project_key(f), {})) for f in folders
                 if projects.get(_project_key(f), {}).get("tag") not in USAGE_MODES}
@@ -3363,11 +3378,13 @@ def _open_claude(path: Path, model: str, fresh: bool, provider: str, tag: str | 
     elif IS_MAC and not _mac_has_claude_sessions(path, launch_spec(DEFAULT_TOOL, provider, model, tag, fresh, ctx)[1]):
         first = ""  # no session, so --continue would only fail and start claude twice
     ret = run(first)
-    if first == "continue" and ret != 0:
+    if first == "continue" and not agent_quit_normally(ret):  # Ctrl+C / Ctrl+Break is a quit, not a failure
         if not IS_WIN and _has_claude_sessions(path):
             ret = run("resume")
-        if ret != 0:
-            run("")
+        if not agent_quit_normally(ret):
+            ret = run("")
+    if not agent_quit_normally(ret):  # keep Claude's last error readable
+        _pause(agent_exit_note(DEFAULT_TOOL, model, ret))
 
 
 def _open_other(path: Path, tool: str, model: str, fresh: bool, provider: str, tag: str | None, ctx: dict,
@@ -5038,9 +5055,11 @@ def kiro_permissions_path() -> Path:
 
 
 def apply_kiro_allow_all(on: bool, path: Path | None = None) -> str:
-    """Switch the Kiro "allow all actions" rule on or off in permissions.yaml. Only a file that starts with the
+    """Switch the Kiro "allow all actions" rule on or off in permissions.yaml (on is refused outside the sandbox). Only a file that starts with the
     marker `# managed by maude` is ever rewritten or deleted; a file of the user without it is never touched.
     Returns "" or a short note for the user. Raises OSError when the write fails."""
+    if on and is_native():  # a bypass: never outside the sandbox
+        return "Kiro: allow all actions works only in the Maude sandbox."
     path = path or kiro_permissions_path()
     try:
         first = path.read_text(encoding="utf-8", errors="replace").split("\n", 1)[0].strip()
@@ -5803,12 +5822,17 @@ class CredsEntryScreen(ModalScreen[bool]):
                 yield Label("─" * 32)
                 yield Checkbox("Skip permission prompts for Claude Code (bypassPermissions)",
                                id="creds-bypass", value=self._bypass_at_open)
-            self._kiro_at_open = load_settings().get("kiro_allow_all") is True
             yield Label("─" * 32)
-            yield Checkbox("Kiro: allow all actions without asking (permissions.yaml)",
-                           id="creds-kiro", value=self._kiro_at_open)
-            if is_native():
-                yield Label("Outside the sandbox Kiro then acts with your full user rights.", id="creds-kiro-warn")
+            if is_native():  # a bypass: sandbox only. An old managed permissions.yaml is removed (a user's own file stays).
+                try:
+                    apply_kiro_allow_all(False)
+                except OSError:
+                    pass
+                yield Label("Kiro: allow all actions is offered only in the Maude sandbox.", id="creds-kiro-warn")
+            else:
+                self._kiro_at_open = load_settings().get("kiro_allow_all") is True
+                yield Checkbox("Kiro: allow all actions without asking (permissions.yaml)",
+                               id="creds-kiro", value=self._kiro_at_open)
         with Vertical(id="creds-pane-keys", classes="creds-pane"):
             yield Label("Platform:")
             yield Select([(label, key) for key, label in USAGE_PLATFORMS if key in KEY_PLATFORMS],
@@ -5999,6 +6023,8 @@ class CredsEntryScreen(ModalScreen[bool]):
     def _save_kiro(self) -> None:
         """All platforms: store the Kiro "allow all" tick (only when it changed) and write or remove the managed
         ~/.kiro/settings/permissions.yaml now."""
+        if is_native():  # no checkbox natively
+            return
         on = self.query_one("#creds-kiro", Checkbox).value
         if on == self._kiro_at_open:
             return
@@ -6440,8 +6466,12 @@ class NewProjectScreen(ModalScreen[Optional[tuple]]):  # not `X | None`: evaluat
     @on(Button.Pressed, "#btn-create")
     def create(self) -> None:
         idx = self.query_one("#new-tag", RadioSet).pressed_index
-        name = slugify(self.query_one("#new-input", Input).value.strip())
-        if idx in (0, 1) and name:
+        if idx not in (0, 1):
+            return
+        name, why = valid_project_name(self.query_one("#new-input", Input).value, PROJECTS_DIR)
+        if why:
+            self.notify(why, severity="error")
+        elif name:
             self.dismiss((name, USAGE_MODES[idx]))
 
     @on(Button.Pressed, "#btn-cancel")
@@ -7488,8 +7518,8 @@ class PushToGithubScreen(ModalScreen[bool]):
                                "not running. Enable that service (administrator) or create a key "
                                "without a passphrase in Setup Git(hub).")
             return False, ("ssh key needs to be unlocked first — "
-                           "exit the TUI and run `menu` again, or "
-                           "click Setup Git(hub) to load the key.")
+                           "exit the TUI and %s again, or "
+                           "click Setup Git(hub) to load the key." % ("restart Maude" if is_native() else "run `menu`"))
         # Force ssh into batch mode for *this* push so a misconfigured
         # state errors out fast (5–10s) instead of blocking on a
         # passphrase prompt for 60+s. Natively it is the platform's one OpenSSH.
@@ -9354,8 +9384,7 @@ class MaudeApp(App):
             self._show_selection(a, p, recall_model(a))
             return False
         agent = rec["agent"]
-        provider = rec.get("provider") or (self._provider if agent == self._tool
-                                           else (self._hint if agent == DEFAULT_TOOL else "login"))
+        provider = rec.get("provider") or (self._hint if agent == DEFAULT_TOOL else "login")  # never the previous row's
         model = rec.get("model") or (self._model if agent == self._tool else recall_model(agent))
         a, p = valid_choice(self._tag, agent, provider, self._usage, self._custom, prefer=self._hint)
         snapped = (a, p) != (agent, provider) and bool(rec.get("agent") or rec.get("provider"))
@@ -9620,11 +9649,14 @@ class MaudeApp(App):
             return
         name, tag = result
         path = PROJECTS_DIR / name
-        path.mkdir(parents=True, exist_ok=True)
         try:
+            path.mkdir(parents=True, exist_ok=True)
             subprocess.run([git_exe() if IS_MAC else "git", "-C", str(path), "init", "--quiet"], check=False)
         except FileNotFoundError:  # Git for Windows / Command Line Tools missing
             self.notify("git not found: project created without git init", severity="warning")
+        except OSError as err:  # a name the file system refuses: no crash
+            self.notify("Could not create '%s': %s" % (name, err), severity="error")
+            return
         a, p = default_choice(tag, self._usage, self._custom, launch_context(), prefer=self._hint)  # a new project has no choice yet
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))

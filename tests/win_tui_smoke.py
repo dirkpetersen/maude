@@ -835,7 +835,7 @@ try:
             assert [str(b.label) for b in scr.query_one("#creds-tabs").query(Button)] == ["Work/Home", "Keys/Auth", "Custom", "Paste"]
             assert scr.mode == "workhome" and scr.query_one("#creds-pane-workhome").display
             assert len(scr.query("#creds-native-only")) == 0
-            assert len(scr.query("#creds-pane-workhome Checkbox")) == 41
+            assert len(scr.query("#creds-pane-workhome Checkbox")) == 40
             tick = lambda sec, key, mode: scr.query_one("#" + scr._usage_box(sec, key, mode), Checkbox)
             for sec, rows in (("agents", maude.USAGE_AGENTS), ("platforms", maude.USAGE_PLATFORMS)):
                 assert len(rows) == (9 if sec == "agents" else 11)
@@ -1179,23 +1179,19 @@ try:
                                                            "permissions": {"defaultMode": "bypassPermissions"}}
         assert not azure_rc.exists() and not rc_file.exists()
         # on Windows/macOS the box is not there at all
+        kf = home / ".kiro" / "settings" / "permissions.yaml"
+        kf.parent.mkdir(parents=True, exist_ok=True)
+        kf.write_text(maude.KIRO_RULES)  # an old managed file: opening Settings natively removes it
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             scr = await open_settings(pilot)
-            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 41
-            warn = scr.query_one("#creds-kiro-warn")
-            assert "Outside the sandbox Kiro then acts with your full user rights." in str(warn.render())
-            scr.query_one("#creds-kiro", Checkbox).value = True        # the Kiro box works on every platform
-            scr.query_one("#btn-creds-save").press(); await pilot.pause()
-            await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
-            kf = home / ".kiro" / "settings" / "permissions.yaml"
-            assert kf.read_text().startswith("# managed by maude\n") and maude.load_settings()["kiro_allow_all"] is True
+            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 40
+            assert not scr.query("#creds-kiro"), "Kiro allow-all is a bypass: not offered natively"
+            assert "only in the Maude sandbox" in str(scr.query_one("#creds-kiro-warn").render())
+            assert not kf.exists()
             assert not maude.claude_bypass_on(maude.load_settings(), "windows"), "Claude bypass is never native"
-            scr = await open_settings(pilot)
-            assert scr.query_one("#creds-kiro", Checkbox).value is True
-            scr.query_one("#creds-kiro", Checkbox).value = False
             scr.query_one("#btn-creds-save").press(); await pilot.pause()
             await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
-            assert not kf.exists() and maude.load_settings()["kiro_allow_all"] is False
+            assert maude.load_settings().get("kiro_allow_all") is not True
         akey_file.unlink()
         s = maude.load_settings(); s.pop("anthropic_key_active", None); s.pop("claude_bypass", None); maude.save_settings(s)
         claude_settings.unlink()
@@ -1781,6 +1777,12 @@ try:
             await pilot.pause()
             rs = scr.query_one("#new-tag", RadioSet)
             assert rs.pressed_index == -1 and scr.query_one("#btn-create").disabled
+            list(rs.query("RadioButton"))[0].value = True   # a reserved Windows name is refused, the dialog stays open
+            scr.query_one("#new-input", Input).value = "nul"
+            await pilot.pause()
+            scr.query_one("#btn-create").press()
+            await pilot.pause()
+            assert app.screen is scr and not (maude.PROJECTS_DIR / "nul").exists()
             scr.query_one("#btn-cancel").press()
             await wait_until(pilot, lambda: len(app.screen_stack) == 1)
             # t on a project opens the tag dialog; Cancel changes nothing, Work sets it
@@ -1977,10 +1979,14 @@ try:
         mine = kf.read_text()
         async with maude.MaudeApp().run_test(size=(140, 45)) as pilot:
             app = pilot.app
-            scr = await open_settings(pilot)
-            scr.query_one("#creds-kiro", Checkbox).value = True
-            scr.query_one("#btn-creds-save").press(); await pilot.pause()
-            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            maude.IS_WIN = False  # the box exists in the sandbox view only
+            try:
+                scr = await open_settings(pilot)
+                scr.query_one("#creds-kiro", Checkbox).value = True
+                scr.query_one("#btn-creds-save").press(); await pilot.pause()
+                await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            finally:
+                maude.IS_WIN = True
         assert kf.read_text() == mine and maude.load_settings().get("kiro_allow_all") is not True, maude.load_settings()
         kf.unlink()
     asyncio.run(check_kiro_user_file())
@@ -2026,7 +2032,7 @@ try:
             await choose("unflag")
             await wait_until(pilot, lambda: maude.project_tag(pm2) is None)
             rec = maude.load_projects()[maude._project_key(pm2)]
-            assert maude.project_tag(pm2) is None and rec.get("agent") == "Claude Code" and "tag" not in rec, rec
+            assert maude.project_tag(pm2) is None and rec.get("agent") in maude.AGENTS and "tag" not in rec, rec  # natively AWS Kiro is skipped: the first viable agent
             # Rename: bad names keep the dialog open, a good one moves the folder, the Claude history dir, the record
             maude.save_project(pm2, tag="work")
             enc = lambda p: __import__("re").sub(r"[^A-Za-z0-9]", "-", str(p))
@@ -2042,6 +2048,7 @@ try:
             scr.query_one("#new-input").value = "menu renamed"
             scr.query_one("#btn-rename").press()
             await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            await wait_until(pilot, lambda: any("Renamed to" in x.message for x in app._notifications))
             toasts = [n.message for n in app._notifications]  # copy now: the 12 s toast can expire during the waits below
             new = proj.parent / "menu-renamed"
             await wait_until(pilot, lambda: new.is_dir())
@@ -2050,7 +2057,7 @@ try:
             assert maude.project_tag(new) == "work" and maude.project_tag(pm2) is None
             await wait_until(pilot, lambda: app._selected_project() == new)
             assert app._selected_project() == new and not opened
-            assert any("Other agents start a new session" in m for m in toasts)
+            assert any("Other agents start a new session" in m for m in toasts), toasts
     try:
         asyncio.run(check_menu())
     finally:
