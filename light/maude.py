@@ -8487,6 +8487,14 @@ class MaudeApp(App):
         background-tint: transparent;
     }
 
+    /* The table cells have an empty label: no hover or focus block beside the box (Textual paints the label area). */
+    #creds-box Checkbox.use-col > .toggle--label,
+    #creds-box Checkbox.use-col:hover > .toggle--label,
+    #creds-box Checkbox.use-col:blur:hover > .toggle--label,
+    #creds-box Checkbox.use-col:focus > .toggle--label {
+        background: transparent;
+    }
+
     #creds-platform, #creds-custom-type {
         margin-bottom: 1;
     }
