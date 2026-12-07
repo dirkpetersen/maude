@@ -5927,12 +5927,16 @@ class CredsEntryScreen(ModalScreen[bool]):
                         w.call_after_refresh(lambda: w.is_attached and body.scroll_home(animate=False))
                     else:
                         w.call_after_refresh(lambda: w.is_attached and w.scroll_visible(animate=False))
-                        # a slow machine may run that hop on the old pane's geometry; check once more when the
-                        # layout has settled (a no-op when the field is already in view)
-                        self.set_timer(0.2, lambda: w.is_attached and w.has_focus and w.scroll_visible(animate=False))
             except Exception:  # the widget is gone (screen closed): nothing to focus
                 pass
         self.call_after_refresh(go)
+
+    def on_descendant_focus(self, event: events.DescendantFocus) -> None:
+        # Textual's own scroll on focus decides from the compositor, which lags behind a scroll made in the same frame
+        # (_focus_later's hop, a tab switch): a field focused right then could stay out of view. Scroll from the layout.
+        if self.mode != self.MODE_WORKHOME:  # that tab keeps its header row in view (see _focus_later)
+            w = event.widget
+            self.call_after_refresh(lambda: w.is_attached and w.has_focus and w.scroll_visible(animate=False))
 
     @staticmethod
     def _usage_box(section: str, key: str, mode: str) -> str:
