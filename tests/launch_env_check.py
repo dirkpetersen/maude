@@ -394,7 +394,8 @@ check("Work with only a Bedrock credential (no hint): Claude Code + Bedrock, bef
 check("Home with an Anthropic key: Claude Code + Anthropic",
       maude.default_choice("home", us, cu, dctx(None, {"anthropic": "sk-x"})) == ("Claude Code", "anthropic"))
 check("Home with nothing saved: Claude Code + Own login", maude.default_choice("home", us, cu, dctx()) == ("Claude Code", "login"))
-check("Work with nothing saved: AWS Kiro (nothing else is viable)", maude.default_choice("work", us, cu, dctx()) == ("Claude Code", "kiro"))
+check("Work with nothing saved: Claude Code + Foundry (no credentials needed)", maude.default_choice("work", us, cu, dctx()) == ("Claude Code", "foundry"))
+check("Work with an AWS Kiro hint: Claude Code + AWS Kiro", maude.default_choice("work", us, cu, dctx(), prefer="kiro") == ("Claude Code", "kiro"))
 check("a hint the tag does not allow is skipped (Foundry hint in Home)", maude.default_choice("home", us, cu, dctx(FRC), prefer="foundry") == ("Claude Code", "login"))
 maude.save_tool("Claude Code")
 

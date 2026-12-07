@@ -2608,16 +2608,21 @@ def launch_block(agent: str, provider: str, tag: str | None, ctx: dict, model: s
 
 
 def default_choice(tag: str | None, usage: dict, custom: dict | None, ctx: dict, prefer: str = "") -> tuple:
-    """(agent, provider) for a project that has no stored agent. `prefer` (the detected Claude backend) wins when Claude
-    Code may use it: a Foundry or Bedrock user stays on that backend. Else the first agent in AGENTS order, with the
-    first provider in AGENT_PROVIDERS order, that the ticks of the tag allow and that launch_block passes (a saved key
-    or login). Never the global last agent. ctx = launch_context()."""
-    ok = lambda a, p: not launch_block(a, p, tag, ctx)[0]
-    if prefer in allowed_providers(DEFAULT_TOOL, tag, usage, custom) and ok(DEFAULT_TOOL, prefer):
-        return DEFAULT_TOOL, prefer
+    """(agent, provider) for a project that has no stored agent. Agent: the first in AGENTS order that the ticks of the
+    tag allow with at least one provider (credentials are not needed). Provider: the detected backend `prefer` when
+    allowed (a Foundry or Bedrock user stays on it), else the first allowed provider that launch_block passes, else
+    the natural one (Claude Code: Foundry in Work, own login in Home; others: own login), else the first allowed.
+    AWS Kiro is not picked by usability or as the natural one (only as the hint, or last), never outside the sandbox. Never the global last agent. ctx = launch_context()."""
+    usable = lambda a, p: not launch_block(a, p, tag, ctx)[0]
     for a in AGENTS:
-        for p in allowed_providers(a, tag, usage, custom):
-            if ok(a, p):
+        provs = [p for p in allowed_providers(a, tag, usage, custom)
+                 if not (p == "kiro" and ctx.get("platform", "linux-sandbox") != "linux-sandbox")]
+        if not provs:
+            continue
+        natural = "foundry" if a == DEFAULT_TOOL and tag == "work" else "login"
+        for p in ([prefer] if a == DEFAULT_TOOL and prefer in provs else []) \
+                + [p for p in provs if p != "kiro" and usable(a, p)] + [natural, provs[0]]:
+            if p in provs:
                 return a, p
     return valid_choice(tag, DEFAULT_TOOL, prefer or "login", usage, custom, prefer=prefer)
 

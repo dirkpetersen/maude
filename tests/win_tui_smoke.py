@@ -2036,7 +2036,7 @@ try:
             await choose("unflag")
             await wait_until(pilot, lambda: maude.project_tag(pm2) is None)
             rec = maude.load_projects()[maude._project_key(pm2)]
-            assert maude.project_tag(pm2) is None and rec.get("agent") == "Kiro CLI" and "tag" not in rec, rec  # natively, Work with nothing configured: AWS Kiro is refused, the first viable agent is Kiro CLI (owner decision), never the global last agent
+            assert maude.project_tag(pm2) is None and rec.get("agent") == "Claude Code" and rec.get("provider") == "foundry" and "tag" not in rec, rec  # Work with nothing known: first approved agent, Foundry (owner decision), never the global last agent
             # Rename: bad names keep the dialog open, a good one moves the folder, the Claude history dir, the record
             maude.save_project(pm2, tag="work")
             enc = lambda p: __import__("re").sub(r"[^A-Za-z0-9]", "-", str(p))
