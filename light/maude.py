@@ -2157,8 +2157,10 @@ def load_usage(settings: dict | None = None) -> dict:
     saved = None
     try:
         f = usage_share_file()
-        saved = json.loads(f.read_text(encoding="utf-8-sig")) if f else None
-    except (OSError, ValueError, RecursionError):
+        # a sandbox agent can write the share: a regular file of at most 64 KiB only (a link to /dev/zero would hang the start)
+        if f and f.is_file() and not f.is_symlink() and f.stat().st_size <= 65536:
+            saved = json.loads(f.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError, MemoryError):
         pass
     if not isinstance(saved, dict):
         saved = (load_settings() if settings is None else settings).get("usage")
