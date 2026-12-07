@@ -5785,6 +5785,10 @@ class CredsEntryScreen(ModalScreen[bool]):
                 if self._FOCUS[self.mode] == selector and self.is_attached:  # only the active pane's field
                     w = self.query_one(selector)
                     w = self.query_one("#btn-creds-login") if w.disabled else w  # sandbox: the key field is disabled
+                    f = self.focused
+                    pane = next((a for a in w.ancestors if a.has_class("creds-pane")), None)
+                    if f is not None and f is not w and pane is not None and f in pane.walk_children(with_self=False):
+                        return  # a late hop must not take the focus back from a field the user already moved to in this pane
                     w.focus()
                     # go() runs before the body has the shown pane's size (scroll_to_region clamps to the old
                     # max_scroll_y): one hop through w's own queue lands after that Layout
