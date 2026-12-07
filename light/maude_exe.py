@@ -182,13 +182,6 @@ def sandbox_cmd(d: str, model: str) -> list[str]:
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # Claude Code --effort; "" = its own default
 
 
-def windows_cmd(claude: str, model: str, cont: bool) -> list[str]:
-    # Permission mode auto, never a bypass or --dangerously-skip-permissions outside the sandbox.
-    return ([claude] + (["--model", model] if model and model != "auto" else [])  # auto: no model flag
-            + ["--permission-mode", "auto"]
-            + (["--continue"] if cont else []))
-
-
 BUN_CMD = "irm bun.sh/install.ps1 | iex"
 KIRO_BASE = "https://prod.download.cli.kiro.dev/stable"
 KIRO_MANIFEST = KIRO_BASE + "/latest/manifest.json"
@@ -1117,51 +1110,6 @@ def projects_dir(env=os.environ) -> str:
     return str(W(os.path.realpath(resolve_share(env))) / "Projects")
 
 
-child_env = None  # maude.py (Windows) sets this to its _child_env: callable -> env dict | None
-
-
-def _anthropic_key_active(up: str) -> bool:
-    """Settings > Anthropic "Use this API key" is on: settings.json has anthropic_key_active true and the key file
-    ~/.maude/anthropic-key exists. Stdlib only (this runs before maude.py is loaded)."""
-    try:
-        with open(os.path.join(up, ".maude", "settings.json"), "rb") as fh:
-            raw = fh.read()
-        # a UTF-16 BOM (PowerShell 5.1 `>`) is honoured, a UTF-8 BOM dropped, like maude.py's _decode_state
-        text = raw.decode("utf-16") if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else raw.decode("utf-8-sig")
-        flag = json.loads(text).get("anthropic_key_active") is True
-    except Exception:  # unreadable, undecodable, not an object, or nested so deep that json raises RecursionError
-        return False
-    return flag and os.path.isfile(os.path.join(up, ".maude", "anthropic-key"))
-
-
-def _creds_env() -> dict | None:
-    """Environment for Claude Code with the saved credentials (~/.maude/clauderc), or None to
-    inherit. Reached without the TUI (Explorer menu / --windows): maude.py is then loaded only when
-    a clauderc (or the parked clauderc.inactive of "Default to AWS Bedrock") exists, or the Anthropic
-    API key of Settings is active, so the plain start stays fast and an ~/.aws/config alone changes
-    nothing. A load failure prints one line."""
-    f = child_env
-    if f is None:
-        up = os.environ.get("USERPROFILE", "")
-        if not (up and (os.path.isfile(os.path.join(up, ".maude", "clauderc"))
-                        or os.path.isfile(os.path.join(up, ".maude", "clauderc.inactive"))
-                        or _anthropic_key_active(up))):
-            return None
-        try:
-            sys.modules.setdefault("maude_exe", sys.modules[__name__])
-            import maude
-            f = maude._child_env
-        except Exception as e:
-            print(f"Maude: could not load the saved credentials ({e}); starting without them.",
-                  file=sys.stderr)
-            return None
-    try:
-        return f()
-    except Exception as e:
-        print(f"Maude: could not load the saved credentials ({e}); starting without them.",
-              file=sys.stderr)
-        return None
-
 @contextlib.contextmanager
 def timed(label: str):
     """MAUDE_STEP_TIMING=1: print how long the block took ("Maude timing: <label> 1.23s") to stderr.
@@ -1211,43 +1159,10 @@ def has_claude_sessions(folder: str, env=os.environ) -> bool:
         return True
 
 
-def run_windows(folder: str, model: str, banner: bool = True, fresh: bool = False) -> int:
-    env = os.environ
-    with timed("find_claude"):
-        claude = find_claude(env["USERPROFILE"])
-    if not claude:
-        print("Maude: Claude Code for Windows was not found.\n" + INSTALL_HINT, file=sys.stderr)
-        return 3
-    if banner:
-        with timed("has_sandbox + banner"):
-            print(banner_text(folder, has_sandbox()))
-    with timed("windows_model_effort"):
-        saved_model = windows_model(env["USERPROFILE"])
-    model = model or saved_model
-    kw = {"cwd": folder}
-    with timed("_creds_env"):
-        cenv = _creds_env()
-    if cenv is not None:
-        kw["env"] = cenv
-    cont = False
-    if not fresh:  # --continue only when there is a session: otherwise it fails and Claude starts twice
-        with timed("session check"):  # with the env Claude gets: a clauderc may set CLAUDE_CONFIG_DIR
-            cont = has_claude_sessions(folder, cenv if cenv is not None else env)
-    cmd = windows_cmd(claude, model, cont)
-    if os.environ.get("MAUDE_STEP_TIMING") == "1":
-        print(f"Maude timing: starting {cmd[0]} at {time.strftime('%H:%M:%S')}", file=sys.stderr)
-    with timed(("claude --continue" if cont else "claude") + " (until exit)"):
-        rc = _run(cmd, **kw)
-    if rc and cont:  # --continue was used and failed: once more without it
-        with timed("claude retry without --continue (until exit)"):
-            rc = _run(windows_cmd(claude, model, False), **kw)
-    return rc
-
-
 def run_headless(folder: str, model: str = "") -> int:
     """`--windows <folder>`: open the folder through maude.py's headless open, so the Home/Work tag, the saved agent,
     provider and model and the key rules apply like in the TUI (an untagged folder starts the TUI with it selected).
-    Never falls back to run_windows: that would skip the Home/Work rules."""
+    It never starts Claude Code directly: that would skip the Home/Work rules."""
     try:
         sys.modules.setdefault("maude_exe", sys.modules[__name__])
         import maude

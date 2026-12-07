@@ -124,9 +124,6 @@ assert_eq "sandbox unknown -> assume present" True "$(py "m.sandbox_present(None
 assert_eq "lxss unreadable off Windows -> None" None "$(py "m.lxss_names()")"
 assert_contains "banner with sandbox" "OUTSIDE the sandbox in C:\\x" "$(py "m.banner_text(r'C:\\x')")"
 assert_eq "banner without sandbox" "Maude: running on Windows in C:\\x. Maude's AI agents have your full Windows user rights here." "$(py "m.banner_text(r'C:\\x', False)")"
-assert_eq "windows cmd continue" "['C:/c.exe', '--model', 'opus', '--permission-mode', 'auto', '--continue']" "$(py "m.windows_cmd(r'C:/c.exe','opus',True)")"
-assert_eq "windows cmd fallback" "['C:/c.exe', '--model', 'sonnet', '--permission-mode', 'auto']" "$(py "m.windows_cmd(r'C:/c.exe','sonnet',False)")"
-assert_eq "no bypass flag" 0 "$(py "int(any('skip' in a or 'bypass' in a for a in m.windows_cmd('c','opus',True)))")"
 assert_eq "sandbox cmd" "['wsl.exe', '-d', 'Maude', '--cd', '~/Maude/p', '-e', '/usr/bin/env', 'MAUDE_WELCOMED=1', 'bash', '-lc', m.OPEN_SH, 'maude', 'fable']" "$(py "str(m.sandbox_cmd('~/Maude/p','fable')).replace(repr(m.OPEN_SH),'m.OPEN_SH')")"
 for ok in opus fable sonnet haiku claude-opus-4-5 sonnet-4.5; do assert_eq "model ok $ok" True "$(py "m.valid_model('$ok')")"; done
 for bad in '' 'a b' 'x;rm' '$(id)' '-x' 'a/b'; do assert_eq "model bad '$bad'" False "$(py "m.valid_model(r'''$bad''')")"; done
