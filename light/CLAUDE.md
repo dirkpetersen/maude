@@ -218,6 +218,8 @@ One `light/maude.py` serves all platforms: the Linux WSL sandbox (fetched daily 
 - `from __future__ import annotations` must stay (macOS system Python is 3.9). Keep the shebang, `def maybe_self_update` and the column-0 `if __name__ == "__main__":` (the self-update validators grep for them). Tested by `tests/test-platform.sh`.
 - `list_projects()` reads `origin` from `.git/config` in Python (`git_origin_from_config`, follows `gitdir:` files and worktree `commondir`); it asks `git config` only when the file uses `[include]` or cannot be parsed.
 
+**Window placement (Windows)**: `maude.exe` saves the console window placement (size, position, maximized) to `~/.maude/window.json` when the TUI ends and restores it at the next TUI start (`save_window`/`restore_window`; conhost or the Windows Terminal window that owns the console; only when Maude is alone in its console, so a shared WT window with other tabs is left alone; skipped off-screen or minimized; `MAUDE_NO_WINDOW_RESTORE=1` turns it off). See `docs/windows-exe.md`.
+
 ## Maude TUI (`maude tui` / `maude.py`)
 
 Full-screen Textual TUI — default welcome experience for every new terminal session.

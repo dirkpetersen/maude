@@ -948,6 +948,129 @@ def maude_dir(home: str | None = None) -> Path:
     return d
 
 
+# --- Window size and position (Windows only) ------------------------------------------------------
+# ~/.maude/window.json = {"windows": {"showCmd": 1|3, "rect": [l, t, r, b]}} (key "windows" so a sandbox
+# entry can be added later). Saved when the TUI ends (quit or Reload), restored before it starts.
+# Window = GetAncestor(GetConsoleWindow(), GA_ROOTOWNER): conhost's own window, or under Windows Terminal
+# (ConPTY) the WT window that owns the hidden pseudo-console window (older WT: no owner, not visible: skipped).
+# shortcut: a shared WT window (several tabs) is detected only by the console process list: restore only
+# when Maude is alone in its console (count <= 2: shell + maude.exe); upgrade if WT exposes a "new window" flag.
+# MAUDE_NO_WINDOW_RESTORE=1 turns save and restore off.
+
+def parse_window(text) -> dict | None:
+    """{"showCmd": 1|3, "rect": [l, t, r, b]} from window.json text, or None when missing or not sane."""
+    try:
+        w = json.loads(text)["windows"]
+        sc, r = w["showCmd"], w["rect"]
+        if len(r) != 4 or any(type(v) is not int for v in [sc, *r]) or sc not in (1, 3):
+            return None
+        if any(abs(v) > 100000 for v in r) or not 200 <= r[2] - r[0] <= 20000 or not 100 <= r[3] - r[1] <= 20000:
+            return None
+        return {"showCmd": sc, "rect": list(r)}
+    except Exception:
+        return None
+
+
+def should_restore_window(count: int, visible: bool, on_monitor: bool) -> bool:
+    """Restore only into our own new window (count = processes on the console), visible, and on a monitor."""
+    return 0 < count <= 2 and visible and on_monitor
+
+
+def merge_window_json(old_text, show_cmd: int, rect) -> str:
+    """window.json text with the "windows" entry replaced; other keys of a valid old file are kept."""
+    try:
+        d = json.loads(old_text)
+        d = d if isinstance(d, dict) else {}
+    except Exception:
+        d = {}
+    d["windows"] = {"showCmd": show_cmd, "rect": [int(v) for v in rect]}
+    return json.dumps(d)
+
+
+def _window_api():
+    """(ctypes, kernel32, user32, WINDOWPLACEMENT, RECT) with typed signatures, or None off Windows."""
+    if sys.platform != "win32" or os.environ.get("MAUDE_NO_WINDOW_RESTORE") == "1":
+        return None
+    import ctypes
+    from ctypes import wintypes as wt
+    class RECT(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_long) for n in ("left", "top", "right", "bottom")]
+    class WP(ctypes.Structure):
+        _fields_ = [("length", wt.UINT), ("flags", wt.UINT), ("showCmd", wt.UINT),
+                    ("ptMin", wt.POINT), ("ptMax", wt.POINT), ("rc", RECT)]
+    k, u = ctypes.WinDLL("kernel32"), ctypes.WinDLL("user32")
+    h = ctypes.c_void_p
+    k.GetConsoleWindow.restype = h
+    u.GetAncestor.restype, u.GetAncestor.argtypes = h, [h, wt.UINT]
+    u.GetDesktopWindow.restype = h
+    for f in (u.IsWindowVisible, u.IsIconic):
+        f.argtypes = [h]
+    u.GetWindowPlacement.argtypes = u.SetWindowPlacement.argtypes = [h, ctypes.POINTER(WP)]
+    u.MonitorFromRect.restype, u.MonitorFromRect.argtypes = h, [ctypes.POINTER(RECT), wt.DWORD]
+    k.GetConsoleProcessList.argtypes = [ctypes.POINTER(wt.DWORD), wt.DWORD]
+    return ctypes, k, u, WP, RECT
+
+
+def _console_window(api):
+    """The visible top-level window of this console, or None."""
+    _, k, u, _, _ = api
+    h = k.GetConsoleWindow()
+    root = u.GetAncestor(h, 3) if h else None  # GA_ROOTOWNER
+    if not root or not u.IsWindowVisible(root) or u.GetAncestor(root, 1) != u.GetDesktopWindow():  # GA_PARENT
+        return None
+    return root
+
+
+def save_window() -> None:
+    """Store the window placement (not while minimized). Silent on any failure."""
+    try:
+        api = _window_api()
+        root = _console_window(api) if api else None
+        if not root:
+            return
+        ctypes, _, u, WP, _ = api
+        wp = WP(length=ctypes.sizeof(WP))
+        if u.IsIconic(root) or not u.GetWindowPlacement(root, wp) or wp.showCmd not in (1, 3):
+            return
+        f = maude_dir() / "window.json"
+        old = f.read_text(encoding="utf-8") if f.exists() else ""
+        r = wp.rc
+        text = merge_window_json(old, wp.showCmd, [r.left, r.top, r.right, r.bottom])
+        if not parse_window(text):
+            return
+        tmp = f.with_name(f"window.json.{os.getpid()}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, f)
+    except Exception:
+        pass
+
+
+def restore_window() -> None:
+    """Put the console window where it was, when Maude owns a fresh window. Silent on any failure."""
+    try:
+        api = _window_api()
+        if not api:
+            return
+        ctypes, k, u, WP, RECT = api
+        f = maude_dir() / "window.json"
+        saved = parse_window(f.read_text(encoding="utf-8")) if f.exists() else None
+        root = _console_window(api) if saved else None
+        if not root:
+            return
+        procs = (ctypes.c_ulong * 4)()
+        count = k.GetConsoleProcessList(procs, 4)
+        rc = RECT(*saved["rect"])
+        on_monitor = bool(u.MonitorFromRect(ctypes.byref(rc), 0))  # MONITOR_DEFAULTTONULL
+        if not should_restore_window(count, True, on_monitor):
+            return
+        wp = WP(length=ctypes.sizeof(WP))
+        if u.GetWindowPlacement(root, wp):
+            wp.showCmd, wp.rc = saved["showCmd"], rc
+            u.SetWindowPlacement(root, wp)
+    except Exception:
+        pass
+
+
 def _decode_state(raw: bytes) -> str:
     """Tolerant text decode for state files: a UTF-16 BOM (PowerShell 5.1 `>`) is honoured, a UTF-8
     BOM is dropped, and undecodable bytes are replaced (the value then simply fails validation)."""
@@ -1777,6 +1900,7 @@ def run_tui(folder: str = "", model: str = "") -> int:
         wait("Press Enter to close.")
         return 2
     try:
+        restore_window()  # before the TUI starts; no-op off Windows
         mark("before import maude")
         # Run as __main__ (the exe), maude.py's `import maude_exe` would load a SECOND copy of this file
         # with its own banner state: make it the same module. No-op when we were imported normally.
@@ -1793,6 +1917,7 @@ def run_tui(folder: str = "", model: str = "") -> int:
         mark("app created")
         clear_banner()  # Textual switches to the alternate screen next; do not leave the line behind
         rv = app.run()
+        save_window()  # quit and Reload alike; no-op off Windows
         rc = getattr(app, "return_code", 0)
         if should_relaunch(rv, rc):  # Update Maude replaced the exe: run the new one (no execv on Windows)
             wanted = staged_tag()

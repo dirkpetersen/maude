@@ -116,6 +116,12 @@ HKCU\Software\Maude\Projects   <normalised folder path (lower case)> = <full fol
 
 Delete on an outside-sandbox project removes only its registry value. The folder is never moved or deleted. Delete on a share project is still a soft delete. A dim line separates the outside-sandbox projects from the share projects, and after Delete on an outside project a message shows the folder path so you can delete the folder by hand. To remove an entry by hand, delete the value in `regedit`. `maude.exe --uninstall` does not remove this key (it removes only the `Share` value of the parent key, see below).
 
+## Window size and position
+
+`maude.exe` remembers the size and position of its window. When the TUI ends (quit or Reload) it stores the placement in `~/.maude/window.json` (`{"windows": {"showCmd": 1 or 3, "rect": [left, top, right, bottom]}}`, not while minimized). At the next TUI start (no argument, or the Explorer menu) it puts the window back, before the TUI draws. Headless `--open`/`--windows` starts do not touch the window.
+
+The window is the console window (conhost), or under Windows Terminal the top-level window that owns the hidden pseudo-console window (`GetAncestor(GetConsoleWindow(), GA_ROOTOWNER)`). Maude restores only when that window is visible, the saved rectangle is on a monitor, and Maude is alone in its console (`GetConsoleProcessList` count of 2 or less: the shell and maude.exe). That is the way to tell a new Windows Terminal window from a new tab in a shared window; a shared window is never moved. Any failure is silent. `MAUDE_NO_WINDOW_RESTORE=1` turns save and restore off. Not verified on a real Windows machine yet.
+
 ## Two modes
 
 The sandbox is the default. Windows mode is a deliberate choice.

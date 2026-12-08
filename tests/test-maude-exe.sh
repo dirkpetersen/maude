@@ -1234,4 +1234,23 @@ os.environ["MAUDE_STEP_TIMING"] = "1"; print(*case())
 PY
 )"
 assert_eq "clear_screen: no tty / no VT / clears / timing mode" "$(printf 'False \nFalse \nTrue ESC[2JESC[H\nFalse ')" "$CS"
+# window placement: pure parts (the ctypes calls only run on Windows; off Windows they are no-ops)
+WIN="$(python3 -I - "${SCRIPT_DIR}/../light" <<'PY'
+import sys, json
+sys.path.insert(0, sys.argv[1])
+import maude_exe as m
+def w(sc, r): return json.dumps({"windows": {"showCmd": sc, "rect": r}})
+print(m.parse_window(w(1, [10, 20, 810, 620])))
+print(m.parse_window(w(3, [-1920, 0, -20, 900])) is not None)
+bad = ["", "{", "[]", "{}", '{"windows": {"showCmd": 1}}', w(2, [0, 0, 800, 600]), w(1, [0, 0, 100, 600]),
+       w(1, [0, 0, 800, 50]), w(1, [0, 0, 30000, 600]), w(1, [0, 0, 800.5, 600]), w(True, [0, 0, 800, 600])]
+print(sum(m.parse_window(b) is None for b in bad), len(bad))
+print(m.should_restore_window(1, True, True), m.should_restore_window(2, True, True), m.should_restore_window(3, True, True),
+      m.should_restore_window(0, True, True), m.should_restore_window(2, False, True), m.should_restore_window(2, True, False))
+mj = m.merge_window_json('{"other": 1}', 3, [1, 2, 801, 602])
+print(json.loads(mj)["other"], m.parse_window(mj)["showCmd"], m.parse_window(m.merge_window_json("junk", 1, [0, 0, 800, 600]))["rect"])
+m.save_window(); m.restore_window(); print("noop ok")
+PY
+)"
+assert_eq "window.json parse, merge, restore decision, no-op off Windows" "$(printf "{'showCmd': 1, 'rect': [10, 20, 810, 620]}\nTrue\n11 11\nTrue True False False False False\n1 3 [0, 0, 800, 600]\nnoop ok")" "$WIN"
 suite_summary
