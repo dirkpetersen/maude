@@ -954,7 +954,7 @@ def maude_dir(home: str | None = None) -> Path:
 # Window = GetAncestor(GetConsoleWindow(), GA_ROOTOWNER): conhost's own window, or under Windows Terminal
 # (ConPTY) the WT window that owns the hidden pseudo-console window (older WT: no owner, not visible: skipped).
 # shortcut: a shared WT window (several tabs) is detected only by the console process list: restore only
-# when Maude is alone in its console (count <= 2: shell + maude.exe); upgrade if WT exposes a "new window" flag.
+# when Maude is alone in its console (count 1: maude.exe alone, as a double-click and the Explorer menu start it; a shell plus maude gives 2); upgrade if WT exposes a "new window" flag.
 # MAUDE_NO_WINDOW_RESTORE=1 turns save and restore off.
 
 def parse_window(text) -> dict | None:
@@ -973,7 +973,7 @@ def parse_window(text) -> dict | None:
 
 def should_restore_window(count: int, visible: bool, on_monitor: bool) -> bool:
     """Restore only into our own new window (count = processes on the console), visible, and on a monitor."""
-    return 0 < count <= 2 and visible and on_monitor
+    return count == 1 and visible and on_monitor
 
 
 def merge_window_json(old_text, show_cmd: int, rect) -> str:

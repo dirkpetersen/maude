@@ -1252,5 +1252,5 @@ print(json.loads(mj)["other"], m.parse_window(mj)["showCmd"], m.parse_window(m.m
 m.save_window(); m.restore_window(); print("noop ok")
 PY
 )"
-assert_eq "window.json parse, merge, restore decision, no-op off Windows" "$(printf "{'showCmd': 1, 'rect': [10, 20, 810, 620]}\nTrue\n11 11\nTrue True False False False False\n1 3 [0, 0, 800, 600]\nnoop ok")" "$WIN"
+assert_eq "window.json parse, merge, restore decision, no-op off Windows" "$(printf "{'showCmd': 1, 'rect': [10, 20, 810, 620]}\nTrue\n11 11\nTrue False False False False False\n1 3 [0, 0, 800, 600]\nnoop ok")" "$WIN"
 suite_summary
