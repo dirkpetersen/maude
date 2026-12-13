@@ -119,16 +119,19 @@ for _n in codex grok; do
   rm -rf "$NPM_HOME"
 done
 
-# npm prefix = ~/.local: the binary must stay a real file; npm bin missing: ~/.local/bin/<name> is left alone
+# npm prefix = ~/.local (npm shape: bin/<name> is a link into lib/node_modules): the link must stay as it is
+# npm bin missing or not executable: ~/.local/bin/<name> is left alone
 for _n in codex grok; do
-  NPM_HOME=$(mktemp -d); mkdir -p "$NPM_HOME/fake" "$NPM_HOME/.local/bin"
+  case $_n in codex) _pkg=@openai/codex ;; grok) _pkg=@xai-official/grok ;; esac
+  NPM_HOME=$(mktemp -d); mkdir -p "$NPM_HOME/fake" "$NPM_HOME/.local/bin" "$NPM_HOME/.local/lib/node_modules/$_pkg/bin"
   printf '#!/bin/sh\necho exit 1\n' > "$NPM_HOME/fake/curl"
   printf '#!/bin/sh\n[ "$1" = prefix ] && echo "%s/.local"\nexit 0\n' "$NPM_HOME" > "$NPM_HOME/fake/npm"
-  printf '#!/bin/sh\necho 1.2.3\n' > "$NPM_HOME/.local/bin/$_n"
-  chmod +x "$NPM_HOME/fake/curl" "$NPM_HOME/fake/npm" "$NPM_HOME/.local/bin/$_n"
+  printf '#!/bin/sh\necho 1.2.3\n' > "$NPM_HOME/.local/lib/node_modules/$_pkg/bin/$_n.js"
+  chmod +x "$NPM_HOME/fake/curl" "$NPM_HOME/fake/npm" "$NPM_HOME/.local/lib/node_modules/$_pkg/bin/$_n.js"
+  ln -s "../lib/node_modules/$_pkg/bin/$_n.js" "$NPM_HOME/.local/bin/$_n"
   ( unset MAUDE_NO_CLI; HOME="$NPM_HOME" MAUDE_RAW="file://$REPO_ROOT/light" PATH="$NPM_HOME/fake:/usr/bin:/bin" update_$_n >/dev/null 2>&1 ) || true
-  assert_exit_zero "update_$_n: npm prefix ~/.local keeps a real executable file" \
-      bash -c '[ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ]' _ "$NPM_HOME/.local/bin/$_n"
+  assert_eq "update_$_n: npm prefix ~/.local keeps the npm link" "../lib/node_modules/$_pkg/bin/$_n.js" "$(readlink "$NPM_HOME/.local/bin/$_n")"
+  assert_eq "update_$_n: npm prefix ~/.local, binary still runs" "1.2.3" "$("$NPM_HOME/.local/bin/$_n" 2>&1)"
   rm -rf "$NPM_HOME"
   NPM_HOME=$(mktemp -d); mkdir -p "$NPM_HOME/fake" "$NPM_HOME/prefix/bin" "$NPM_HOME/.local/bin"
   printf '#!/bin/sh\necho exit 1\n' > "$NPM_HOME/fake/curl"
@@ -141,6 +144,18 @@ for _n in codex grok; do
   assert_eq "update_$_n: npm bin not executable -> ~/.local/bin/$_n left alone" "$NPM_HOME/old" "$(readlink "$NPM_HOME/.local/bin/$_n")"
   rm -rf "$NPM_HOME"
 done
+
+# update_crush: same npm shape, prefix ~/.local
+source "$LIB_DIR/cli-tools.sh"
+NPM_HOME=$(mktemp -d); mkdir -p "$NPM_HOME/fake" "$NPM_HOME/.local/bin" "$NPM_HOME/.local/lib/node_modules/@charmland/crush/bin"
+printf '#!/bin/sh\n[ "$1" = prefix ] && echo "%s/.local"\nexit 0\n' "$NPM_HOME" > "$NPM_HOME/fake/npm"
+printf '#!/bin/sh\necho 1.2.3\n' > "$NPM_HOME/.local/lib/node_modules/@charmland/crush/bin/crush.js"
+chmod +x "$NPM_HOME/fake/npm" "$NPM_HOME/.local/lib/node_modules/@charmland/crush/bin/crush.js"
+rm -f "$NPM_HOME/.local/bin/crush"
+ln -s ../lib/node_modules/@charmland/crush/bin/crush.js "$NPM_HOME/.local/bin/crush"
+( export MAUDE_AGENT_UPGRADE=1; HOME="$NPM_HOME" PATH="$NPM_HOME/fake:/usr/bin:/bin" update_crush >/dev/null 2>&1 ) || true
+assert_eq "update_crush: npm prefix ~/.local keeps the npm link and it runs" "../lib/node_modules/@charmland/crush/bin/crush.js 1.2.3" "$(readlink "$NPM_HOME/.local/bin/crush") $("$NPM_HOME/.local/bin/crush" 2>&1)"
+rm -rf "$NPM_HOME"
 
 # ── maude_fetch_skill: fetch from the local repo via file:// ─────────
 FETCH_HOME=$(mktemp -d)
