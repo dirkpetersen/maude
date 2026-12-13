@@ -32,7 +32,7 @@ update_crush() {
     if ( flock -w 600 9 2>/dev/null || true; timeout -k 10 "${MAUDE_PKG_TIMEOUT:-300}" npm install -g @charmland/crush >/dev/null 2>&1 || { _r=$?; [[ $_r == 124 || $_r == 137 ]] && echo "install timed out after ${MAUDE_PKG_TIMEOUT:-300} s" >&2; exit $_r; } ) 9>"$HOME/.maude-pkg-install.lock"; then
         local nb; nb="$(npm prefix -g 2>/dev/null)/bin/crush"
         mkdir -p "$HOME/.local/bin"
-        [[ -x "$nb" ]] && ln -sfn "$nb" "$bin"
+        [[ -x "$nb" && ! "$nb" -ef "$bin" ]] && ln -sfn "$nb" "$bin"
     fi
     if [[ -x "$bin" ]]; then echo "cli: installed"; return 0; fi
     echo "cli: failed"; return 1

@@ -119,6 +119,29 @@ for _n in codex grok; do
   rm -rf "$NPM_HOME"
 done
 
+# npm prefix = ~/.local: the binary must stay a real file; npm bin missing: ~/.local/bin/<name> is left alone
+for _n in codex grok; do
+  NPM_HOME=$(mktemp -d); mkdir -p "$NPM_HOME/fake" "$NPM_HOME/.local/bin"
+  printf '#!/bin/sh\necho exit 1\n' > "$NPM_HOME/fake/curl"
+  printf '#!/bin/sh\n[ "$1" = prefix ] && echo "%s/.local"\nexit 0\n' "$NPM_HOME" > "$NPM_HOME/fake/npm"
+  printf '#!/bin/sh\necho 1.2.3\n' > "$NPM_HOME/.local/bin/$_n"
+  chmod +x "$NPM_HOME/fake/curl" "$NPM_HOME/fake/npm" "$NPM_HOME/.local/bin/$_n"
+  ( unset MAUDE_NO_CLI; HOME="$NPM_HOME" MAUDE_RAW="file://$REPO_ROOT/light" PATH="$NPM_HOME/fake:/usr/bin:/bin" update_$_n >/dev/null 2>&1 ) || true
+  assert_exit_zero "update_$_n: npm prefix ~/.local keeps a real executable file" \
+      bash -c '[ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ]' _ "$NPM_HOME/.local/bin/$_n"
+  rm -rf "$NPM_HOME"
+  NPM_HOME=$(mktemp -d); mkdir -p "$NPM_HOME/fake" "$NPM_HOME/prefix/bin" "$NPM_HOME/.local/bin"
+  printf '#!/bin/sh\necho exit 1\n' > "$NPM_HOME/fake/curl"
+  printf '#!/bin/sh\n[ "$1" = prefix ] && echo "%s/prefix"\nexit 0\n' "$NPM_HOME" > "$NPM_HOME/fake/npm"
+  printf '#!/bin/sh\necho 0.0.1\n' > "$NPM_HOME/old"; chmod +x "$NPM_HOME/old"
+  ln -s "$NPM_HOME/old" "$NPM_HOME/.local/bin/$_n"
+  printf '#!/bin/sh\n' > "$NPM_HOME/prefix/bin/$_n"   # not executable
+  chmod +x "$NPM_HOME/fake/curl" "$NPM_HOME/fake/npm"
+  ( unset MAUDE_NO_CLI; HOME="$NPM_HOME" MAUDE_RAW="file://$REPO_ROOT/light" PATH="$NPM_HOME/fake:/usr/bin:/bin" update_$_n >/dev/null 2>&1 ) || true
+  assert_eq "update_$_n: npm bin not executable -> ~/.local/bin/$_n left alone" "$NPM_HOME/old" "$(readlink "$NPM_HOME/.local/bin/$_n")"
+  rm -rf "$NPM_HOME"
+done
+
 # ── maude_fetch_skill: fetch from the local repo via file:// ─────────
 FETCH_HOME=$(mktemp -d)
 for _skill in codex opencode grok; do

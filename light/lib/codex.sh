@@ -74,7 +74,7 @@ update_codex() {
         installed=1
         # Maude runs ~/.local/bin/codex: point it at the fresh npm copy (an old link from a curl install is stale).
         local _nb; _nb="$(npm prefix -g 2>/dev/null)/bin/codex"
-        if [[ -x "$_nb" ]]; then mkdir -p "$HOME/.local/bin"; ln -sfn "$_nb" "$HOME/.local/bin/codex"; fi
+        if [[ -x "$_nb" && ! "$_nb" -ef "$HOME/.local/bin/codex" ]]; then mkdir -p "$HOME/.local/bin"; ln -sfn "$_nb" "$HOME/.local/bin/codex"; fi
     fi
     if [[ $installed -eq 1 ]]; then
         # The installer appends a PATH block to ~/.bashrc. That block lands
