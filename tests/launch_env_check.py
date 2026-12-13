@@ -110,14 +110,14 @@ for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
     if f.exists():
         f.unlink()
 maude.save_tool("Kiro CLI")
-maude.save_settings({"usage": {"agents": {"Codex": {"home": True, "work": True}, "Claude Code": {"home": True, "work": False}}}})   # a user tick that must stay; Claude Code saved unticked for Work
+maude.save_settings({"usage": {"agents": {"Codex": {"home": True, "work": False}, "Claude Code": {"home": True, "work": False}}}})   # a user tick that must stay; Claude Code saved unticked for Work
 projs2 = [home / "Maude" / "Projects" / n for n in ("k1", "k2")]
 for p in projs2:
     p.mkdir(parents=True)
 res2 = maude.migrate_workhome(lambda: projs2)
 u = maude.load_usage()
 check("2a: Claude Code and Foundry are ticked for Work", u["agents"]["Claude Code"]["work"] and u["platforms"]["foundry"]["work"], u["agents"]["Claude Code"])
-check("2a: a user tick is never lowered", u["agents"]["Codex"] == {"home": True, "work": True} and u["agents"]["Claude Code"]["home"])
+check("2a: a user tick is never lowered", u["agents"]["Codex"] == {"home": True, "work": False} and u["agents"]["Claude Code"]["home"])
 check("2a: the saved choice is allowed", maude.launch_block("Claude Code", "foundry", "work", ctx0()) == ("", ""))
 check("2b: the result lists the raised ticks", ["agents", "Claude Code", "work"] in res2["raised"], res2)
 txt = maude.workhome_notice_text(res2)
@@ -259,7 +259,9 @@ check("a bad custom URL is refused, not launched", maude.launch_block("OpenCode"
 maude.save_settings({"custom": {"type": "openai", "url": "https://gw.example/v1", "model": "my-model"}})
 # Codex with Bedrock and Foundry: credentials from the Claude setup (clauderc, ~/.aws), secret only in the env, one platform
 u = maude.usage_defaults()
-u["agents"]["Codex"]["work"] = True
+maude.SETTINGS_FILE.unlink(missing_ok=True)  # section D saved Codex Work off on purpose; back to the default ticks
+if maude.usage_share_file():
+    maude.usage_share_file().unlink(missing_ok=True)
 maude.save_settings({"usage": u, "custom": {"type": "openai", "url": "https://gw.example/v1", "model": "my-model"}})
 rc.write_text("export CLAUDE_CODE_USE_FOUNDRY='1'\nexport ANTHROPIC_FOUNDRY_BASE_URL='https://res.services.ai.azure.com/anthropic'\n"
               "export ANTHROPIC_FOUNDRY_API_KEY='fk-secret'\n")
@@ -307,7 +309,7 @@ check("Codex bedrock: built-in amazon-bedrock-runtime, profile and region as -c,
       and not [x for x in a if "base_url" in x or "AMBIENT" in x], a)
 check("Codex bedrock: AWS_PROFILE/AWS_REGION in env, auto = first Bedrock model",
       e.get("AWS_PROFILE") == "bedrock" and e.get("AWS_REGION") == "us-east-2"
-      and a[a.index("-m") + 1] == "global.openai.gpt-6-astra", (a, e.get("AWS_PROFILE")))
+      and a[a.index("-m") + 1] == "global.openai.gpt-6.3-astra", (a, e.get("AWS_PROFILE")))
 check("Codex bedrock: no Foundry/Azure/OpenAI/Anthropic variable", not [k for k in ALLKEYS + ("AZURE_OPENAI_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY") if k in e], sorted(e))
 check("Codex bedrock in Work is allowed", maude.launch_block("Codex", "bedrock", "work", cm()) == ("", ""))
 maude.AWS_CONFIG_PATH.write_text("")

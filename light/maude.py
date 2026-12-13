@@ -926,9 +926,9 @@ USAGE_AGENTS = (("Antigravity", "Antigravity"), ("Claude Code", "Claude Code"), 
 USAGE_PLATFORMS = (("anthropic", "Anthropic"), ("bedrock", "AWS Bedrock"), ("kiro", "AWS Kiro"), ("foundry", "Azure Foundry"),
                    ("fireworks", "Fireworks"), ("google", "Google"), ("openai", "OpenAI"), ("openrouter", "OpenRouter"),
                    ("perplexity", "Perplexity"), ("xai", "xAI"), ("custom", "Custom"))
-# Ticked for Work by default (Claude Code for Home too); every other row is ticked for Home only.
-USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI", "Perplexity CLI"), "platforms": ("bedrock", "foundry", "perplexity", "kiro")}
-USAGE_HOME_TOO = {"agents": ("Claude Code",), "platforms": ()}  # ticked for Work AND Home by default
+# Ticked for Work by default (Claude Code and Codex for Home too); every other row is ticked for Home only.
+USAGE_WORK_BY_DEFAULT = {"agents": ("Claude Code", "Kiro CLI", "GitHub Copilot CLI", "Perplexity CLI", "Codex"), "platforms": ("bedrock", "foundry", "perplexity", "kiro")}
+USAGE_HOME_TOO = {"agents": ("Claude Code", "Codex"), "platforms": ()}  # ticked for Work AND Home by default
 USAGE_OFF_BY_DEFAULT = {"agents": ("Antigravity",), "platforms": ("google",)}  # ticked for neither by default (saved ticks are never changed)
 KEY_ONLY_PLATFORMS = ("fireworks", "google", "openai", "openrouter", "perplexity", "xai")  # one API key each, ~/.maude/keys/<id>
 KEY_PLATFORMS = ("anthropic", "bedrock", "kiro", "foundry") + KEY_ONLY_PLATFORMS  # the Keys/Auth tab ("custom" has its own); kiro shows a note, no key
@@ -1760,6 +1760,7 @@ MODELS_FALLBACK_JSON = r'''{
     ],
     "providers": {
         "bedrock": [
+          {"label": "6.3 astra", "id": "global.openai.gpt-6.3-astra"},
           {"label": "6 astra", "id": "global.openai.gpt-6-astra"},
           {"label": "6 sol", "id": "global.openai.gpt-6-sol"},
           {"label": "6 luna", "id": "global.openai.gpt-6-luna"},

@@ -16,6 +16,7 @@
     ],
     "providers": {
         "bedrock": [
+          {"label": "6.3 astra", "id": "global.openai.gpt-6.3-astra"},
           {"label": "6 astra", "id": "global.openai.gpt-6-astra"},
           {"label": "6 sol", "id": "global.openai.gpt-6-sol"},
           {"label": "6 luna", "id": "global.openai.gpt-6-luna"},

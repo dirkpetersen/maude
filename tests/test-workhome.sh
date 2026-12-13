@@ -27,7 +27,7 @@ for row in \
   "Codex|home|openai,login" "Antigravity|home|" "Kiro CLI|home|" "GitHub Copilot CLI|home|" \
   "Grok CLI|home|xai,login" "OpenCode|home|anthropic,fireworks,openai,openrouter,xai,custom" \
   "Crush|home|anthropic,fireworks,openai,openrouter,xai,custom" \
-  "Kiro CLI|work|login" "GitHub Copilot CLI|work|login" "Kiro CLI|None|login" "Codex|work|" "Crush|work|" "Grok CLI|None|xai,login"; do
+  "Kiro CLI|work|login" "GitHub Copilot CLI|work|login" "Kiro CLI|None|login" "Codex|work|bedrock,foundry" "Crush|work|" "Grok CLI|None|xai,login"; do
   IFS='|' read -r a t want <<< "$row"
   [[ $t == None ]] && tag=None || tag="'$t'"
   assert_eq "providers of $a ($t), Anthropic type Custom" "$want" "$(py "$PRE
@@ -57,8 +57,8 @@ assert_contains "unknown agent" "cannot use" "$(py "$PRE
 provider_block('Nope', 'login', 'home', U, CA)")"
 assert_eq "allowed provider gives an empty reason" "" "$(py "$PRE
 provider_block('Claude Code', 'anthropic', 'home', U, CA)")"
-assert_contains "agent not ticked: reason" "Codex is not allowed for Work" "$(py "$PRE
-provider_block('Codex', 'login', 'work', U, CA)")"
+assert_contains "agent not ticked: reason" "Crush is not allowed for Work" "$(py "$PRE
+provider_block('Crush', 'xai', 'work', U, CA)")"
 assert_contains "platform not ticked: reason" "bedrock is not allowed for Home" "$(py "$PRE
 provider_block('Claude Code', 'bedrock', 'home', U, CA)")"
 assert_contains "login needs the login platform tick" "xai is not allowed for Work" "$(py "$PRE
@@ -81,7 +81,7 @@ provider_block('Claude Code', 'anthropic', None, U, CA)")"
 # ── allowed_agents ──
 assert_eq "allowed_agents home" "('Claude Code', 'Codex', 'Crush', 'Grok CLI', 'OpenCode')" "$(py "$PRE
 allowed_agents('home', U, CA)")"
-assert_eq "allowed_agents work" "('Claude Code', 'GitHub Copilot CLI', 'Kiro CLI', 'Perplexity CLI')" "$(py "$PRE
+assert_eq "allowed_agents work" "('Claude Code', 'Codex', 'GitHub Copilot CLI', 'Kiro CLI', 'Perplexity CLI')" "$(py "$PRE
 allowed_agents('work', U, CA)")"
 assert_eq "allowed_agents untagged = all but Antigravity (off by default)" "8" "$(py "$PRE
 len(allowed_agents(None, U, CA))")"
@@ -106,7 +106,7 @@ valid_choice('home', 'Claude Code', 'foundry', U, CA)")"
 assert_eq "Codex in Home snaps to Own login" "('Codex', 'login')" "$(py "$PRE
 valid_choice('home', 'Codex', 'custom', U, CA)")"
 assert_eq "snaps to the first allowed agent" "('Claude Code', 'bedrock')" "$(py "$PRE
-valid_choice('work', 'Codex', 'login', U, CA)")"
+valid_choice('work', 'Crush', 'login', U, CA)")"
 assert_eq "Home from Kiro goes to Claude Code" "('Claude Code', 'login')" "$(py "$PRE
 valid_choice('home', 'Kiro CLI', 'login', U, CA)")"
 assert_eq "nothing allowed: unchanged" "('Codex', 'login')" "$(py "$PRE

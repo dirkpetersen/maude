@@ -28,7 +28,7 @@ Codex can use AWS Bedrock and Azure Foundry as providers in Maude. Maude uses th
 - All other platform keys are removed from the environment, as for every provider.
 - Nothing is written to disk. Maude writes no Codex config file. All settings are `-c` overrides, and they hold no secret.
 - Models: the first entry of the list is used when the model is `auto` (Codex's own default model is not served there). For Foundry the list holds the OpenAI model names as deployment names. If your deployments have other names, add them in `~/.maude/models.json` (`"extra"`).
-- Both platforms are Work only by default. Tick them for Home in Settings > Work/Home if you want.
+- Bedrock and Foundry are Work only by default. Codex is ticked for Home and Work by default. With Bedrock and Model auto, Codex uses `global.openai.gpt-6.3-astra`. Tick more in Settings > Work/Home if you want.
 
 ## Not verified
 

@@ -170,7 +170,7 @@ try:
             for i in ("#btn-open", "#btn-new", "#btn-cli", "#btn-creds", "#btn-update", "#btn-github", "#btn-togithub", "#fresh-context"):
                 assert app.query_one(i).display, i
             # Pickers: column order Agent | Provider | Model, no Thinking. Untagged project: the union of what Home and
-            # Work allow (Home ticks Claude Code, Codex, Antigravity, Grok, OpenCode, Crush; Work ticks Kiro, Copilot).
+            # Work allow (Home ticks Claude Code, Codex, Grok, OpenCode, Crush; Work ticks Claude Code, Codex, Kiro, Copilot).
             from textual.widgets import RadioButton
             rb = lambda sel, n: app.query_one(sel).query(RadioButton)[n]
             labels = lambda sel: [str(b.label) for b in app.query_one(sel).query(RadioButton) if b.display]
@@ -1558,7 +1558,7 @@ try:
                 cb = await wait_query(pilot, lambda: scr, "#creds-default-bedrock")
                 await wait_until(pilot, lambda: cb.display)
                 cb.value = True
-                scr.query_one("#use-agents-codex-work", Checkbox).value = True
+                scr.query_one("#use-agents-crush-work", Checkbox).value = True
                 scr.query_one("#btn-creds-save").press(); await pilot.pause()
                 await wait_until(pilot, lambda: "were saved" in str(scr.query_one("#creds-status").render()))
                 st = str(scr.query_one("#creds-status").render())
