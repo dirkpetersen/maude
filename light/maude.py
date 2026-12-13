@@ -3495,6 +3495,39 @@ def _timed(label: str):
     return f(label) if f else contextlib.nullcontext()
 
 
+# Agents whose sandbox updater itself writes ~/.local/bin/<binary> (opencode and crush link into bun/npm, so they use PATH).
+LOCAL_BIN_AGENTS = ("codex", "agy", "grok", "kiro-cli", "copilot")
+NPM_PACKAGES = {"codex": "@openai/codex"}
+
+
+def sandbox_agent_path(binary: str, home=None, which=shutil.which):
+    """The file Maude runs in the sandbox: ~/.local/bin/<binary> for an agent the updater manages there, else PATH."""
+    if binary in LOCAL_BIN_AGENTS:
+        p = Path(home or Path.home()) / ".local" / "bin" / binary
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return which(binary)
+
+
+_SHADOW_SAID = set()  # binaries already noted by _warn_shadow
+
+
+def _warn_shadow(binary: str, exe: str, which=shutil.which, home=None) -> None:
+    """Say once per Maude process and binary when another copy comes first on PATH (a hand-typed command runs that
+    one). A copy in ~/bin is a user wrapper that Maude bypasses on purpose: no note."""
+    other = which(binary)
+    if binary in _SHADOW_SAID or not other or not exe or os.path.realpath(other) == os.path.realpath(exe):
+        return
+    if Path(other).parent == Path(home or Path.home()) / "bin":
+        return
+    _SHADOW_SAID.add(binary)
+    pkg = NPM_PACKAGES.get(binary)
+    hint = (f"for npm: npm uninstall -g {pkg}" if pkg and any(m in other for m in ("/node_modules/", ".nvm", "npm"))
+            else "")
+    print(f"Note: another {binary} at {other} comes first on your PATH. Maude runs {exe}. Remove the other copy"
+          + (f" ({hint})" if hint else "") + f" so a hand-typed '{binary}' is the same version.")
+
+
 def _agent_exe(tool: str, update_answer: bool | None) -> str:
     """Make sure the agent's binary exists (offer the install, maybe the weekly update) and return what to run,
     or "" when the user declined or it failed (the caller then waits for Enter). Not for Claude Code."""
@@ -3529,12 +3562,15 @@ def _agent_exe(tool: str, update_answer: bool | None) -> str:
         else:
             record_agent_update(tool)
         return exe
-    if not shutil.which(binary):
-        if not sandbox_install_agent(tool) or not shutil.which(binary):
+    if not sandbox_agent_path(binary):
+        if not sandbox_install_agent(tool) or not sandbox_agent_path(binary):
             return ""
     else:
         offer_agent_update(tool, sandbox_agent_run, answer=update_answer)
-    return shutil.which(binary) or binary
+    exe = sandbox_agent_path(binary) or binary
+    if binary in LOCAL_BIN_AGENTS:
+        _warn_shadow(binary, exe)
+    return exe
 
 
 def _claude_exe(ctx: dict) -> str:
@@ -3922,7 +3958,7 @@ def agent_update_question(tool: str, now: float | None = None, installed=None) -
             elif IS_MAC:
                 installed = bool(_mac_find(binary))
             else:
-                installed = bool(shutil.which(binary))
+                installed = bool(sandbox_agent_path(binary))
         now = time.time() if now is None else now
         stamp = read_agent_updates().get(tool)
         if not installed or not agent_update_due(stamp, now):

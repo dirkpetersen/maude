@@ -72,6 +72,9 @@ update_codex() {
     # `maude update` jobs (npm's global prefix is shared).
     elif command -v npm >/dev/null 2>&1 && ( flock -w 600 9 2>/dev/null || true; timeout -k 10 "${MAUDE_PKG_TIMEOUT:-300}" npm install -g @openai/codex >/dev/null 2>&1 || { _r=$?; [[ $_r == 124 || $_r == 137 ]] && echo "install timed out after ${MAUDE_PKG_TIMEOUT:-300} s" >&2; exit $_r; } ) 9>"$HOME/.maude-pkg-install.lock"; then
         installed=1
+        # Maude runs ~/.local/bin/codex: point it at the fresh npm copy (an old link from a curl install is stale).
+        local _nb; _nb="$(npm prefix -g 2>/dev/null)/bin/codex"
+        if [[ -x "$_nb" ]]; then mkdir -p "$HOME/.local/bin"; ln -sfn "$_nb" "$HOME/.local/bin/codex"; fi
     fi
     if [[ $installed -eq 1 ]]; then
         # The installer appends a PATH block to ~/.bashrc. That block lands

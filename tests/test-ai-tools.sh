@@ -306,4 +306,32 @@ assert_eq "Perplexity CLI models" "['auto', 'sonar', 'sonar pro', 'reasoning', '
 assert_eq "Settings table labels Kiro CLI and Perplexity CLI in full" "[('Kiro CLI', 'Kiro CLI'), ('Perplexity CLI', 'Perplexity CLI')]" "$(py '[r for r in USAGE_AGENTS if r[0] in ("Kiro CLI", "Perplexity CLI")]')"
 assert_eq "no weekly update question for Perplexity CLI" "None" "$(py 'agent_update_question("Perplexity CLI", 10**9, installed=True)')"
 
+# ── sandbox_agent_path: ~/.local/bin wins for agents the updater manages there ──
+sp="$(mktemp -d)"; mkdir -p "$sp/home/.local/bin" "$sp/early"
+printf '#!/bin/sh\n' > "$sp/home/.local/bin/codex"; chmod +x "$sp/home/.local/bin/codex"
+printf '#!/bin/sh\n' > "$sp/home/.local/bin/opencode"; chmod +x "$sp/home/.local/bin/opencode"
+assert_eq "sandbox path: ~/.local/bin/codex beats an earlier PATH copy" "$sp/home/.local/bin/codex" "$(py "sandbox_agent_path('codex', home='$sp/home', which=lambda b: '$sp/early/codex')")"
+assert_eq "sandbox path: no ~/.local/bin copy -> PATH" "$sp/early/grok" "$(py "sandbox_agent_path('grok', home='$sp/home', which=lambda b: '$sp/early/grok')")"
+assert_eq "sandbox path: agent not in the tuple -> PATH even with a file" "$sp/early/opencode" "$(py "sandbox_agent_path('opencode', home='$sp/home', which=lambda b: '$sp/early/opencode')")"
+printf '#!/bin/sh\n' > "$sp/home/.local/bin/grok"; chmod -x "$sp/home/.local/bin/grok"
+assert_eq "sandbox path: non-executable ~/.local/bin file -> PATH" "$sp/early/grok" "$(py "sandbox_agent_path('grok', home='$sp/home', which=lambda b: '$sp/early/grok')")"
+mkdir -p "$sp/home/bin" "$sp/nvm/node_modules/.bin"
+sw() { py "
+import io, contextlib
+f = io.StringIO()
+with contextlib.redirect_stdout(f):
+    $1
+f.getvalue().count('Note:')"; }
+assert_eq "shadow note: npm copy earlier on PATH -> printed" "1" "$(sw "_warn_shadow('codex', '$sp/home/.local/bin/codex', which=lambda b: '$sp/nvm/node_modules/.bin/codex', home='$sp/home')")"
+assert_contains "shadow note names the npm package" "npm uninstall -g @openai/codex" "$(py "
+import io, contextlib
+f = io.StringIO()
+with contextlib.redirect_stdout(f):
+    _warn_shadow('codex', '$sp/home/.local/bin/codex', which=lambda b: '$sp/nvm/node_modules/.bin/codex', home='$sp/home')
+f.getvalue()")"
+assert_eq "shadow note: copy in ~/bin -> silent" "0" "$(sw "_warn_shadow('codex', '$sp/home/.local/bin/codex', which=lambda b: '$sp/home/bin/codex', home='$sp/home')")"
+assert_eq "shadow note: same file -> silent" "0" "$(sw "_warn_shadow('codex', '$sp/home/.local/bin/codex', which=lambda b: '$sp/home/.local/bin/codex', home='$sp/home')")"
+assert_eq "shadow note: once per binary" "1" "$(sw "[_warn_shadow('codex', '$sp/home/.local/bin/codex', which=lambda b: '$sp/early/codex', home='$sp/home') for _ in range(3)]")"
+rm -rf "$sp"
+
 suite_summary
