@@ -206,7 +206,7 @@ out("p.reader", f'{ns["claude_bypass_on"]({"claude_bypass": True}, "linux-sandbo
                 f'{ns["claude_bypass_on"]({}, "linux-sandbox")}')
 out("p.default.off", ns["SETTINGS_DEFAULTS"]["claude_bypass"])
 
-# ── Kiro never gets --trust-all-tools (its bypass is the managed permissions.yaml) ──
+# ── Kiro gets --trust-all-tools in the sandbox only ──
 out("kiro", ns["tool_command"]("Kiro CLI", "auto", False))
 
 # ── ~/.claude/settings.json defaultMode merge: other keys untouched, corrupt file refused ──
@@ -304,7 +304,7 @@ done
 assert_eq "never --dangerously-skip-permissions" "False" "$(val p.never.skip)"
 assert_eq "bypass setting counts in the sandbox only, only for true" "True False False False False" "$(val p.reader)"
 assert_eq "bypass setting is off by default" "False" "$(val p.default.off)"
-assert_eq "kiro: no --trust-all-tools" "['kiro-cli', 'chat', '--resume']" "$(val kiro)"
+assert_eq "kiro: --trust-all-tools in the sandbox" "['kiro-cli', 'chat', '--trust-all-tools', '--resume']" "$(val kiro)"
 assert_eq "defaultMode merge touches no other key" \
     "{'statusLine': {'type': 'command'}, 'permissions': {'allow': ['Bash(ls)'], 'defaultMode': 'bypassPermissions'}, 'skipDangerousModePermissionPrompt': True}" "$(val dm.merge)"
 assert_eq "defaultMode: a missing settings.json is created" "{'permissions': {'defaultMode': 'auto'}}" "$(val dm.new)"

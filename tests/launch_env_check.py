@@ -103,7 +103,8 @@ kp.unlink()
 check("Claude bypass never native", not maude.claude_bypass_on({"claude_bypass": True}, "windows") and not maude.claude_bypass_on({"claude_bypass": True}, "macos")
       and maude.claude_bypass_on({"claude_bypass": True}, "linux-sandbox"))
 check("kiro box does not turn Claude bypass on", not maude.claude_bypass_on({"kiro_allow_all": True}, "linux-sandbox"))
-check("no --trust-all-tools anywhere", not any("trust" in x for a in maude.AGENTS for x in maude.tool_command(a, "auto", False)))
+check("--trust-all-tools for Kiro only, and only in the sandbox",
+      [a for a in maude.AGENTS if "--trust-all-tools" in maude.tool_command(a, "auto", False)] == ([] if maude.is_native() else ["Kiro CLI"]))
 
 # D: review fixes. 2a/2b: Foundry user whose last agent was Kiro; never lower a tick; the notice names the raised ticks.
 for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):

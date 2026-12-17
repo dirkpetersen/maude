@@ -1663,8 +1663,8 @@ def tool_command(tool: str, model: str, fresh: bool) -> list[str]:
     """Command line of an agent. model "auto" (or anything not acceptable for the agent) passes no model, so the
     agent starts on its own default. `fresh` starts without resuming the previous session. The binary names come
     from AGENT_BIN. Flags: Claude Code `claude [model] --continue`; Codex `codex -m M [resume
-    --last]`; Antigravity `agy --model M -c`; Grok `grok -m M -c`; Kiro `kiro-cli chat --model M
-    --resume`; Copilot `copilot --model M --continue`; OpenCode `opencode --model P/M --continue`;
+    --last]`; Antigravity `agy --model M -c`; Grok `grok -m M -c`; Kiro `kiro-cli chat [--trust-all-tools,
+    sandbox only] --model M --resume`; Copilot `copilot --model M --continue`; OpenCode `opencode --model P/M --continue`;
     Crush `crush --model P/M --continue`. Claude Code is started by claude_launch, not from here."""
     m = model if (model != MODEL_AUTO and model_ok(tool, model)) else ""
     cont = [] if fresh else ["--continue"]
@@ -1680,7 +1680,8 @@ def tool_command(tool: str, model: str, fresh: bool) -> list[str]:
     if tool == "Grok CLI":
         return [exe, *opt("-m"), *([] if fresh else ["-c"])]
     if tool == "Kiro CLI":
-        return [exe, "chat", *opt("--model"),
+        # Owner policy: no permission questions in the sandbox. Never on Windows/macOS.
+        return [exe, "chat", *([] if is_native() else ["--trust-all-tools"]), *opt("--model"),
                 *([] if fresh else ["--resume"])]
     return [exe, *opt("--model"), *cont]  # GitHub Copilot CLI, OpenCode, Crush
 
