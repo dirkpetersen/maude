@@ -685,6 +685,7 @@ try:
     assert offered == ["Copilot CLI"] and envs[-1][0] == "C:/CopilotCLI.exe", (offered, envs)
     # A failing agent: a model was passed -> no silent retry, the exit code is shown ("try Model: auto");
     # no model + resume flag -> one retry without it.
+    maude.record_agent_update("Codex")  # a real codex on the host PATH must not bring up the update question
     rc_seq, shown, runs = [], [], []
     mx._run = lambda cmd, **kw: runs.append(cmd) or rc_seq.pop(0)
     real_input = builtins.input; builtins.input = lambda q="": shown.append(q) or ""

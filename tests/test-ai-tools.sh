@@ -156,6 +156,50 @@ assert_eq "no retry for Crush"                 "False" "$(py 'agent_retry_fresh(
 assert_eq "exit note, model passed"            "Kiro CLI exited with code 3. A model (claude-opus-5.5) was passed: if that is the problem, try Model: auto. Press Enter to go back. " "$(py 'agent_exit_note("Kiro CLI","claude-opus-5.5",3)')"
 assert_eq "exit note, auto"                    "Codex exited with code 1. Press Enter to go back. " "$(py 'agent_exit_note("Codex","auto",1)')"
 
+# kiro_login: browser sign-in (kiro-wsl) only in the sandbox with interop; fakes, no network, $HOME is under "$d".
+kl() {
+  local k; k=$(mktemp -d "$d/kl.XXXX")
+  py 'exec("""
+import io
+from types import SimpleNamespace as R
+b = Path("'"$k"'")
+(b / "WSLInterop").touch()
+good = b"#!/bin/sh"
+KIRO_WSL_SHA256 = hashlib.sha256(good).hexdigest()
+case, calls, said = "'"$1"'", [], []
+hand = b / ".local" / "bin" / "kiro-wsl"
+mine = b / ".local" / "lib" / "maude" / ("kiro-wsl-" + KIRO_WSL_SHA256[:8])
+if case == "hand":
+    hand.parent.mkdir(parents=True); hand.write_bytes(b"own"); hand.chmod(0o755)
+if case == "nointerop": (b / "WSLInterop").unlink()
+if case == "macos": IS_MAC = True
+def run(argv, env=None, **kw):
+    wsl = os.path.basename(argv[0]).startswith("kiro-wsl")
+    a = ("kiro-wsl" if wsl else os.path.basename(argv[0])) + " " + " ".join(argv[1:])
+    if wsl:
+        d0 = env["PATH"].split(os.pathsep)[0]
+        a += " shim" if os.access(os.path.join(d0, "wslview"), os.X_OK) else " noshim"
+    calls.append(a)
+    if case == "sigint": calls.append(str(signal.getsignal(signal.SIGINT) is signal.default_int_handler))
+    if argv[0] == str(hand): calls.append("hand")
+    if case.startswith("ctrlc") and wsl: raise KeyboardInterrupt
+    return R(returncode=1 if case == "fails" and wsl else 0)
+kiro_login("/x/kiro-cli", {"PATH": "/bin"}, say=said.append, run=run, binfmt=b, home=b,
+    which=lambda n: "/w/rundll32.exe" if n == "rundll32.exe" else None,
+    urlopen=lambda u, timeout: io.BytesIO(b"evil" if case == "badhash" else good))
+""") or (" / ".join(said) if case == "ctrlc-said" else "|".join(calls) + " " + str(mine.exists()))'
+}
+dev="kiro-cli login --use-device-flow"
+assert_eq "kiro login: interop off -> device flow" "$dev False" "$(kl nointerop)"
+assert_eq "kiro login: interop on -> kiro-wsl with a wslview shim" "kiro-wsl login shim|kiro-cli whoami True" "$(kl ok)"
+assert_eq "kiro login: kiro-wsl fails -> device flow" "kiro-wsl login shim|$dev True" "$(kl fails)"
+assert_eq "kiro login: wrong hash -> not written, not run" "$dev False" "$(kl badhash)"
+assert_eq "kiro login: macOS unchanged" "$dev False" "$(kl macos)"
+assert_eq "kiro login: hand-installed kiro-wsl preferred, nothing downloaded" "kiro-wsl login shim|hand|kiro-cli whoami False" "$(kl hand)"
+assert_eq "kiro login: Ctrl+C -> device flow" "kiro-wsl login shim|$dev True" "$(kl ctrlc)"
+assert_eq "kiro login: Ctrl+C is ours during the login child only (the TUI is not quit)" "kiro-wsl login shim|False|kiro-cli whoami|True True" "$(kl sigint)"
+assert_eq "kiro login: Ctrl+C messages" "Opening the browser to sign in. Press Ctrl+C to use the device code instead. / The browser sign-in did not work (cancelled). Using the device code flow." "$(kl ctrlc-said)"
+
 # link_kiro_skills: four cases with a fake HOME (cleanup targets "$d" only).
 source "${SCRIPT_DIR}/../light/lib/cli-tools.sh"
 lk() { ( HOME="$d/h"; link_kiro_skills ); }

@@ -3028,9 +3028,75 @@ def kiro_gateway_ensure(environ: dict, kiro_exe: str, say=print, probe=kiro_prob
     return None
 
 
+KIRO_WSL_URL = "https://raw.githubusercontent.com/dirkpetersen/Kiro/a5840df2af68fa9bf1c0f43d7486e28e5fd7f325/contrib/kiro-wsl"
+KIRO_WSL_SHA256 = "9d71882449bf9e24f2942f0e6740f3f8ac11d8a567175f317ddca0e4d61e86cf"
+
+
+def kiro_wsl_script(home: Path, urlopen=urllib.request.urlopen) -> str:
+    """The path of kiro-wsl: an executable ~/.local/bin/kiro-wsl (installed by hand), else Maude's copy of the
+    pinned download (named by its hash, so a new pin is fetched), written only when the SHA-256 matches.
+    Raises OSError/ValueError."""
+    hand = home / ".local" / "bin" / "kiro-wsl"
+    if hand.is_file() and os.access(hand, os.X_OK):
+        return str(hand)
+    target = home / ".local" / "lib" / "maude" / ("kiro-wsl-" + KIRO_WSL_SHA256[:8])
+    if target.is_file() and os.access(target, os.X_OK):
+        return str(target)
+    with urlopen(KIRO_WSL_URL, timeout=20) as resp:
+        data = resp.read()
+    if hashlib.sha256(data).hexdigest() != KIRO_WSL_SHA256:
+        raise ValueError("the downloaded kiro-wsl has the wrong SHA-256")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".kiro-wsl-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, target)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return str(target)
+
+
+def kiro_login(exe: str, env: dict, say=print, run=subprocess.run, which=shutil.which,
+               urlopen=urllib.request.urlopen, binfmt=Path("/proc/sys/fs/binfmt_misc"), home=None) -> None:
+    """Log kiro-cli in. Sandbox with Windows interop (dev mode): browser sign-in with kiro-wsl. Else, and when
+    that fails: the device code flow (no browser can open). The caller checks `whoami` if it must know."""
+    def interactive(argv, env):
+        # Ctrl+C must end only the login. From the TUI, asyncio's SIGINT handler would quit Maude. A no-op handler,
+        # not SIG_IGN: the child would inherit an ignored signal and could not be stopped.
+        old = signal.signal(signal.SIGINT, lambda *a: None)
+        try:
+            return run(argv, check=False, env=env)
+        finally:
+            signal.signal(signal.SIGINT, old)
+    rundll = which("rundll32.exe")
+    if (not is_native() and (which("wslview") or rundll)
+            and any((binfmt / n).exists() for n in ("WSLInterop", "WSLInterop-late"))):
+        try:
+            script = kiro_wsl_script(home or Path.home(), urlopen)
+            with tempfile.TemporaryDirectory() as shim:
+                dirs = [os.path.dirname(exe)]  # the script calls kiro-cli by name
+                if not which("wslview"):  # wslu is not installed in the sandbox
+                    f = Path(shim) / "wslview"
+                    f.write_text('#!/bin/sh\nexec %s url.dll,FileProtocolHandler "$1"\n' % shlex.quote(rundll))
+                    f.chmod(0o755)
+                    dirs.insert(0, shim)
+                path = os.pathsep.join(dirs + [env.get("PATH", os.defpath)])
+                say("Opening the browser to sign in. Press Ctrl+C to use the device code instead.")
+                ok = interactive([script, "login"], {**env, "PATH": path}).returncode == 0
+            if ok and run([exe, "whoami"], capture_output=True, env=env).returncode == 0:
+                return
+            say("The browser sign-in did not work. Using the device code flow.")
+        except (Exception, KeyboardInterrupt) as err:  # Ctrl+C: the way out when no browser opens
+            say("The browser sign-in did not work (%s). Using the device code flow." % (str(err) or "cancelled"))
+    interactive([exe, "login", "--use-device-flow"], env)
+
+
 def kiro_prepare(ctx: dict, ask=input, say=print, install=None, ensure=kiro_gateway_ensure) -> bool:
     """Before Claude Code starts with provider AWS Kiro: sandbox only; the gateway installed (offer the install);
-    kiro-cli installed and logged in (device flow, as for the Kiro agent); the gateway running. Sets ctx["kiro"].
+    kiro-cli installed and logged in (kiro_login, as for the Kiro agent); the gateway running. Sets ctx["kiro"].
     False = refused (the reason was said)."""
     if is_native():
         say("AWS Kiro is not supported on Windows or macOS yet. Choose another provider.")
@@ -3048,8 +3114,7 @@ def kiro_prepare(ctx: dict, ask=input, say=print, install=None, ensure=kiro_gate
         return False
     env = scrub_env(ctx["environ"], set(), aws_files=False)
     if subprocess.run([exe, "whoami"], capture_output=True, env=env).returncode != 0:
-        # Interop is off in the sandbox, so a browser cannot open: use the device code flow.
-        subprocess.run([exe, "login", "--use-device-flow"], check=False, env=env)
+        kiro_login(exe, env, say)
         if subprocess.run([exe, "whoami"], capture_output=True, env=env).returncode != 0:
             say("You are not logged in to Kiro. Run kiro-cli login --use-device-flow and try again.")
             return False
@@ -3649,8 +3714,7 @@ def _open_other(path: Path, tool: str, model: str, fresh: bool, provider: str, t
     pre = pplx_prefix() if tool == PPLX_AGENT else [exe]
     argv = [*pre, *argv[1:]]
     if tool == "Kiro CLI" and not IS_WIN and subprocess.run([exe, "whoami"], capture_output=True, env=env).returncode != 0:
-        # Interop is off in the sandbox, so a browser cannot open: use the device code flow.
-        subprocess.run([exe, "login", "--use-device-flow"], check=False, env=env)
+        kiro_login(exe, env)
     if IS_WIN:
         print(mx.banner_text(str(path), HAS_SANDBOX))
     if os.environ.get("MAUDE_STEP_TIMING") == "1":
