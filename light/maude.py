@@ -2810,24 +2810,23 @@ def launch_block(agent: str, provider: str, tag: str | None, ctx: dict, model: s
     return "", ""
 
 
-def default_choice(tag: str | None, usage: dict, custom: dict | None, ctx: dict, prefer: str = "") -> tuple:
-    """(agent, provider) for a project that has no stored agent. Agent: the first in AGENTS order that the ticks of the
-    tag allow with at least one provider (credentials are not needed). Provider: the detected backend `prefer` when
-    allowed (a Foundry or Bedrock user stays on it), else the first allowed provider that launch_block passes, else
-    the natural one (Claude Code: Foundry in Work, own login in Home; others: own login), else the first allowed.
-    AWS Kiro is not picked by usability or as the natural one (only as the hint, or last), never outside the sandbox. Never the global last agent. ctx = launch_context()."""
-    usable = lambda a, p: not launch_block(a, p, tag, ctx)[0]
+def default_choice(tag: str | None, usage: dict, custom: dict | None, platform: str = "") -> tuple:
+    """(agent, provider) for a project that has no stored agent. No detected backend, no saved key test.
+    1. The Home/Work ticks are the built-in defaults (effective values) and the tag allows Claude Code with Azure
+       Foundry (Work, untagged): Claude Code + Foundry.
+    2. Otherwise the first agent of the Agent column (AGENTS order) that the ticks of the tag allow with at least one
+       provider, with its first allowed provider of the Provider column (PROVIDER_IDS order).
+    AWS Kiro is skipped outside the sandbox (it cannot run there). Nothing allowed at all: Claude Code with Own login,
+    as valid_choice leaves it. Never the global last agent."""
+    if usage == usage_defaults() and "foundry" in allowed_providers(DEFAULT_TOOL, tag, usage, custom):
+        return DEFAULT_TOOL, "foundry"
+    sandbox = (platform or current_platform()) == "linux-sandbox"
     for a in AGENTS:
-        provs = [p for p in allowed_providers(a, tag, usage, custom)
-                 if not (p == "kiro" and ctx.get("platform", "linux-sandbox") != "linux-sandbox")]
-        if not provs:
-            continue
-        natural = "foundry" if a == DEFAULT_TOOL and tag == "work" else "login"
-        for p in ([prefer] if a == DEFAULT_TOOL and prefer in provs else []) \
-                + [p for p in provs if p != "kiro" and usable(a, p)] + [natural, provs[0]]:
-            if p in provs:
+        allowed = allowed_providers(a, tag, usage, custom)
+        for p in PROVIDER_IDS:
+            if p in allowed and (sandbox or p != "kiro"):
                 return a, p
-    return valid_choice(tag, DEFAULT_TOOL, prefer or "login", usage, custom, prefer=prefer)
+    return valid_choice(tag, DEFAULT_TOOL, "login", usage, custom)
 
 
 def claude_provider_state(provider: str, base: dict, keep: set, keys: dict, custom: dict, kiro: dict | None = None) -> dict:
@@ -5949,8 +5948,9 @@ class CredsEntryScreen(ModalScreen[bool]):
     MODE_WORKHOME = "workhome"
     TABS = (("workhome", "Work/Home"), ("keys", "Keys/Auth"), ("custom", "Custom"), ("paste", "Paste"))
 
-    def __init__(self, mode: str = MODE_WORKHOME) -> None:
+    def __init__(self, mode: str = MODE_WORKHOME, project: Path | None = None) -> None:
         super().__init__()
+        self.project = project  # the project being opened: the Claude login runs in its folder, else the TUI's cwd
         self.mode = mode
         self.platform = mode if mode in KEY_PLATFORMS else self.MODE_ANTHROPIC  # last one shown on Keys/Auth
         self._usage_at_open: dict = {}
@@ -6015,6 +6015,9 @@ class CredsEntryScreen(ModalScreen[bool]):
         if value != self.platform and self.mode in KEY_PLATFORMS:
             self._switch_mode(value)
 
+    def _login_cwd(self) -> str | None:
+        return str(self.project) if self.project is not None and self.project.is_dir() else None
+
     @on(Button.Pressed, "#btn-creds-login")
     def claude_login(self) -> None:
         """Native claude.ai OAuth login (subscription, no API key).
@@ -6034,7 +6037,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                 print("Starting Claude Code for /login: your browser opens, finish signing in "
                       "there.\nExit Claude Code when done.", flush=True)
                 try:
-                    subprocess.run([exe, "/login"])
+                    subprocess.run([exe, "/login"], cwd=self._login_cwd())
                 except KeyboardInterrupt:
                     pass  # user Ctrl+C'd out of claude: not an error
                 except OSError as err:
@@ -6057,7 +6060,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                   "into a Windows browser, then paste the code back here.\n"
                   "Exit Claude Code when done.", flush=True)
             try:
-                subprocess.run([str(claude_bin), "/login"])
+                subprocess.run([str(claude_bin), "/login"], cwd=self._login_cwd())
             except KeyboardInterrupt:
                 pass  # user Ctrl+C'd out of claude — not an error
             except OSError as err:
@@ -9090,7 +9093,7 @@ class MaudeApp(App):
         else:
             self._tool, self._model = initial_selection(saved_tool, claude_model, read_agent_models(), cfg=self._cfg)
         hint = claude_hint()
-        self._hint = hint  # the Claude backend in use: the provider of Claude Code for a project without a record
+        self._hint = hint  # the Claude backend in use: a stored choice that gets snapped keeps a Foundry/Bedrock user on it
         self._tool, self._provider = valid_choice(None, self._tool, hint if self._tool == DEFAULT_TOOL else "login",
                                                   self._usage, self._custom, prefer=hint)
         self._migration = migrate_workhome(lambda: [p["path"] for p in list_projects(self._extra)] + [f for f in plat_outside_projects() if os.path.isdir(f)])
@@ -9266,8 +9269,34 @@ class MaudeApp(App):
             return
         self.push_screen(SSHKeyUnlockScreen())
 
-    def _refresh_table(self) -> None:
+    def _refresh_table(self, show: bool = True) -> None:
         table = self.query_one("#projects-table", DataTable)
+        # A rebuild is not a move to another project: no RowHighlighted while it runs, the cursor goes back to the
+        # same project. Only when that project is gone (delete, first start) the row now under the cursor is shown at once.
+        prev = None
+        if table.row_count and 0 <= table.cursor_row < table.row_count:
+            prev = table.coordinate_to_cell_key(Coordinate(table.cursor_row, 0)).row_key.value
+        with table.prevent(DataTable.RowHighlighted):
+            self._fill_table(table)
+            kept = False
+            if prev is not None:
+                try:
+                    table.move_cursor(row=table.get_row_index(prev))
+                    kept = True
+                except Exception:  # RowDoesNotExist: the project is gone
+                    pass
+        keys = {_project_key(k.value) for k in table.rows}
+        if getattr(self, "_picked", None) is not None and _project_key(str(self._picked)) not in keys:  # deleted, renamed away, or the table is empty
+            self._picked = None
+        if show and not kept and table.row_count:
+            row = min(max(table.cursor_row, 0), table.row_count - 1)
+            key = table.coordinate_to_cell_key(Coordinate(row, 0)).row_key.value
+            if key != SEP_KEY:
+                self._update_bar(key)
+                self._apply_project(key)  # now, not as a queued event: a caller may already have moved the cursor on
+        self._last_row = table.cursor_row
+
+    def _fill_table(self, table: DataTable) -> None:
         table.clear(columns=True)
         table.add_columns("  Project", "Last modified", "Features")
         now = time.time()
@@ -9326,7 +9355,7 @@ class MaudeApp(App):
             self._last_row = row
             self._clicked = False  # a click on a normal row must not steer the next key press
             self._update_bar(event.row_key.value if event.row_key is not None else None)
-            if event.row_key is not None:
+            if event.row_key is not None:  # a repeated highlight of the same project keeps the user's pick (see _apply_project)
                 self._apply_project(event.row_key.value)
             return
         down = getattr(self, "_clicked", False) or row >= last
@@ -9372,7 +9401,10 @@ class MaudeApp(App):
             self.notify(msg, severity="error", timeout=10)
             return
         self.notify(msg, timeout=12)
-        self._refresh_table()
+        was_picked = getattr(self, "_picked", None) == path
+        self._refresh_table(show=False)  # the caller shows the renamed project below
+        if was_picked:
+            self._picked = new  # the pick moves with the folder
         self._select_project(new)
         self._apply_project(str(new))
 
@@ -9661,7 +9693,7 @@ class MaudeApp(App):
     def _save_snapped(self, path: Path) -> None:
         """After a tag or tick change the nearest allowed choice is shown: store it, or every Open would say the saved
         choice is not allowed again (clicking the shown provider fires no change event). Only for a tagged project."""
-        if project_tag(path) in USAGE_MODES:
+        if project_tag(path) in USAGE_MODES and getattr(self, "_picked", None) != path:  # an unlaunched pick is never written over the record
             save_project(path, agent=self._tool, provider=self._provider, model=self._model)
 
     def _save_selection(self) -> None:
@@ -9731,17 +9763,27 @@ class MaudeApp(App):
         self._fill_models()
 
     def _apply_project(self, key: str, notify_snap: bool = False) -> bool:
-        """The highlighted project sets the tag and, when it has one, its saved agent, provider and model (a choice
-        that Home/Work no longer allow is shown as the nearest allowed one, never written back). An untagged project
-        shows Claude Code with the detected backend (not the last global agent) and what either mode allows. True when the shown choice differs from the
-        project's stored one (so the caller must not launch without telling the user)."""
+        """The highlighted project sets the tag and shows its saved agent, provider and model (a choice that Home/Work no
+        longer allow is shown as the nearest allowed one, never written back). A project without a stored agent shows
+        default_choice. The user's own pick for THIS project (self._picked) stays shown instead; only the ticks can snap
+        it. True when the shown choice was snapped (the caller must not launch without telling the user)."""
         if not self.query("#agent-select"):  # a late row event while the app is closing: nothing to show
             return False
+        pick = getattr(self, "_picked", None)
+        pick = pick if pick is not None and _project_key(str(pick)) == _project_key(key) else None
         self._picked = None
         rec = load_projects().get(_project_key(key), {})
         self._tag = rec.get("tag") if rec.get("tag") in USAGE_MODES else None
+        if pick is not None:  # Settings closed, table rebuilt, a repeated highlight: the pick stays
+            was = (self._tool, self._provider)
+            a, p = valid_choice(self._tag, was[0], was[1], self._usage, self._custom, prefer=self._hint)
+            self._show_selection(a, p, self._model if a == was[0] else recall_model(a))
+            self._picked = pick
+            if (a, p) != was and notify_snap:
+                self._notify_snap(was, (a, p))
+            return (a, p) != was
         if rec.get("agent") not in AGENTS:  # no stored agent: the first viable one, never the global last agent
-            a, p = default_choice(self._tag, self._usage, self._custom, launch_context(), prefer=self._hint)
+            a, p = default_choice(self._tag, self._usage, self._custom)
             self._show_selection(a, p, recall_model(a))
             return False
         agent = rec["agent"]
@@ -9749,18 +9791,17 @@ class MaudeApp(App):
         model = rec.get("model") or (self._model if agent == self._tool else recall_model(agent))
         a, p = valid_choice(self._tag, agent, provider, self._usage, self._custom, prefer=self._hint)
         snapped = (a, p) != (agent, provider) and bool(rec.get("agent") or rec.get("provider"))
-        if (a, p) != (agent, provider):  # a blocked record: the snapped choice must be usable, else the first viable one
-            ctx = launch_context()
-            if launch_block(a, p, self._tag, ctx)[0]:
-                a, p = default_choice(self._tag, self._usage, self._custom, ctx, prefer=self._hint)
         if a != agent:
             model = recall_model(a)
         self._show_selection(a, p, model)
         if snapped and notify_snap:
-            self.notify("%s with %s is not allowed for %s: showing %s with %s. Check it and press Open."
-                        % (agent_display(agent), PROVIDER_LABELS.get(provider, provider), (self._tag or "").capitalize(),
-                           agent_display(a), PROVIDER_LABELS.get(p, p)), severity="warning", timeout=10)
+            self._notify_snap((agent, provider), (a, p))
         return snapped
+
+    def _notify_snap(self, was: tuple, now: tuple) -> None:
+        self.notify("%s with %s is not allowed for %s: showing %s with %s. Check it and press Open."
+                    % (agent_display(was[0]), PROVIDER_LABELS.get(was[1], was[1]), (self._tag or "").capitalize(),
+                       agent_display(now[0]), PROVIDER_LABELS.get(now[1], now[1])), severity="warning", timeout=10)
 
     def apply_policy(self) -> None:
         """Public: re-read the Work/Home ticks and the Custom endpoint (Settings changed them) and show the
@@ -9860,7 +9901,7 @@ class MaudeApp(App):
         msg, page = launch_block(self._tool, self._provider, tag, ctx, self._model)
         if msg:  # blocked by Work/Home, or a key is missing: say why and open Settings on the right page
             self.notify(msg, severity="warning", timeout=10)
-            self.push_screen(CredsEntryScreen(page), lambda _s: self.apply_policy())
+            self.push_screen(CredsEntryScreen(page, path), lambda _s: self.apply_policy())
             return
         pre = creds_gate_precheck()
         if self._tool != DEFAULT_TOOL:
@@ -9890,7 +9931,7 @@ class MaudeApp(App):
         if load_projects().get(_project_key(path), {}).get("agent") in AGENTS or getattr(self, "_picked", None) == path:
             a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom, prefer=self._hint)  # the shown (or stored) choice
         else:
-            a, p = default_choice(tag, self._usage, self._custom, launch_context(), prefer=self._hint)
+            a, p = default_choice(tag, self._usage, self._custom)
             cur = (a, p)
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
@@ -9911,7 +9952,7 @@ class MaudeApp(App):
         if gate:  # Windows/macOS: only when claude itself says "not logged in" (see creds_gate_decision)
             self._pending_project = path
             self._pending_fresh = fresh
-            self.push_screen(CredsEntryScreen("anthropic"), self._on_creds_for_project)
+            self.push_screen(CredsEntryScreen("anthropic", path), self._on_creds_for_project)
             return
         self._launch_project_now(path, fresh=fresh)
 
@@ -9950,7 +9991,7 @@ class MaudeApp(App):
             page = open_project(path, self._model, fresh=fresh, tool=self._tool, provider=self._provider,
                                 tag=project_tag(path), update_answer=update_answer)
         if page:  # refused (Work/Home or a missing key): Settings on the page that fixes it
-            self.push_screen(CredsEntryScreen(page), lambda _s: self.apply_policy())
+            self.push_screen(CredsEntryScreen(page, path), lambda _s: self.apply_policy())
         # Auto-clear the checkbox after use — fresh-context is a one-shot
         # exception; the default is always to resume with history.
         if fresh:
@@ -10018,7 +10059,8 @@ class MaudeApp(App):
         except OSError as err:  # a name the file system refuses: no crash
             self.notify("Could not create '%s': %s" % (name, err), severity="error")
             return
-        a, p = default_choice(tag, self._usage, self._custom, launch_context(), prefer=self._hint)  # a new project has no choice yet
+        self._picked = None  # a new project never inherits a pick (a deleted folder of the same name)
+        a, p = default_choice(tag, self._usage, self._custom)  # a new project has no choice yet
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
         self._refresh_table()
@@ -10100,12 +10142,13 @@ def headless_open(args: list[str]) -> int:
     tool = tool if tool in AGENTS else DEFAULT_TOOL
     provider = rec.get("provider") or "login"
     if rec.get("agent") not in AGENTS and tag in USAGE_MODES:  # tagged, no stored choice: the first viable one
-        tool, provider = default_choice(tag, usage, custom, launch_context(), prefer=claude_hint())
+        tool, provider = default_choice(tag, usage, custom)
     saved = rec.get("model") or recall_model(tool) or default_model(tool)
-    if tag not in USAGE_MODES or valid_choice(tag, tool, provider, usage, custom) != (tool, provider):
+    model = model if (model and tool == DEFAULT_TOOL and model_ok(tool, model)) else saved
+    if tag not in USAGE_MODES or valid_choice(tag, tool, provider, usage, custom) != (tool, provider) \
+            or launch_block(tool, provider, tag, launch_context(), model)[0]:  # not allowed, or no key/login yet: the TUI explains
         MaudeApp(select=str(folder)).run()
         return 0
-    model = model if (model and tool == DEFAULT_TOOL and model_ok(tool, model)) else saved
     open_project(folder, model, fresh=fresh, tool=tool, provider=provider, tag=tag)
     return 0
 

@@ -371,8 +371,8 @@ finally:
     maude._spawn = real_spawn
 
 
-# F3: a project without a stored agent gets the first viable choice (default_choice), never the global last agent;
-# a detected Foundry or Bedrock backend stays first, whatever the alphabetical provider order says.
+# F3: a project without a stored agent gets the first agent of the Agent column that the ticks of the tag allow and the first
+# allowed provider of the Provider column: no detected backend, no saved key test, never the global last agent.
 maude.save_tool("Kiro CLI")  # the global last agent must not leak
 us, cu = maude.load_usage(), maude.load_custom()
 def dctx(rc=None, keys=None):
@@ -383,28 +383,55 @@ def dctx(rc=None, keys=None):
 FRC = {"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic", "ANTHROPIC_FOUNDRY_API_KEY": "k"}
 BRC = {"CLAUDE_CODE_USE_BEDROCK": "1"}
 for be, brc in (("foundry", FRC), ("bedrock", BRC)):
-    for tg in (None, "work"):
-        check("%s hint, tag %s, Kiro CLI was the last agent: Claude Code + %s" % (be, tg, be),
-              maude.default_choice(tg, us, cu, dctx(brc), prefer=be) == ("Claude Code", be))
     rp = home / "Maude" / "Projects" / ("rec-" + be)
     rp.mkdir(parents=True, exist_ok=True)
     maude.save_project(rp, tag="work", agent="Claude Code", provider=be, model="opus")
     check("%s: a stored Claude Code record stays" % be,
           maude.valid_choice("work", "Claude Code", be, us, cu, prefer=be) == ("Claude Code", be)
           and maude.load_projects()[maude._project_key(rp)]["provider"] == be)
-check("Work with only a Bedrock credential (no hint): Claude Code + Bedrock, before AWS Kiro",
-      maude.default_choice("work", us, cu, dctx(BRC)) == ("Claude Code", "bedrock"))
-check("Home with an Anthropic key: Claude Code + Anthropic",
-      maude.default_choice("home", us, cu, dctx(None, {"anthropic": "sk-x"})) == ("Claude Code", "anthropic"))
+check("default ticks, Work: Claude Code + Foundry (no keys needed)", maude.default_choice("work", us, cu) == ("Claude Code", "foundry"))
+check("default ticks, untagged: Claude Code + Foundry", maude.default_choice(None, us, cu) == ("Claude Code", "foundry"))
+check("default ticks, Home: Claude Code + Anthropic (Foundry is not ticked for Home)", maude.default_choice("home", us, cu) == ("Claude Code", "anthropic"))
+_ch = maude.load_usage(); _ch["agents"]["Crush"]["home"] = not _ch["agents"]["Crush"]["home"]   # any one tick changed
+check("one tick changed, Work: first allowed provider = Claude Code + Bedrock", maude.default_choice("work", _ch, cu) == ("Claude Code", "bedrock"))
+_ca = maude.load_usage()
+for _m in ("home", "work"):
+    _ca["agents"]["Claude Code"][_m] = True; _ca["platforms"]["anthropic"][_m] = True
+check("Anthropic also ticked for Work: Claude Code + Anthropic for both tags",
+      all(maude.default_choice(t, _ca, cu) == ("Claude Code", "anthropic") for t in ("home", "work")))
 check("default ticks: Antigravity is off for Home and Work", maude.usage_defaults()["agents"]["Antigravity"] == {"home": False, "work": False})
 check("default ticks give no tick warning", not maude.tick_warnings(maude.usage_defaults(), None))
 maude.save_tool("Codex")  # the global last agent must not leak
 _ag = maude.load_usage(); _ag["agents"]["Antigravity"]["home"] = True; _ag["platforms"]["google"]["home"] = True
-check("strict order: Antigravity ticked for Home is the Home default, not Claude Code", maude.default_choice("home", _ag, cu, dctx())[0] == "Antigravity")
-check("Home with nothing saved: Claude Code + Own login", maude.default_choice("home", us, cu, dctx()) == ("Claude Code", "login"))
-check("Work with nothing saved: Claude Code + Foundry (no credentials needed)", maude.default_choice("work", us, cu, dctx()) == ("Claude Code", "foundry"))
-check("Work with an AWS Kiro hint: Claude Code + AWS Kiro", maude.default_choice("work", us, cu, dctx(), prefer="kiro") == ("Claude Code", "kiro"))
-check("a hint the tag does not allow is skipped (Foundry hint in Home)", maude.default_choice("home", us, cu, dctx(FRC), prefer="foundry") == ("Claude Code", "login"))
+check("strict order: Antigravity ticked for Home is the Home default, not Claude Code", maude.default_choice("home", _ag, cu)[0] == "Antigravity")
+_kw = maude.load_usage()  # Work with AWS Kiro as the only Claude Code platform: it is the sandbox default, never native
+for _k in ("bedrock", "foundry", "perplexity"):
+    _kw["platforms"][_k]["work"] = False
+_kw["agents"]["Crush"]["work"] = not _kw["agents"]["Crush"]["work"]  # not the default ticks any more
+check("only AWS Kiro ticked for Work: AWS Kiro in the sandbox", maude.default_choice("work", _kw, cu, "linux-sandbox") == ("Claude Code", "kiro"))
+check("only AWS Kiro ticked for Work: never AWS Kiro natively", maude.default_choice("work", _kw, cu, "macos")[1] != "kiro")
+# --open with a record that has a tag but no agent (a tag synced from the share): the same rule, whatever backend is in use
+_oo, _launched = maude.open_project, []
+maude.open_project = lambda path, model, **k: _launched.append((k.get("tool"), k.get("provider"), k.get("tag"))) or ""
+maude.save_settings({"workhome_notice": 1, "projects_migrated": 1})
+_olb, _oapp, _tui = maude.launch_block, maude.MaudeApp, []
+class _FakeApp:
+    def __init__(self, select=None, **k): _tui.append(select)
+    def run(self): pass
+try:
+    for _t, _want in (("work", "foundry"), ("home", "anthropic")):
+        _hp = home / "Maude" / "Projects" / ("open-" + _t); _hp.mkdir(parents=True, exist_ok=True)
+        maude.save_project(_hp, tag=_t)
+        maude.launch_block = lambda *a, **k: ("", "")   # keys present
+        _launched.clear(); _rc = maude.headless_open([str(_hp)])
+        check("--open, tag %s and no agent: Claude Code + %s" % (_t, _want), _rc == 0 and _launched == [("Claude Code", _want, _t)], (_rc, _launched))
+        if _t == "work":  # no Foundry credentials here: the TUI opens on the folder, nothing is launched
+            maude.launch_block = _olb; maude.MaudeApp = _FakeApp
+            _launched.clear(); _tui.clear(); _rc = maude.headless_open([str(_hp)])
+            check("--open, tag work, no agent and no key: the TUI opens, no launch", _rc == 0 and not _launched and _tui == [str(_hp.resolve())], (_rc, _launched, _tui))
+            maude.MaudeApp = _oapp
+finally:
+    maude.open_project, maude.launch_block, maude.MaudeApp = _oo, _olb, _oapp
 maude.save_tool("Claude Code")
 
 # G: the crash screen never prints local variables (they hold API keys and the agent's environment).
@@ -460,7 +487,7 @@ maude.save_tool("Claude Code")
 
 
 # H2: global maude-tool = Kiro, Foundry in clauderc, a new Work project without a saved agent: the TUI shows Claude Code
-# with provider foundry (the detected backend), not "login" snapped to bedrock.
+# with Foundry (default ticks), whatever backend is detected.
 import asyncio
 rc.write_text("export CLAUDE_CODE_USE_FOUNDRY='1'\nexport ANTHROPIC_FOUNDRY_BASE_URL='https://f.example/anthropic'\n"
               "export ANTHROPIC_FOUNDRY_API_KEY='fk'\n")
@@ -482,7 +509,7 @@ async def _h2():
 
 
 got_h2 = asyncio.run(_h2())
-check("H2: new Work project with global Kiro shows Claude Code with foundry, not snapped", got_h2 == ("Claude Code", "foundry", False), got_h2)
+check("H2: new Work project with global Kiro shows Claude Code with Foundry (default ticks), not snapped", got_h2 == ("Claude Code", "foundry", False), got_h2)
 check("H2: nothing wrong was stored for it", maude.load_projects()[maude._project_key(pw)].get("provider") in (None, "foundry"))
 maude.save_tool("Claude Code")
 
@@ -533,7 +560,7 @@ def native_ctx(plat="macos", rc=None, environ=None, aws="", parked=False):
 kn = native_ctx()
 check("K1: AWS Kiro refused natively, Settings page workhome",
       maude.launch_block("Claude Code", "kiro", "work", kn) == ("AWS Kiro works only in the Maude sandbox.", "workhome"), maude.launch_block("Claude Code", "kiro", "work", kn))
-check("K1: default_choice never picks AWS Kiro natively", maude.default_choice("work", maude.load_usage(), maude.load_custom(), kn)[1] != "kiro")
+check("K1: default_choice never picks AWS Kiro natively", maude.default_choice("work", maude.load_usage(), maude.load_custom(), "macos")[1] != "kiro")
 check("K3: an ambient bedrock profile alone is not Bedrock natively",
       maude.provider_missing("Claude Code", "bedrock", native_ctx(aws="[profile bedrock]\nregion=x\n")) == "bedrock")
 check("K3: the sandbox still accepts the ambient profile",

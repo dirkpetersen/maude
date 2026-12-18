@@ -64,7 +64,7 @@ for _k in [k for k in os.environ if k.startswith(("ANTHROPIC_", "CLAUDE_CODE_", 
                                                  "FIREWORKS_", "PERPLEXITY_"))]:
     del os.environ[_k]   # a developer's own keys must not leak into the checks
 
-LIGHT = Path(__file__).resolve().parent.parent / "light"
+LIGHT = Path(os.environ.get("MAUDE_LIGHT_DIR") or Path(__file__).resolve().parent.parent / "light")  # the override lets a review run the picks checks against an older copy
 sys.path.insert(0, str(LIGHT))
 d = tempfile.mkdtemp()
 try:
@@ -196,7 +196,7 @@ try:
             plabels = lambda: labels("#provider-select")
             pon = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.value]
             pdis = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.display and b.disabled]
-            assert plabels() == ["Anthropic", "Bedrock", "AWS Kiro", "Foundry", "Custom", "Own login"] and pon() == ["Own login"], (plabels(), pon())
+            assert plabels() == ["Anthropic", "Bedrock", "AWS Kiro", "Foundry", "Custom", "Own login"] and pon() == ["Foundry"], (plabels(), pon())
             assert pdis() == ["Custom"], pdis()   # Claude Code is ticked for Work too, so Bedrock/Foundry are allowed; Custom needs an Anthropic type endpoint
             assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku"], labels("#model-select")
             await pilot.click(rb("#agent-select", 6)); await pilot.pause()    # Kiro: only its own login
@@ -1967,8 +1967,9 @@ try:
             await wait_table(pilot, 2)
             for pp, tg in ((pn1, None), (pn2, "work")):
                 app._select_project(pp)
-                await wait_until(pilot, lambda: app._selected_project() == pp and app._provider == be and app._tag == tg)
-                assert (app._tool, app._provider, app._tag) == ("Claude Code", be, tg), (pp.name, app._tool, app._provider, app._tag)
+                first = "foundry"   # default ticks: Claude Code + Foundry for Work and untagged   # the first allowed provider of the Provider column, whatever backend is in use
+                await wait_until(pilot, lambda: app._selected_project() == pp and app._provider == first and app._tag == tg)
+                assert (app._tool, app._provider, app._tag) == ("Claude Code", first, tg), (pp.name, app._tool, app._provider, app._tag)
             maude.save_project(pn2, agent="Claude Code", provider=be, model="opus")
             app._select_project(pn1); await wait_until(pilot, lambda: app._selected_project() == pn1)
             app._select_project(pn2)
@@ -2055,7 +2056,7 @@ try:
             await choose("unflag")
             await wait_until(pilot, lambda: maude.project_tag(pm2) is None)
             rec = maude.load_projects()[maude._project_key(pm2)]
-            assert maude.project_tag(pm2) is None and rec.get("agent") == "Claude Code" and rec.get("provider") == "foundry" and "tag" not in rec, rec  # Work with nothing known: first approved agent, Foundry (owner decision), never the global last agent
+            assert maude.project_tag(pm2) is None and rec.get("agent") == "Claude Code" and rec.get("provider") == "foundry" and "tag" not in rec, rec  # Work with nothing known: first allowed agent and its first allowed provider, never the global last agent
             # Rename: bad names keep the dialog open, a good one moves the folder, the Claude history dir, the record
             maude.save_project(pm2, tag="work")
             enc = lambda p: __import__("re").sub(r"[^A-Za-z0-9]", "-", str(p))
@@ -2086,6 +2087,199 @@ try:
     finally:
         del maude.creds_gate_precheck
         maude.save_settings(dict(MARK))
+    # A picker change for the highlighted project survives a repeated highlight of the same row (click in any
+    # column, double-click, Enter) until another project is highlighted; Open, Enter and double-click launch the shown pickers.
+    from textual.widgets import RadioButton
+    pk_a, pk_b = proj.parent / "keep1", proj.parent / "keep2"
+    for pp in (pk_a, pk_b):
+        pp.mkdir(exist_ok=True)
+    maude.save_settings({**MARK, "usage": {"agents": {"Claude Code": {"home": True, "work": True}, "Codex": {"home": True, "work": True}},
+                                           "platforms": {"anthropic": {"home": True, "work": True}, "openai": {"home": True, "work": True}}}})
+    maude.save_project(pk_a, tag="home", agent="Claude Code", provider="login", model="opus")
+    maude.save_project(pk_b, tag="home", agent="Codex", provider="login", model="")
+    maude.creds_gate_precheck = lambda: False
+    real_lb2 = maude.launch_block
+    maude.launch_block = lambda *a, **k: ("", "")
+    async def check_picker_keep(how):
+        launched = []
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            app = pilot.app
+            table = await wait_table(pilot, 3)
+            app._launch_project_now = lambda path, fresh=None: launched.append((path, app._tool, app._provider))
+            row_of = lambda p: [k.value for k in table.rows].index(str(p))
+            app._select_project(pk_a)
+            await wait_until(pilot, lambda: app._selected_project() == pk_a and app._tool == "Claude Code")
+            btns = list(app.query_one("#agent-select").query(RadioButton))
+            await pilot.click(btns[2]); await pilot.pause()                       # Codex
+            assert await wait_until(pilot, lambda: app._tool == "Codex"), app._tool
+            if how == "double":
+                await pilot.click("#projects-table", offset=(5, row_of(pk_a) + 2), times=2)
+            elif how == "click":
+                await pilot.click("#projects-table", offset=(5, row_of(pk_a) + 2))
+                await pilot.click("#projects-table", offset=(5, row_of(pk_a) + 2))
+            elif how == "enter":
+                table.focus(); await pilot.press("enter")
+            elif how == "column":  # another column of the same row moves the cell cursor: a repeated RowHighlighted
+                await pilot.click("#projects-table", offset=(table.size.width - 4, row_of(pk_a) + 2), times=2)
+            await wait_until(pilot, lambda: launched, 2.0)
+            await pilot.pause(0.3)
+            assert app._tool == "Codex", (how, "shown agent flipped back", app._tool)
+            assert launched and launched[-1][1] == "Codex", (how, launched)
+            app._select_project(pk_b)                                              # another project: its own choice
+            await wait_until(pilot, lambda: app._selected_project() == pk_b and app._tool == "Codex")
+            app._select_project(pk_a)
+            await wait_until(pilot, lambda: app._selected_project() == pk_a and app._tool == "Claude Code")
+            assert app._tool == "Claude Code", app._tool                           # back on A: its saved choice
+    try:
+        for how in ("double", "click", "enter", "column") * 3:
+            asyncio.run(check_picker_keep(how))
+    finally:
+        maude.launch_block = real_lb2
+        del maude.creds_gate_precheck
+        maude.save_settings(dict(MARK))
+    # PICKS: a pick the user made for a project stays shown and is what launches until the USER moves to another project
+    # (Settings closed, key saved, table rebuilt, refused open); only new ticks can snap it, with the warning.
+    import contextlib
+    pc = [proj.parent / n for n in ("pick1", "pick2", "pick3")]
+    for pp in pc:
+        pp.mkdir(exist_ok=True)
+    PICK_USAGE = {**MARK, "usage": {"agents": {"Claude Code": {"home": True, "work": True}}}}
+    def pick_reset():
+        maude.save_settings(dict(PICK_USAGE))
+        maude.platform_key_file("xai").unlink(missing_ok=True)
+        for pp in pc:
+            maude.save_project(pp, tag="home", agent="Claude Code", provider="login", model="opus")
+        maude.save_project(pc[1], tag="home", agent="Codex", provider="login", model="auto")
+    async def pick_session(body, real_block=True):
+        launched = []
+        real_lb3 = maude.launch_block
+        if not real_block:
+            maude.launch_block = lambda *a, **k: ("", "")
+        maude.creds_gate_precheck = lambda: False
+        try:
+            async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+                app = pilot.app
+                table = await wait_table(pilot, 4)
+                app.suspend = lambda: contextlib.nullcontext()
+                app._launch_project_now = lambda path, fresh=None: launched.append((app._tool, app._provider))
+                rows = [k.value for k in table.rows]
+                P = max(pc, key=lambda x: rows.index(str(x)))     # the lowest row: never row 0
+                Q = next(x for x in pc if x != P)
+                assert rows.index(str(P)) > 0
+                async def go(path):
+                    app._select_project(path)
+                    await wait_until(pilot, lambda: app._selected_project() == path)
+                    await pilot.pause(0.2)
+                async def pick(agent, provider=None):
+                    btns = list(app.query_one("#agent-select").query(RadioButton))
+                    await pilot.click(btns[maude.AGENTS.index(agent)]); await pilot.pause()
+                    assert await wait_until(pilot, lambda: app._tool == agent), (agent, app._tool)
+                    if provider:
+                        pb = list(app.query_one("#provider-select").query(RadioButton))
+                        await pilot.click(pb[maude.PROVIDER_IDS.index(provider)]); await pilot.pause()
+                        assert await wait_until(pilot, lambda: app._provider == provider), (provider, app._provider)
+                async def click_row(path, times=1):
+                    await pilot.click("#projects-table", offset=(5, [k.value for k in table.rows].index(str(path)) + 2), times=times)
+                async def close_settings():
+                    await wait_until(pilot, lambda: len(app.screen_stack) == 2)
+                    await pilot.press("escape")
+                    await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+                    await pilot.pause(0.3)
+                await body(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings)
+        finally:
+            maude.launch_block = real_lb3
+            del maude.creds_gate_precheck
+    async def pick_t1(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):
+        await go(P); await pick("Grok CLI", "xai")                     # no xAI key saved
+        await click_row(P); await close_settings()                     # refused: Settings opens on the key page, Escape
+        assert (app._tool, app._provider) == ("Grok CLI", "xai"), ("t1 after Escape", app._tool, app._provider)
+        assert not launched, launched
+        kf = maude.platform_key_file("xai"); kf.parent.mkdir(parents=True, exist_ok=True); kf.write_text("k-fake\n"); kf.chmod(0o600)
+        await click_row(P, times=2)
+        await wait_until(pilot, lambda: launched, 3.0)
+        assert launched and launched[-1] == ("Grok CLI", "xai"), ("t1 launched", launched, app._tool)
+    async def pick_t2(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):
+        await go(P); await pick("Codex")
+        app.query_one("#btn-creds").press(); await close_settings()
+        assert app._tool == "Codex", ("t2 shown", app._tool)
+        app.query_one("#btn-creds").press(); await close_settings()
+        app._launch_project(P); await wait_until(pilot, lambda: launched, 3.0)
+        assert launched and launched[-1][0] == "Codex", ("t2 launched", launched)
+    async def pick_t3(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):
+        app._launch_project_now = maude.MaudeApp._launch_project_now.__get__(app)   # the real one: it reaches open_project
+        real_op = maude.open_project
+        maude.open_project = lambda *a, **k: "xai"                      # refused: nothing saved, Settings page
+        try:
+            await go(P); await pick("Grok CLI", "xai")
+            await click_row(P); await close_settings()
+        finally:
+            maude.open_project = real_op
+        assert (app._tool, app._provider) == ("Grok CLI", "xai"), ("t3 shown", app._tool, app._provider)
+        assert maude.load_projects()[maude._project_key(P)]["agent"] == "Claude Code", "an unlaunched pick must not be saved"
+    async def pick_t4(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):
+        await go(P); await pick("Grok CLI", "xai")
+        await go(Q)
+        assert app._tool == maude.load_projects()[maude._project_key(Q)]["agent"], ("t4 other project", app._tool)
+        await go(P)
+        assert app._tool == "Claude Code", ("t4 back on the first: its saved choice", app._tool)
+    async def pick_t5(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):
+        await go(P); await pick("Codex")
+        maude.save_settings({**PICK_USAGE, "usage": {"agents": {"Claude Code": {"home": True, "work": True}, "Codex": {"home": False, "work": False}}}})
+        app.apply_policy(); await pilot.pause(0.3)
+        assert app._tool != "Codex", ("t5 snapped", app._tool)
+        assert any("not allowed" in n.message for n in app._notifications), [n.message for n in app._notifications]
+        assert maude.load_projects()[maude._project_key(P)]["agent"] == "Claude Code"
+        app._launch_project(P); await wait_until(pilot, lambda: launched, 3.0)
+        assert launched and launched[-1][0] != "Codex", ("t5 launched", launched)
+    async def pick_t6(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):  # delete + re-create: the old pick is gone
+        await go(P); await pick("Grok CLI", "xai")
+        P.rmdir() if not any(P.iterdir()) else None
+        maude.forget_project(P)
+        app._refresh_table(); await pilot.pause(0.3)
+        assert getattr(app, "_picked", None) is None, app._picked
+        app._on_new_project((P.name, "home")); await pilot.pause(0.5)
+        want = maude.default_choice("home", maude.load_usage(), maude.load_custom())
+        assert (app._tool, app._provider) == want and launched and launched[-1] == want, ("t6", want, app._tool, app._provider, launched)
+    async def pick_t7(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):  # rename keeps the pick
+        await go(P); await pick("Grok CLI", "xai")
+        app._on_rename(P, "pick renamed"); await pilot.pause(0.5)
+        N = P.parent / "pick-renamed"
+        assert app._selected_project() == N and (app._tool, app._provider) == ("Grok CLI", "xai"), ("t7", app._selected_project(), app._tool, app._provider)
+        assert getattr(app, "_picked", None) == N
+        N.rename(P); maude.forget_project(N)
+    try:
+        for fn, rb in ((pick_t1, True), (pick_t2, False), (pick_t3, False), (pick_t4, True), (pick_t5, False), (pick_t6, False), (pick_t7, False)):
+            for _ in range(2):
+                pick_reset()
+                asyncio.run(pick_session(fn, rb))
+    finally:
+        maude.platform_key_file("xai").unlink(missing_ok=True)
+        for pp in pc:
+            maude.forget_project(pp)
+        maude.save_settings(dict(MARK))
+    # The Claude login of the Settings screen runs in the folder of the project being opened (none: unchanged).
+    async def check_login_cwd():
+        import contextlib
+        calls = []
+        real_run, real_prc, real_cls = maude.subprocess.run, maude.plat_real_claude, maude.claude_login_status
+        maude.claude_login_status = lambda *a, **k: None
+        maude.subprocess.run = lambda argv, **k: calls.append((argv, k.get("cwd"))) or subprocess.CompletedProcess(argv, 0)
+        maude.plat_real_claude = lambda: "claude-fake"
+        try:
+            async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+                app = pilot.app
+                await wait_table(pilot, 1)
+                app.suspend = lambda: contextlib.nullcontext()
+                for pj, want in ((pk_a, str(pk_a)), (None, None), (Path(d) / "nonexistent", None)):
+                    scr = maude.CredsEntryScreen("anthropic", pj)
+                    app.push_screen(scr)
+                    await wait_ui_ready(pilot, scr)
+                    calls.clear(); scr.claude_login()
+                    assert calls and calls[0][0][1] == "/login" and calls[0][1] == want, (pj, calls)
+                    app.pop_screen(); await pilot.pause()
+        finally:
+            maude.subprocess.run, maude.plat_real_claude, maude.claude_login_status = real_run, real_prc, real_cls
+    asyncio.run(check_login_cwd())
     print("win_tui_smoke ok")
 finally:
     os.chdir(LIGHT)
