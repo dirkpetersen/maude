@@ -39,7 +39,7 @@ WANT = {
     "KEY_VAR", "opencode_url_error", "CUSTOM_TYPES", "OC_PROVIDER_ID", "CUSTOM_PROVIDER_ID", "CUSTOM_KEY_VAR", "CRUSH_BASE_URL", "CRUSH_TYPE", "_custom_parts", "_anthropic_base", "_model_pick", "opencode_launch", "crush_launch", "_toml_str", "CODEX_CLOUD", "CODEX_BEDROCK_ID", "CODEX_FOUNDRY_KEY_VAR", "_BEDROCK_PROFILE_RE", "foundry_openai_url", "codex_launch", "grok_launch", "provider_models",
     "slugify", "clear_project_tag", "claude_projects_dir", "claude_history_names", "move_claude_history", "move_project_record", "pplx_history_file", "move_pplx_history", "valid_project_name", "WIN_RESERVED_RE", "_leave_cwd", "rename_project",
     "KIRO_WSL_URL", "KIRO_WSL_SHA256", "kiro_wsl_script", "kiro_login",
-    "BACKUP_TOOL", "BACKUP_MARKER", "backup_after_agent", "read_model", "read_effort", "save_model", "save_effort", "replace_retry", "_mac_has_claude_sessions",
+    "BACKUP_TOOL", "BACKUP_MARKER", "backup_after_agent", "WSL_MOVE_TIMEOUT", "WSL_MOVE_CODE", "wsl_move_history", "finish_claude_swap", "read_model", "read_effort", "save_model", "save_effort", "replace_retry", "_mac_has_claude_sessions",
 }
 src = open(sys.argv[1], encoding="utf-8").read()
 ns = {"hashlib": hashlib, "os": os, "re": re, "json": json, "time": time, "tempfile": tempfile, "shutil": shutil, "signal": signal, "shlex": shlex,

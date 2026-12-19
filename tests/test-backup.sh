@@ -144,7 +144,26 @@ try_fetch && rc=0 || rc=$?
 assert_eq "wrong shebang refused" "1" "$rc"
 
 suite_header "backup: wiring texts"
-assert_contains "timer service needs the marker file" "ConditionPathExists=/mnt/maude-backup/.maude-backup-root" "$(cat "$L/maude-bootstrap.sh")"
+assert_contains "timer service needs the marker file (text lives in the tool)" "ConditionPathExists=/mnt/maude-backup/.maude-backup-root" "$(cat "$L/maude-backup.py")"
+assert_eq "the unit text is not repeated in the bootstrap" "0" "$(grep -c 'OnCalendar' "$L/maude-bootstrap.sh" || true)"
+assert_contains "bootstrap installs the timer through the tool" 'maude-backup.py" timer' "$(cat "$L/maude-bootstrap.sh")"
+assert_contains "maude update installs the timer through the tool, only when enabled" 'timer </dev/null' "$(sed -n '/Saving the sandbox settings (backup)/,+2p' "$L/maude")"
+assert_eq "maude only names the migration in its help (update does not offer it)" "1" "$(grep -c 'migrate' "$L/maude")"
+assert_contains "maude finishes a half swap before any command" 'finish-swap' "$(sed -n '/A killed move of/,/^fi/p' "$L/maude")"
+assert_contains "the half swap check is cheap (only when ~/.claude is missing)" '! -e "$HOME/.claude" && ! -L "$HOME/.claude" && -L "$HOME/.claude.link-old"' "$(cat "$L/maude")"
+assert_eq "the TUI and --open call finish_claude_swap" "2" "$(grep -c '^ *finish_claude_swap()$' "$L/maude.py")"
+assert_contains "setup still creates the share .claude (new sandboxes get the link in this round)" 'New-Item -ItemType Directory -Force -Path $claudeDir' "$(cat "$L/setup-wsl-maude.ps1")"
+assert_contains "setup says it when the backup is local but -NoRestore skips it" "-NoRestore this sandbox links" "$(cat "$L/setup-wsl-maude.ps1")"
+td="$(tr -d '\r' < "$L/teardown-wsl-maude.ps1")"
+assert_contains "teardown saves before the unregister" "maude-backup.py" "$td"
+assert_eq "teardown: the save step comes before wsl --unregister" "yes" "$(awk '/Invoke-BackupStep\)/ && !a {a=NR} /wsl --unregister \$DistroName/ && !b {b=NR} END {print (a && b && a<b) ? "yes" : "no"}' <<< "$td")"
+assert_eq "teardown: the backup folder is removed in one place only" "1" "$(grep -c 'Remove-Item -LiteralPath \$BackupFolder' <<< "$td")"
+assert_contains "teardown: ... and only after the answer" 'if (-not $script:DeleteBackupOk) { return }' "$td"
+assert_contains "teardown: the question defaults to no and never hangs" "Default no. Without a terminal the answer is no" "$td"
+assert_contains "teardown: the elevated child does not ask again" "-Admin -BackupHandled" "$td"
+assert_contains "teardown: the folder comes from the normal user's LOCALAPPDATA" 'Join-Path $env:LOCALAPPDATA "Maude\Home\$DistroName"' "$td"
+assert_eq "teardown is CRLF" "0" "$(grep -c -v $'\r$' "$L/teardown-wsl-maude.ps1" || true)"
+assert_eq "teardown: no non-ASCII in the new backup code" "0" "$(sed -n '/^\$interactive/,/^function Remove-BackupFolder/p' "$L/teardown-wsl-maude.ps1" | LC_ALL=C grep -c -P '[^\x00-\x7F]' || true)"
 assert_contains "setup pipes the backup folder as base64" "ToBase64String([Text.Encoding]::UTF8.GetBytes(\$BackupFolder))" "$(cat "$L/setup-wsl-maude.ps1")"
 assert_eq "setup passes no user name in the restore command" "0" "$(grep -c 'maude-backup.py restore' "$L/setup-wsl-maude.ps1" | grep -c 'DefaultUser' || true)"
 assert_contains "root-bootstrap reads the base64 file" "--b64" "$(cat "$L/root-bootstrap.sh")"
@@ -201,7 +220,44 @@ len([l for l in quiet(backup_after_agent, W).splitlines() if "had a problem" in 
 assert_eq "hook is wired into open_project" "1" "$(grep -c '^            backup_after_agent()' "$L/maude.py")"
 assert_eq "maude has the backup command" "1" "$(grep -c '^    backup)' "$L/maude")"
 
-suite_header "backup: SIGKILL at random moments (30 kills)"
+suite_header "backup: a half swap is finished at the start of Maude (A6)"
+fh="$d/fs/home"; mkdir -p "$fh"
+fs_run() { hook "$pre"'h = Path(r"'"$fh"'"); calls2 = []
+tool.write_text("x")
+class H:
+    pass
+import pathlib
+pathlib.Path.home = staticmethod(lambda: h)
+BACKUP_TOOL = tool
+'"$1"; }
+assert_eq "normal case (~/.claude exists): no process is started" "0" "$(mkdir -p "$fh/.claude"; fs_run 'finish_claude_swap(lambda *a, **k: calls2.append(a)); len(calls2)')"
+rmdir "$fh/.claude"
+assert_eq "nothing there at all (a sandbox in setup): no process is started" "0" "$(fs_run 'finish_claude_swap(lambda *a, **k: calls2.append(a)); len(calls2)')"
+ln -s "$d/fs/share" "$fh/.claude.link-old"
+assert_eq "half swap: the tool is started once with finish-swap" "1 finish-swap" "$(fs_run 'finish_claude_swap(lambda *a, **k: calls2.append(a)); "%d %s" % (len(calls2), calls2[0][0][2])')"
+assert_eq "a failing start never raises" "ok" "$(fs_run '
+def boom(*a, **k): raise OSError("x")
+finish_claude_swap(boom); "ok"')"
+
+suite_header "backup: other code that reads ~/.claude works with a real folder (A6)"
+rh="$d/rd/home"; mkdir -p "$rh/.claude" "$d/rd/raw/light" "$d/rd/raw/.claude/skills/codex" "$d/rd/bin"
+cp "$L/MAUDE.md" "$d/rd/raw/light/MAUDE.md"; echo "user template" > "$d/rd/raw/light/CLAUDE.template.md"
+cp "$REPO/.claude/skills/codex/SKILL.md" "$d/rd/raw/.claude/skills/codex/SKILL.md"
+# a fake git that "clones" two skill folders
+printf '#!/bin/sh\nfor a; do last="$a"; done\nmkdir -p "$last/skills/pdf" "$last/skills/docx"; echo s > "$last/skills/pdf/SKILL.md"; echo s > "$last/skills/docx/SKILL.md"\n' > "$d/rd/bin/git"; chmod +x "$d/rd/bin/git"
+rd() { ( export HOME="$rh" PATH="$d/rd/bin:$PATH" MAUDE_RAW="file://$d/rd/raw/light"; . "$L/lib/llm-mode.sh"; . "$L/lib/refresh-md.sh"; . "$L/lib/update-skills.sh"; . "$L/lib/cli-tools.sh"; eval "$1" ) 2>&1; }
+assert_contains "maude_fetch_skill installs into a real folder" "installed (new)" "$(rd 'maude_fetch_skill codex')"
+assert_file_exists "... the skill file is there" "$rh/.claude/skills/codex/SKILL.md"
+rd 'refresh_claude_md' >/dev/null
+assert_file_exists "refresh_claude_md writes MAUDE.md into a real folder" "$rh/.claude/MAUDE.md"
+assert_eq "... and the user template once" "user template" "$(cat "$rh/.claude/CLAUDE.md")"
+assert_eq "update_skills copies into a real folder" "2" "$(rd 'update_skills')"
+assert_file_exists "... a skill folder is there" "$rh/.claude/skills/pdf/SKILL.md"
+rd 'link_kiro_skills' >/dev/null
+assert_eq "link_kiro_skills points ~/.kiro/skills at the real folder" "$rh/.claude/skills" "$(readlink "$rh/.kiro/skills")"
+assert_contains "llm-mode.sh comment says the dangling link is only possible while it is a link" "while it is a link" "$(cat "$L/lib/llm-mode.sh")"
+
+suite_header "backup: SIGKILL at random moments (30 kills) and at every step of the migration (A6)"
 out=$(python3 -I "$REPO/tests/backup_kill.py" "$L/maude-backup.py" 30 2>&1) && rc=0 || rc=$?
 while IFS= read -r line; do
     case "$line" in

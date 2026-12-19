@@ -33,7 +33,7 @@ show_help() {
     echo -e "  ${CYAN}maude tui${NC}                 Interactive project launcher (experimental)"
     echo -e "  ${CYAN}maude web${NC}                 Launch web UI (kanna, experimental)"
     echo -e "  ${CYAN}maude github${NC}              Wizard for Git/SSH/GPG (Textual UI)"
-    echo -e "  ${CYAN}maude backup${NC} <cmd>        Save and restore settings and history: save | restore | status"
+    echo -e "  ${CYAN}maude backup${NC} <cmd>        Save and restore settings and history: save | restore | status | migrate"
     echo -e "  ${CYAN}maude update${NC}              Update Claude Code, Bun, the maude TUI, and kanna"
     echo -e "  ${CYAN}maude help${NC}                Show this help message"
     echo ""
@@ -922,6 +922,7 @@ update_all() {
     # Backup: one save (best effort, time limited). Not enabled = no output at all.
     if [[ -f "$MAUDE_BACKUP_PY" && -f /mnt/maude-backup/.maude-backup-root ]]; then
         echo -e "${BOLD}Saving the sandbox settings (backup)...${NC}"
+        python3 "$MAUDE_BACKUP_PY" timer </dev/null 2>/dev/null || true    # the 10 minute user timer (older sandboxes get it here)
         timeout -k 5 90 python3 "$MAUDE_BACKUP_PY" save --budget 40 </dev/null || echo -e "${YELLOW}  backup save did not finish (see: maude backup status)${NC}"
         echo ""
     fi
@@ -1293,6 +1294,11 @@ launch_web() {
 if [[ $# -eq 0 ]]; then
     show_help
     exit 0
+fi
+
+# A killed move of ~/.claude (only where renameat2 is missing) is finished first. Normal case: two tests, no process.
+if [[ ! -e "$HOME/.claude" && ! -L "$HOME/.claude" && -L "$HOME/.claude.link-old" && -f "$MAUDE_BACKUP_PY" ]]; then
+    python3 "$MAUDE_BACKUP_PY" finish-swap || true
 fi
 
 # Handle special commands

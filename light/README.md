@@ -24,7 +24,7 @@ or a simple CLI
 - **[Claude Code skills](https://github.com/anthropics/skills)** — pdf, docx, xlsx, pptx, and more pre-linked
 - **pplx** — command-line client for the Perplexity Search API, a search tool the agents can call (not an agent). Installed on first install and updated by `maude update` (`pplx update`) with the official installer into `~/.local/bin`. It needs your own `PERPLEXITY_API_KEY`; Maude does not set one
 - **Project launcher** — `maude project-name` creates a project folder, initializes git, and launches Claude Code
-- **Host-persistent storage** — projects live in `~/Maude/Projects` (on the host mount), `~/.claude` is symlinked to `~/Maude/.claude` — all work survives distro removal
+- **Host-persistent storage** — projects live in `~/Maude/Projects` (on the host mount), `~/.claude` is symlinked to `~/Maude/.claude` (or, after `maude backup migrate`, a local folder that the [backup](../docs/backup.md) saves) — all work survives distro removal
 - **Fast rebuilds** — packages are baked into a reusable WSL template; teardown + reinstall takes under a minute
 
 ## Install
@@ -376,7 +376,7 @@ Windows host
         │     ├── Projects/    ← coding projects (maude CLI)
         │     ├── .claude/     ← Claude Code config + skills
         │     └── .kanna/      ← kanna web UI data
-        ├── ~/.claude          → symlink to ~/Maude/.claude
+        ├── ~/.claude          → symlink to ~/Maude/.claude (a local folder after `maude backup migrate`)
         ├── ~/.kanna           local dir; ~/.kanna/data → ~/Maude/.kanna/data
         ├── ~/bin/             ← user scripts (front of PATH)
         └── ~/.local/bin/      ← tool binaries (end of PATH)

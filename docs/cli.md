@@ -10,6 +10,7 @@ Run these commands in a Maude shell (the sandbox). Type `maude` or `maude help` 
 | `maude tui` | Starts the [TUI](tui.md). |
 | `maude web` | Starts the kanna web UI. It prints `http://127.0.0.1:3210`. Data is in `~/Maude/.kanna/data`. |
 | `maude github` | Starts the Git, SSH and GPG wizard. |
+| `maude backup <command>` | Saves and restores logins, settings and history: `save`, `restore`, `status`, and `migrate` (moves `~/.claude` into the sandbox). See [Backup](backup.md). |
 | `maude update` | Updates Claude Code, the Maude TUI and kanna. Installs Kiro CLI and Crush if they are missing. |
 | `maude help` | Shows the help. |
 

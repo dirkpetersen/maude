@@ -90,32 +90,10 @@ setup_claude_dir() {
 setup_claude_dir
 
 # ── Backup timer (user level, every 10 minutes) ──────────────────────
-# Inert without the backup mount: maude-backup.py then exits at once. A timer only runs while the user manager
-# lives (a terminal is open); the save after each agent close and `maude update` cover the rest.
-ud="$HOME/.config/systemd/user"
-mkdir -p "$ud/timers.target.wants"
-cat > "$ud/maude-backup.service" <<'UNIT'
-[Unit]
-Description=Maude backup of settings and history
-ConditionPathExists=/mnt/maude-backup/.maude-backup-root
-[Service]
-Type=oneshot
-Nice=19
-IOSchedulingClass=idle
-TimeoutStartSec=120
-ExecStart=/usr/bin/python3 %h/.local/bin/maude-backup.py save --budget 60 --quiet
-UNIT
-cat > "$ud/maude-backup.timer" <<'UNIT'
-[Unit]
-Description=Maude backup every 10 minutes
-[Timer]
-OnCalendar=*:0/10
-Persistent=true
-[Install]
-WantedBy=timers.target
-UNIT
-ln -sfn ../maude-backup.timer "$ud/timers.target.wants/maude-backup.timer"
-systemctl --user daemon-reload >/dev/null 2>&1 || true
+# The unit text lives in maude-backup.py (one source; `maude update` installs the same units on older sandboxes). Inert without
+# the backup mount (the unit has a condition). A timer only runs while the user manager lives (a terminal is open);
+# the save after each agent close and `maude update` cover the rest.
+[[ -f "$HOME/.local/bin/maude-backup.py" ]] && python3 "$HOME/.local/bin/maude-backup.py" timer || true
 
 # ── ~/.kanna is a local dir; only ~/.kanna/data links to the host share ──
 declare -F ensure_kanna_layout >/dev/null && ensure_kanna_layout || true

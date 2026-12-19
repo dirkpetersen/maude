@@ -1026,6 +1026,422 @@ for bad_state in ({"history_errors": 5}, {"history_errors": [["x"]]}, {"history_
     run("save", "--quiet")
     check("damaged state %r: the save still works" % (bad_state,), (m.DEST / "mirror/.codex/sessions/after.jsonl").read_text() == repr(bad_state) * 2)
 
+
+# ---- A6: ~/.claude from the link to a local folder (migrate). The share folder must never change. ----
+import errno
+import stat as _st
+import subprocess
+
+spec2 = importlib.util.spec_from_file_location("mb", sys.argv[1])
+m2 = importlib.util.module_from_spec(spec2)
+spec2.loader.exec_module(m2)
+REAL_EXCHANGE = m2.exchange                   # the real one, to put back after a test that replaced it
+REAL_COPY = m.copy_file
+BOOT = Path(sys.argv[1]).parent / "maude-bootstrap.sh"
+
+
+def shot(d):
+    """Everything about a folder tree that a write, rename or delete would change (not atime)."""
+    out = []
+    for p in sorted(Path(d).rglob("*")) + [Path(d)]:
+        s = p.lstat()
+        body = ""
+        if _st.S_ISREG(s.st_mode) and os.access(p, os.R_OK):
+            body = hashlib.sha256(p.read_bytes()).hexdigest()
+        elif _st.S_ISLNK(s.st_mode):
+            body = os.readlink(p)
+        out.append((str(p.relative_to(d)), _st.S_IFMT(s.st_mode), s.st_size, s.st_mtime_ns, s.st_ino, _st.S_IMODE(s.st_mode), body))
+    return out
+
+
+def files_of(d):
+    return {str(p.relative_to(d)): hashlib.sha256(p.read_bytes()).hexdigest() for p in Path(d).rglob("*") if p.is_file() and not p.is_symlink()}
+
+
+def share_env(extra=True):
+    """A home whose ~/.claude links to ~/Maude/.claude (the share) with history, login, scripts, links and odd names."""
+    root = env()
+    m.PROC = root / "proc"
+    m.PROC.mkdir()
+    m.exchange = REAL_EXCHANGE
+    m.copy_file = REAL_COPY
+    s = m.HOME / "Maude/.claude"
+    for n in range(4):
+        w("Maude/.claude/projects/-home-u-Maude-Projects-p%d/s%d.jsonl" % (n, n), "chat %d\n" % n * 50)
+    w("Maude/.claude/history.jsonl", "h\n" * 20)
+    w("Maude/.claude/.credentials.json", '{"claudeAiOauth": {"accessToken": "t"}}', 0o600)
+    w("Maude/.claude/settings.json", "{}")
+    w("Maude/.claude/skills/x/SKILL.md", "skill")
+    w("Maude/.claude/skills/x/run.sh", "#!/bin/sh\necho hi\n", 0o755)
+    w("Maude/.claude/skills/x/plain.txt", "plain", 0o755)      # drvfs shows every file as executable
+    os.symlink("SKILL.md", s / "skills/x/rel-link")
+    if extra:
+        os.symlink("/etc/hostname", s / "abs-link")
+        w("Maude/.claude/projects/-home-u-Maude-Projects-p0/odd name \"q\" \u00e4\u00f6 \U0001f600.jsonl", "odd")
+        w("Maude/.claude/projects/-home-u-Maude-Projects-p0/" + "n" * 240 + ".jsonl", "long")
+        w("Maude/.claude/projects/-home-u-Maude-Projects-p0/line\nbreak and trailing space .jsonl", "nl")
+        w("Maude/.claude/Foo.md", "upper")
+        w("Maude/.claude/foo.md", "lower")
+    os.utime(s / "history.jsonl", ns=(1_700_000_000_000_000_000, 1_700_000_000_123_456_789))
+    os.symlink(s, m.HOME / ".claude")
+    return root, s
+
+
+def mig(*args):
+    return run("migrate", *args)
+
+
+def local_ok(s):
+    """~/.claude is a real folder with the marker and every file of the share with the same content."""
+    c = m.HOME / ".claude"
+    got, want = files_of(c), files_of(s)
+    got.pop(".maude-local", None)
+    return c.is_dir() and not c.is_symlink() and (c / ".maude-local").is_file() and got == want
+
+
+def fake_proc(pid, argv, cwd=None, fd=None):
+    d = m.PROC / str(pid)
+    (d / "fd").mkdir(parents=True)
+    (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+    if cwd:
+        os.symlink(cwd, d / "cwd")
+    if fd:
+        os.symlink(fd, d / "fd/3")
+
+
+def bootstrap_dir():
+    """Run setup_claude_dir of maude-bootstrap.sh in the fake home."""
+    t = BOOT.read_text()
+    fn = t[t.index("setup_claude_dir() {"):t.index("\nsetup_claude_dir\n")]
+    return subprocess.run(["bash", "-c", fn + "\nsetup_claude_dir"], env={"HOME": str(m.HOME), "PATH": os.environ["PATH"]}, capture_output=True, text=True)
+
+
+# A6.1 check changes nothing and reports
+root, s = share_env()
+before = shot(s)
+h_before = sorted(os.listdir(m.HOME))
+rc, out, err = mig("--check")
+check("migrate --check passes on a good folder", rc == 0 and "found nothing in the way" in out)
+check("check reports the chats, the absolute link and the case clash", "7 chats" in out and "abs-link" in out and "differs only by case" in out)
+check("check changed nothing: share listing with checksums and times, home listing", shot(s) == before and sorted(os.listdir(m.HOME)) == h_before)
+check("after the check ~/.claude is still the link", (m.HOME / ".claude").is_symlink())
+
+# A6.2 full migration
+root, s = share_env()
+before = shot(s)
+rc, out, err = mig()
+c = m.HOME / ".claude"
+check("migrate succeeds", rc == 0 and "Done." in out)
+check("~/.claude is a local folder with every file of the share", local_ok(s))
+check("the share folder is unchanged (listing, checksums, times, inodes)", shot(s) == before)
+check("the old link is kept next to it", os.path.islink(m.HOME / ".claude.link-old") and os.readlink(m.HOME / ".claude.link-old") == str(s))
+check("no new-folder leftover", not os.path.lexists(m.HOME / ".claude.maude-new"))
+check("file times are kept", (c / "history.jsonl").stat().st_mtime_ns == 1_700_000_000_123_456_789)
+check("modes: folders 0700, files 0600, a script keeps +x, a plain file loses it",
+      _st.S_IMODE((c / "projects").stat().st_mode) == 0o700 and _st.S_IMODE((c / "history.jsonl").stat().st_mode) == 0o600
+      and _st.S_IMODE((c / "skills/x/run.sh").stat().st_mode) == 0o700 and _st.S_IMODE((c / "skills/x/plain.txt").stat().st_mode) == 0o600)
+check("relative link kept, absolute link kept and reported", os.readlink(c / "skills/x/rel-link") == "SKILL.md" and os.readlink(c / "abs-link") == "/etc/hostname")
+check("odd names, a 246 byte name and names that differ by case all arrive",
+      all((c / "projects/-home-u-Maude-Projects-p0" / n).exists() for n in ("odd name \"q\" \u00e4\u00f6 \U0001f600.jsonl", "n" * 240 + ".jsonl"))
+      and (c / "Foo.md").read_text() == "upper" and (c / "foo.md").read_text() == "lower")
+check("the backup holds the login and every chat", m.archives() and ".claude/.credentials.json" in m.archives()[0][1]["members"]
+      and (m.DEST / "mirror/.claude/projects/-home-u-Maude-Projects-p3/s3.jsonl").exists())
+check("the backup records that .claude is local, and the archive holds the marker", (m.DEST / "claude-local.json").is_file()
+      and ".claude/.maude-local" in m.archives()[0][1]["members"])
+rc2, out2, _ = mig()
+check("a second run says it is local already", rc2 == 0 and "local folder already" in out2)
+rc, out, _ = run("status")
+check("status says the history is local", "local folder" in out)
+
+# A6.3 undo after new chats
+w(".claude/projects/-home-u-Maude-Projects-p9/new.jsonl", "new chat\n")
+before = shot(s)
+rc, out, err = mig("--undo")
+check("undo gives the link back", rc == 0 and (m.HOME / ".claude").is_symlink() and os.path.realpath(m.HOME / ".claude") == os.path.realpath(s))
+check("undo: the share is unchanged (nothing written, nothing renamed)", shot(s) == before)
+keep = sorted(m.HOME.glob(".claude.local-*"))
+check("undo: the local folder is kept aside with the new chat", len(keep) == 1 and (keep[0] / "projects/-home-u-Maude-Projects-p9/new.jsonl").read_text() == "new chat\n")
+check("undo: chats only there are named by number and path", "1 chat(s) exist only there" in out and "  1. %s/projects/-home-u-Maude-Projects-p9/new.jsonl" % keep[0] in out)
+check("undo: the recorded state goes back", not (m.DEST / "claude-local.json").exists())
+rc, out, _ = run("save")
+check("after the undo a save raises no warning and keeps the saved history", rc == 0 and not m.state().get("warning")
+      and (m.DEST / "mirror/.claude/projects/-home-u-Maude-Projects-p9/new.jsonl").exists())
+tick(days=30)
+run("save", "--quiet")
+check("... also 30 days later (a link does not mark it gone)", (m.DEST / "mirror/.claude/projects/-home-u-Maude-Projects-p9/new.jsonl").exists())
+rc, out, _ = mig()
+check("migrate again after an undo works", rc == 0 and local_ok(s))
+rc, out, _ = mig("--undo")
+(m.DEST / "claude-local.json").write_text(json.dumps({"v": 1, "since": m.now().isoformat()}))    # a stop between the swap and the record
+run("save", "--quiet")
+check("a stale record is dropped by the next save (the record follows the real state)", not (m.DEST / "claude-local.json").exists())
+rc, out, _ = mig()
+(m.DEST / "claude-local.json").unlink()
+run("save", "--quiet")
+check("... and a missing record is written again", rc == 0 and (m.DEST / "claude-local.json").is_file())
+check("two undos in the same second keep both local folders", len(list(m.HOME.glob(".claude.local-*"))) >= 2)
+
+# A6.4 without renameat2 (two renames)
+root, s = share_env()
+before = shot(s)
+m.exchange = lambda a, b: False
+rc, out, err = mig()
+check("no renameat2: migrate works", rc == 0 and local_ok(s) and shot(s) == before)
+w(".claude/projects/-home-u-Maude-Projects-p9/new.jsonl", "n")
+rc, out, err = mig("--undo")
+check("no renameat2: undo works", rc == 0 and (m.HOME / ".claude").is_symlink() and shot(s) == before)
+m.exchange = REAL_EXCHANGE
+t = Path(tempfile.mkdtemp(prefix="mbk-ex-"))
+ROOTS.append(t)
+(t / "a").mkdir()
+(t / "b").mkdir()
+os.symlink(t / "a", t / "l")
+check("renameat2 swaps a link and a folder in one step (or says it cannot)",
+      m.exchange(t / "l", t / "b") is False or (os.path.isdir(t / "l") and not os.path.islink(t / "l") and os.path.islink(t / "b")))
+
+# A6.5 half swap (only without renameat2) is finished
+root, s = share_env()
+m.exchange = lambda a, b: False
+def stop_at_half(n):
+    if n == "half":
+        raise KeyboardInterrupt()
+m.STEP_HOOK = stop_at_half
+try:
+    run("migrate")
+except BaseException:
+    pass
+m.STEP_HOOK = None
+check("a stop between the two renames leaves ~/.claude missing", not os.path.lexists(m.HOME / ".claude") and os.path.islink(m.HOME / ".claude.link-old"))
+rc, out, err = run("finish-swap")
+check("finish-swap moves the complete new folder in", rc == 0 and local_ok(s))
+root, s = share_env()
+m.exchange = lambda a, b: False
+m.STEP_HOOK = stop_at_half
+try:
+    run("migrate")
+except BaseException:
+    pass
+m.STEP_HOOK = None
+os.unlink(m.HOME / ".claude.maude-new/.maude-local")              # a copy that is not marked complete
+run("finish-swap")
+check("a half swap without a complete new folder goes back to the link, the folder is kept", (m.HOME / ".claude").is_symlink() and os.path.isdir(m.HOME / ".claude.maude-new"))
+m.exchange = REAL_EXCHANGE
+check("finish-swap in the normal case does nothing", run("finish-swap") == (0, "", ""))
+rc, out, err = mig()
+check("a new migrate after that throws the unfinished copy away and succeeds", rc == 0 and local_ok(s) and not os.path.lexists(m.HOME / ".claude.maude-new"))
+
+# A6.6 a source that changes during the copy
+root, s = share_env(False)
+calls = []
+def changing(src, dst):
+    r = REAL_COPY(src, dst)
+    if src.endswith("history.jsonl") and not calls:
+        calls.append(1)
+        with open(src, "a") as f:        # the test itself is the program that writes into the share
+            f.write("more\n")
+    return r
+m.copy_file = changing
+rc, out, err = mig()
+check("a file changed during the copy: copied again, the final copy has the new content", rc == 0 and "copying again" in out and local_ok(s)
+      and (m.HOME / ".claude/history.jsonl").read_text().endswith("more\n"))
+root, s = share_env(False)
+def endless(src, dst):
+    r = REAL_COPY(src, dst)
+    if src.endswith("history.jsonl"):
+        with open(src, "a") as f:
+            f.write("x\n")
+    return r
+m.copy_file = endless
+rc, out, err = mig()
+check("a source that never settles: stops after 3 rounds, link kept, no leftover", rc == 1 and "keep changing" in out and (m.HOME / ".claude").is_symlink()
+      and not os.path.lexists(m.HOME / ".claude.maude-new"))
+
+# A6.7 unreadable file, disk full, backup problems
+root, s = share_env(False)
+def damaging(src, dst):
+    r = REAL_COPY(src, dst)
+    if src.endswith("s2.jsonl"):
+        with open(dst, "r+b") as f:        # same size, one byte different
+            f.write(b"X")
+    return r
+m.copy_file = damaging
+before = shot(s)
+rc, out, err = mig()
+m.copy_file = REAL_COPY
+check("a damaged copy (same size) is found by the checksum: stopped, link kept, no leftover", rc == 1 and "differs from the source" in out
+      and (m.HOME / ".claude").is_symlink() and not os.path.lexists(m.HOME / ".claude.maude-new") and shot(s) == before)
+root, s = share_env(False)
+(s / "projects/-home-u-Maude-Projects-p1/s1.jsonl").chmod(0)
+rc, out, err = mig()
+check("an unreadable file stops the migration, named", rc == 1 and "s1.jsonl cannot be read" in out and (m.HOME / ".claude").is_symlink()
+      and not os.path.lexists(m.HOME / ".claude.maude-new"))
+(s / "projects/-home-u-Maude-Projects-p1/s1.jsonl").chmod(0o644)
+before = shot(s)
+def full(src, dst):
+    raise OSError(errno.ENOSPC, "No space left on device", dst)
+m.copy_file = full
+rc, out, err = mig()
+m.copy_file = REAL_COPY
+check("disk full while copying: stopped, link kept, partial copy removed, share unchanged",
+      rc == 1 and "No space left" in out and (m.HOME / ".claude").is_symlink() and not os.path.lexists(m.HOME / ".claude.maude-new") and shot(s) == before)
+real_du = shutil.disk_usage
+shutil.disk_usage = lambda p: shutil._ntuple_diskusage(10 << 20, 10 << 20, 1000)
+rc, out, err = mig("--check")
+shutil.disk_usage = real_du
+check("less than twice the size free: refused", rc == 1 and "Not enough free space" in out)
+def noroom(dest, src, *a, **k):
+    raise OSError(errno.ENOSPC, "No space left on device", str(dest))
+real_put = m.put_file
+m.put_file = noroom                       # the backup folder is full
+rc, out, err = mig()
+m.put_file = real_put
+check("the backup cannot take the history: refused, link kept, no leftover", rc == 1 and (m.HOME / ".claude").is_symlink()
+      and not os.path.lexists(m.HOME / ".claude.maude-new") and shot(s) == before)
+rc, out, err = mig()
+check("after that a new run succeeds", rc == 0 and local_ok(s))
+root, s = share_env(False)
+(m.DEST / m.MARKER).unlink()
+rc, out, err = mig()
+check("backup not enabled: refused", rc == 1 and (m.HOME / ".claude").is_symlink())
+(m.DEST / m.MARKER).write_text("x")
+(m.DEST / "archive").mkdir()
+(m.DEST / "archive/settings-x.json").write_text(json.dumps({"members": {}, "tar": "settings-x.tar.gz"}))
+rc, out, err = mig()
+check("an older save in the backup that was not restored: refused", rc == 1 and "older save" in out)
+
+# A6.8 running agents
+root, s = share_env(False)
+fake_proc(101, ["/usr/bin/claude", "--continue"])
+rc, out, err = mig()
+check("claude running: refused, named", rc == 1 and "claude (pid 101)" in out and (m.HOME / ".claude").is_symlink())
+shutil.rmtree(m.PROC / "101")
+for pid, argv in ((102, ["node", "/home/u/.bun/install/global/node_modules/kanna-code/dist/cli.js"]), (103, ["bun", "x", "opencode-ai"]),
+                  (104, ["python3", "/x/crush"]), (105, ["codex"]), (106, ["agy"]), (107, ["grok", "-c"]), (108, ["/a/kiro-cli", "chat"]), (109, ["copilot"]),
+                  (110, ["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"])):
+    fake_proc(pid, argv)
+    check("agent found: %s" % " ".join(argv[:2]), any(x[0] == pid for x in m.running([s])))
+    shutil.rmtree(m.PROC / str(pid))
+fake_proc(120, ["vim", "notes.txt"], cwd=str(s / "projects"))
+check("any program whose cwd is below the folder is found, with the reason", m.running([s])[0][2].startswith("has its folder"))
+shutil.rmtree(m.PROC / "120")
+fake_proc(121, ["less", "x"], fd=str(s / "history.jsonl"))
+check("any program with a file open below the folder is found", "has open" in m.running([s])[0][2])
+shutil.rmtree(m.PROC / "121")
+fake_proc(122, ["vim", "x"], cwd=str(m.HOME))
+fake_proc(123, ["python3", "-I", "/home/u/.local/bin/maude-backup.py", "migrate"])
+check("an unrelated program and a tool run by python are not found", m.running([s]) == [])
+shutil.rmtree(m.PROC / "122")
+shutil.rmtree(m.PROC / "123")
+fake_proc(124, ["claude"])
+before = shot(s)
+rc, out, err = mig("--check")
+check("agent running at the check: nothing changed", rc == 1 and shot(s) == before)
+shutil.rmtree(m.PROC / "124")
+rc, out, _ = mig()
+fake_proc(125, ["codex"])
+rc, out, err = mig("--undo")
+check("agent running: undo refused, the folder stays local", rc == 1 and (m.HOME / ".claude").is_dir() and not (m.HOME / ".claude").is_symlink())
+shutil.rmtree(m.PROC / "125")
+
+# A6.9 the whole chain: link, migrate, new chats, save, new sandbox, all old and new chats there
+root, s = share_env(False)
+rc, out, _ = mig()
+w(".claude/projects/-home-u-Maude-Projects-p9/new.jsonl", "new chat\n")
+w(".claude/settings.json", '{"new": true}')
+rc, out, _ = run("save", "--quiet")
+old_files = files_of(m.HOME / ".claude")
+old_files.pop(".maude-local", None)
+new_home_same_dest(root, "fresh")
+(m.HOME / "Maude").parent.mkdir(exist_ok=True)
+shutil.copytree(s, m.HOME / "Maude/.claude", symlinks=True)       # the share survives a teardown: the old copy
+share2 = m.HOME / "Maude/.claude"
+share_before = shot(share2)
+rc, out, err = run("restore", "--part", "archive", "--new-home")
+c = m.HOME / ".claude"
+check("re-created sandbox: ~/.claude is a local folder with the marker, not a link to the old copy", c.is_dir() and not c.is_symlink() and (c / ".maude-local").is_file())
+check("... login and the newer settings come from the backup", (c / ".credentials.json").read_text().startswith("{") and (c / "settings.json").read_text() == '{"new": true}')
+r = bootstrap_dir()
+check("... the bootstrap keeps the local folder", r.returncode == 0 and (m.HOME / ".claude").is_dir() and not (m.HOME / ".claude").is_symlink() and not list(m.HOME.glob(".claude.pre-link-*")))
+rc, out, err = run("restore", "--part", "mirror")
+got = files_of(c)
+got.pop(".maude-local", None)
+check("... all old and new chats are there", all(k in got for k in old_files if k.startswith("projects/") or k == "history.jsonl") and got.get("projects/-home-u-Maude-Projects-p9/new.jsonl"))
+check("... the old copy on the share was not touched", shot(share2) == share_before)
+(m.DEST / "claude-local.json").rename(m.DEST / "rec.bak")
+new_home_same_dest(root, "fresh1b")
+m.HOME.joinpath("Maude").mkdir()
+shutil.copytree(s, m.HOME / "Maude/.claude", symlinks=True)
+run("restore", "--part", "archive", "--new-home")
+check("no record: ~/.claude is the link and the marker is not written into the share", (m.HOME / ".claude").is_symlink() and not (m.HOME / "Maude/.claude/.maude-local").exists())
+(m.DEST / "rec.bak").rename(m.DEST / "claude-local.json")
+# the backup is unreadable: one clear line, the link rule applies, nothing is lost
+new_home_same_dest(root, "fresh2")
+m.HOME.joinpath("Maude").mkdir()
+shutil.copytree(s, m.HOME / "Maude/.claude", symlinks=True)
+for t in (m.DEST / "archive").glob("settings-*.tar.gz"):
+    t.write_bytes(b"damaged")
+rc, out, err = run("restore", "--part", "archive", "--new-home")
+check("unreadable backup: one clear line, no local folder made, the old copy untouched",
+      "could not be restored here" in out and not os.path.lexists(m.HOME / ".claude") and (m.HOME / "Maude/.claude/history.jsonl").exists())
+bootstrap_dir()
+check("... and the bootstrap then links to the old copy", (m.HOME / ".claude").is_symlink())
+# the history of a linked ~/.claude is never restored into the share
+new_home_same_dest(root, "fresh3")
+(m.HOME / "Maude/.claude").mkdir(parents=True)
+os.symlink(m.HOME / "Maude/.claude", m.HOME / ".claude")
+sb = shot(m.HOME / "Maude/.claude")
+run("restore", "--part", "mirror")
+check("a linked ~/.claude: the mirror restore leaves the share alone", shot(m.HOME / "Maude/.claude") == sb)
+
+# A6.10 forget-old
+root, s = share_env(False)
+rc, out, _ = mig()
+asked = []
+m.ask = lambda q: asked.append(q) or "yes"
+rc, out, err = run("forget-old")
+check("forget-old refuses before 14 days", rc == 1 and "Too early" in out and s.is_dir() and not asked)
+tick(days=15)
+orig_ms = m.mirror_sync
+m.mirror_sync = lambda *a, **k: (0, False)        # a save that does not copy any more
+shutil.rmtree(m.DEST / "mirror/.claude/projects/-home-u-Maude-Projects-p2")
+mj = json.loads((m.DEST / "mirror.json").read_text())
+mj["files"] = {k: v for k, v in mj["files"].items() if "-p2/" not in k}
+(m.DEST / "mirror.json").write_text(json.dumps(mj))
+rc, out, err = run("forget-old")
+m.mirror_sync = orig_ms
+check("forget-old refuses when the backup does not hold every file", rc == 1 and "does not hold" in out and s.is_dir() and not asked)
+rc, out, err = run("forget-old")
+check("... after a normal save repairs the backup it asks and deletes", rc == 0 and asked and not s.exists() and not os.path.lexists(m.HOME / ".claude.link-old")
+      and (m.HOME / ".claude/history.jsonl").exists())
+root, s = share_env(False)
+rc, out, _ = mig()
+tick(days=15)
+m.ask = lambda q: "no"
+rc, out, err = run("forget-old")
+check("forget-old: an answer other than yes deletes nothing", rc == 1 and s.is_dir())
+root, s = share_env(False)
+rc, out, err = run("forget-old")
+check("forget-old on a linked ~/.claude: nothing to forget", rc == 1 and s.is_dir())
+
+# A6.11 the timer text comes from the tool, once
+root = env()
+bin_ = root / "bin"
+bin_.mkdir()
+(bin_ / "systemctl").write_text("#!/bin/sh\necho \"$@\" >> %s/sc.log\n" % root)
+(bin_ / "systemctl").chmod(0o755)
+old_path = os.environ["PATH"]
+os.environ["PATH"] = str(bin_) + os.pathsep + old_path
+rc, out, err = run("timer")
+ud = m.HOME / ".config/systemd/user"
+check("timer: both units, the wants link, systemctl called", rc == 0 and "OnCalendar=*:0/10" in (ud / "maude-backup.timer").read_text()
+      and "ConditionPathExists=/mnt/maude-backup/.maude-backup-root" in (ud / "maude-backup.service").read_text()
+      and (ud / "timers.target.wants/maude-backup.timer").is_symlink() and "enable --now maude-backup.timer" in (root / "sc.log").read_text())
+before = shot(ud)
+run("timer")
+os.environ["PATH"] = old_path
+check("timer: a second run changes nothing", shot(ud) == before and (root / "sc.log").read_text().count("enable") == 1)
+
+
 for r in ROOTS:
     shutil.rmtree(r, ignore_errors=True)
 sys.exit(1 if FAILS else 0)

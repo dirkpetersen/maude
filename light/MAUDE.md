@@ -21,7 +21,10 @@ drags into the `Maude` folder on Windows are immediately visible here.
 
 Projects live in `~/Maude/Projects` which is on the shared host mount.
 Your work is automatically preserved on the Windows side even if the
-WSL distro is removed. `~/.claude` is also a symlink to `~/Maude/.claude`.
+WSL distro is removed. `~/.claude` is a link to `~/Maude/.claude` or, after
+`maude backup migrate`, a local folder (it holds a file `.maude-local`).
+Never delete or move `~/.claude`, `~/.ssh` or `~/.gnupg`. Never write to
+`/mnt/maude-backup`: it holds the backup of the user's logins and history.
 
 ## Package Installation
 

@@ -90,7 +90,8 @@ maude_fetch_skill() {
             status="up to date"
         fi
         # Report success only if the write actually landed — ~/.claude can be
-        # a dangling symlink (host folder missing) or a failing drvfs mount.
+        # a dangling symlink (host folder missing; only while it is a link, not after
+        # `maude backup migrate`) or a failing drvfs mount.
         if mv "$tmp" "$existing" 2>/dev/null; then
             echo "$status"
             return 0

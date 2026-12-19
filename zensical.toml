@@ -19,6 +19,7 @@ nav = [
     "tui.md",
     "cli.md",
     "security.md",
+    "backup.md",
     "multi-cli-reviewers.md",
     "codex-cloud-providers.md",
   ] },

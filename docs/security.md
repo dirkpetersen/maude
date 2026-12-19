@@ -5,13 +5,21 @@
 Maude runs the AI tool in a separate WSL2 distro named `Maude`.
 
 - **No automount.** The Windows drives (`/mnt/c`, `/mnt/d`) are not mounted.
-- **One shared folder.** Only `~/Maude` is mounted from the host. It maps to `%LOCALAPPDATA%\Maude\Data\Maude`, or to a OneDrive folder if you chose that at install. Projects, `.claude` and kanna data are stored there, so they survive a reinstall.
+- **One shared folder.** Only `~/Maude` is mounted from the host. It maps to `%LOCALAPPDATA%\Maude\Data\Maude`, or to a OneDrive folder if you chose that at install. Projects and kanna data are stored there, so they survive a reinstall. `.claude` is stored there too while `~/.claude` is a link to it (the default). After `maude backup migrate`, `~/.claude` is a local folder in the sandbox and the [backup](backup.md) keeps its history.
 - **No generic `sudo`.** The user and the AI agent can run only tools that are installed. New system packages come through [mom](https://github.com/dirkpetersen/mom). It can install, update and refresh, but cannot add repositories or run unvetted code.
 - **Permission prompts.** Maude starts Claude Code with `--permission-mode auto`. In Settings (sandbox only) you can tick "Skip permission prompts for Claude Code (bypassPermissions)". It is off by default. Only then does Maude pass `--permission-mode bypassPermissions`. In the sandbox, Maude always starts Kiro CLI with `--trust-all-tools`, so Kiro runs commands and changes files without asking (this also applies in dev mode, where the Windows drives are mounted). For a `kiro-cli` that you start by hand, Kiro has its own box, in the sandbox only, "Kiro: allow all actions without asking (permissions.yaml)", also off by default: it writes `~/.kiro/settings/permissions.yaml` (first line `# managed by maude`) and removes it when you untick the box. A permissions.yaml of your own, without that first line, is never changed or deleted. On Windows and macOS the box is not offered: it is a bypass, and Maude removes an old file with that first line when you open Settings there. Do this only because of the limits above. The old `~/.claude/yolo-mode` marker is read only by the dok wrapper when you type `claude` yourself.
 - **DANGER-ZONE.txt.** A copy is in `~/Maude/DANGER-ZONE.txt`. It tells you that the AI can read, change and delete anything in the shared folder without asking. Maude restores it at startup if it is missing.
 - **Sandbox rules.** `~/.claude/MAUDE.md` is replaced at each `maude` start. It tells the agent to write only to the current project folder. It is not meant for you to edit. Your own settings go in `~/.claude/CLAUDE.md`.
 
 Put into the `Maude` folder only the files that the AI may see and change.
+
+## Backup
+
+The optional [backup](backup.md) writes your logins, SSH and GPG keys, API keys and chat history to `%LOCALAPPDATA%\Maude\Home\Maude`. Know these points:
+
+- **Other programs can read it.** Any program that runs as your Windows user can read that folder. Keep it on a disk that only you use.
+- **The agent can damage it.** The sandbox writes the backup itself through a mount, so an agent in the sandbox can change or delete it, and a planted file can come back at the next restore. The agent can already read the same data in the sandbox. Old copies of the archive limit the damage, but they do not stop an agent that deletes everything.
+- **The old rule is gone.** Logins and keys no longer stay only in the sandbox once you switch the backup on.
 
 ## AWS Kiro provider (Claude Code through a local gateway)
 
