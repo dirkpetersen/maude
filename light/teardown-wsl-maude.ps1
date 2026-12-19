@@ -135,6 +135,10 @@ timeout -k 5 100 python3 "$t" save --budget 60
 function Remove-BackupFolder {
     # Only the exact folder %LOCALAPPDATA%\Maude\Home\<distro>, only with the marker, never a link.
     if (-not $script:DeleteBackupOk) { return }
+    if (Test-WslDistro $DistroName) {
+        Write-Host "$DistroName is still registered, so the backup folder is kept: $BackupFolder" -ForegroundColor Yellow
+        return
+    }
     $item = Get-Item -LiteralPath $BackupFolder -Force -ErrorAction SilentlyContinue
     if (-not $item -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not (Test-Path -LiteralPath (Join-Path $BackupFolder '.maude-backup-root'))) {
         Write-Host "REFUSING to delete $BackupFolder (not the Maude backup folder)." -ForegroundColor Red
@@ -159,11 +163,15 @@ if (-not $BackupHandled -and -not ($isElevated -and -not $Admin)) {
 if ($Admin -and -not $isElevated) {
     Write-Host "-Admin specified but PowerShell is not elevated. Self-elevating..." -ForegroundColor Yellow
     try {
-        $extraArgs = " -Admin -BackupHandled"
-        if ($IncludeTemplate) { $extraArgs += " -IncludeTemplate" }
+        # The elevated child may have another %LOCALAPPDATA%: give it the distro name and the install folder of this user.
+        $flags = " -Admin -BackupHandled"
+        if ($IncludeTemplate) { $flags += " -IncludeTemplate" }
+        $dn = $DistroName.Replace("'", "''")
+        $id = $InstallDir.TrimEnd('\').Replace("'", "''")
         if ($PSCommandPath) {
-            Start-Process powershell.exe -Verb RunAs -ArgumentList "-ExecutionPolicy Bypass -File `"$PSCommandPath`"$extraArgs" -Wait
+            Start-Process powershell.exe -Verb RunAs -ArgumentList "-ExecutionPolicy Bypass -File `"$PSCommandPath`" -DistroName `"$DistroName`" -InstallDir `"$($InstallDir.TrimEnd('\'))`"$flags" -Wait
         } else {
+            $extraArgs = " -DistroName '$dn' -InstallDir '$id'$flags"
             $cmd = "Set-ExecutionPolicy Bypass -Scope Process -Force; & { `$f = `$env:TEMP + '\teardown-wsl-maude.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/dirkpetersen/maude/main/light/teardown-wsl-maude.ps1', `$f); & `$f$extraArgs }"
             Start-Process powershell.exe -Verb RunAs -ArgumentList "-ExecutionPolicy Bypass -Command `"$cmd`"" -Wait
         }

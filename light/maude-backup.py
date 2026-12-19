@@ -59,8 +59,7 @@ A = [".claude.json", ".claude/.maude-local", ".claude/.credentials.json", ".clau
      ".maude/agent-models.json", ".maude/maude-model", ".maude/maude-tool", ".maude/crush",
      ".azure/clauderc", ".azure/clauderc.inactive", ".azure/config", ".azure/azureProfile.json", ".azure/msal_token_cache.json",
      ".aws", ".gitconfig", ".ssh", ".gnupg", ".maude-tui-disabled", ".maude-perplexity"]
-M = [".claude/projects", ".claude/history.jsonl", ".claude/file-history", ".claude/plans", ".claude/sessions",
-     ".claude/backups", ".claude/uploads", ".claude/skills", ".claude/plugins",
+M = [".claude",                                                                # ALL of it (a local ~/.claude), except CLAUDE_SKIP
      ".codex/sessions", ".codex/history.jsonl", ".codex/session_index.jsonl", ".codex/memories_1.sqlite",
      ".codex/state_5.sqlite", ".codex/thread_history_1.sqlite", ".kiro/sessions", ".kiro/session-index",
      ".local/share/opencode", ".local/share/crush", ".grok/sessions", ".copilot/session-state", ".maude/perplexity"]
@@ -68,6 +67,9 @@ UNDER = {".aws": {"cli"}, ".grok": {"sessions"}, ".copilot": {"session-state"}, 
 SKIP_NAMES = {"node_modules", ".venv", "tmp", "logs", "__pycache__", "agent", "controlmasters", "random_seed"}
 SKIP_END = (".lock", ".log", ".sock", "-wal", "-shm", "-journal")
 SKIP_START = ("S.", ".#lk")
+# Inside ~/.claude only these real caches are left out (top level names), and the database side files. Nothing else:
+# commands, agents, rules, hooks, todos, *.log, a folder named tmp or logs ... are in the backup by default.
+CLAUDE_SKIP = {"cache", "downloads", "debug", "paste-cache", "shell-snapshots", "session-env", "statsig", "telemetry", "statusline.sh", "MAUDE.md"}
 PRIVATE = (".ssh", ".gnupg", ".aws", ".azure", ".maude/keys")
 
 
@@ -108,6 +110,17 @@ def P(r):
 
 def claude_link():
     return ALT is None and (HOME / ".claude").is_symlink()
+
+
+def claude_live():
+    """The history of ~/.claude is in the mirror only while ~/.claude is a real folder (or a migration saves from the new one).
+    In every other state (link, missing, other) the saved copy is left alone: never marked gone, never deleted."""
+    c = HOME / ".claude"
+    return ALT is not None or (c.is_dir() and not c.is_symlink())
+
+
+def in_a(r):
+    return any(r == x or r.startswith(x + "/") for x in A)
 
 
 def listed(r):
@@ -174,7 +187,11 @@ def walk(root):
     yield root, st
     skip = UNDER.get(root, ())
     for d, dirs, files in os.walk(p):
-        ok = lambda n: keep(n) and (Path(d) / n).relative_to(p).as_posix() not in skip
+        if root == ".claude":
+            top = Path(d) == p
+            ok = lambda n: not (n.endswith(("-wal", "-shm", "-journal")) or TMP_RE.fullmatch(n) or (top and (n in CLAUDE_SKIP or n.startswith(".last-"))))
+        else:
+            ok = lambda n: keep(n) and (Path(d) / n).relative_to(p).as_posix() not in skip
         dirs[:] = sorted(n for n in dirs if ok(n))
         for f in files:                       # a restore that was killed leaves its own temp file here
             if TMP_RE.fullmatch(f):
@@ -355,9 +372,11 @@ def collect(prev, sp):
     members, data, problems = {}, {}, []
     link = claude_link()
     prev_tar = None
-    for root in A:
+    for root in A + ([".claude"] if claude_live() else []):
         for r, st in walk(root):
             m = st.st_mode
+            if root == ".claude" and not stat.S_ISLNK(m):
+                continue                      # the files of a local ~/.claude are in the mirror; only its links go here
             if stat.S_ISDIR(m):
                 members[r] = {"t": "d", "mode": stat.S_IMODE(m)}
             elif stat.S_ISLNK(m):
@@ -492,10 +511,10 @@ def sig(p, st):
 def mirror_sources():
     out = {}
     for root in M:
-        if root.startswith(".claude/") and claude_link():
-            continue                          # still a link to the share: that history is already on the host
+        if root == ".claude" and not claude_live():
+            continue                          # a link: that history is already on the host
         for r, st in walk(root):
-            if stat.S_ISREG(st.st_mode):
+            if stat.S_ISREG(st.st_mode) and not (root == ".claude" and in_a(r)):      # logins are in the archive, not in the mirror
                 out[r] = st
     return out
 
@@ -546,7 +565,7 @@ def mirror_sync(deadline, force, st, problems):
             except OSError:
                 problems.append("history file in the backup not readable: " + r)
     live = [r for r, v in files.items() if not v.get("gone")]
-    lost = [r for r in live if r not in src and r not in prot and not (r.startswith(".claude/") and claude_link())]   # saved while ~/.claude was local: stays after an undo
+    lost = [r for r in live if r not in src and r not in prot and not (r.startswith(".claude/") and not claude_live())]   # saved while ~/.claude was local: stays after an undo or a link
     if len(live) >= 20 and len(lost) * 2 > len(live) and not force:
         st["warning"] = "mirror: %d of %d saved history files are gone from the sandbox; nothing changed (save --force accepts)" % (len(lost), len(live))
         return None
@@ -583,7 +602,8 @@ def mirror_sync(deadline, force, st, problems):
             files[r]["gone"], dirty = nowt, True
     expire_aside()
     if not st.get("warning"):                 # delete a copy only 7 days after it vanished, and never while a warning is open
-        for r in [r for r, v in files.items() if v.get("gone") and r not in prot and nowt - v["gone"] > KEEP_GONE_DAYS * 86400]:
+        for r in [r for r, v in files.items() if v.get("gone") and r not in prot and nowt - v["gone"] > KEEP_GONE_DAYS * 86400
+                  and not (r.startswith(".claude/") and not claude_live())]:
             (DEST / "mirror" / r).unlink(missing_ok=True)
             del files[r]
             dirty = True
@@ -677,6 +697,12 @@ def save_rest(a, st, arch, members, data, problems, link):
     if r:
         result.append("history +%d files%s" % (r[0], " (partial, the rest next time)" if r[1] else ""))
     st.update(last=int(time.time()), problems=problems, link=link)
+    if st.get("share_day") != now().strftime("%Y%m%d") and claude_state() == "local":     # once a day, stat only
+        st["share_day"] = now().strftime("%Y%m%d")
+        ch = share_changes()
+        st["share_changed"] = len(ch or [])
+        if ch:
+            print("Backup: %d file(s) in the old copy ~/Maude/.claude changed after the migration (maude backup status)." % len(ch), file=sys.stderr)
     save_state(st)
     sync_record()
     if st.get("warning"):
@@ -952,9 +978,6 @@ def cmd_restore(a):
     ok = True
     if a.part in ("archive", "all"):
         r = restore_archive(a.force, a.new_home)
-        if (DEST / RECORD).is_file() and claude_state() != "local":
-            print("The backup says ~/.claude is a local folder, but it could not be restored here. Claude uses the old copy on the share "
-                  "(~/Maude/.claude) for now; nothing is lost. Run 'maude backup restore' again when the backup is readable.")
         if r is None:
             print("The backup has no saved settings: nothing to restore.")
             st["restore"] = "fresh"
@@ -971,7 +994,30 @@ def cmd_restore(a):
         if restore_mirror(a.force, st):
             st["history"] = "done"
     save_state(st)
+    if a.part in ("archive", "all") and (DEST / RECORD).is_file():
+        if ok and claude_state() == "link":
+            ok = make_local(lk) and ok                # the backup says local: copy the share (with any chats made on the link) and swap
+        if claude_state() != "local":
+            print("The backup says ~/.claude is a local folder, but it is not one now. Chats made on the link are on the share "
+                  "(~/Maude/.claude); the saved history stays in the backup. Run 'maude backup restore' again when the cause is gone.")
+            ok = False
     return 0 if ok else 1
+
+
+def make_local(lk):
+    """~/.claude is a link but the backup says local (setup with -NoRestore, an unreadable backup): the migration copy, which also
+    merges the saved history in. Files that exist are never overwritten."""
+    c, s, new, old = cl()
+    try:
+        bad, notes, r = preflight(s)
+        for b in bad:
+            print("  STOP: " + b)
+        return not bad and migrate(lk, c, s, new, old) == 0
+    except Stop as e:
+        print("Making ~/.claude local again stopped, nothing changed: %s" % e)
+    except OSError as e:
+        print("Making ~/.claude local again stopped, nothing changed: %s %s" % (e.strerror or e, e.filename or ""))
+    return False
 
 
 def cmd_status(a):
@@ -995,10 +1041,15 @@ def cmd_status(a):
     if st.get("history_errors"):
         print("  history: %d file(s) not restored yet (a save retries them)%s" % (len(st["history_errors"]), ": " + ", ".join(st["history_errors"][:20]) if a.verbose else ""))
     cs = claude_state()
-    if cs == "link":
+    if cs == "link" and (DEST / RECORD).is_file():
+        print("  This backup says ~/.claude is a local folder, but it is a link to the share now. Run 'maude backup restore' to make it local again.")
+    elif cs == "link":
         print("  Claude history is on the share (~/Maude/.claude), not in this backup.")
     elif cs == "local":
         print("  Claude history is in the local folder ~/.claude and saved in this backup.")
+        ch = share_changes()
+        if ch:
+            print("  %d file(s) on the share (~/Maude/.claude) changed after the migration, for example %s. Another sandbox or program writes there; 'maude backup migrate --undo' or a look at them is needed before forget-old." % (len(ch), ch[0]))
     elif not os.path.lexists(HOME / ".claude") and os.path.islink(HOME / ".claude.link-old"):
         print("  ~/.claude is half moved: 'maude backup finish-swap' finishes it.")
     if st.get("last"):
@@ -1110,18 +1161,27 @@ def finish_swap():
 
 
 def agent_name(argv):
+    """The agent a process is: its program name, or for node/bun/python the script (after any flags) when the script is the
+    agent itself or lives in the node_modules package of one. A folder named claude-notes is not an agent."""
     a = [x.decode(errors="replace") for x in argv if x]
     if not a:
         return ""
     b = os.path.basename(a[0])
     if b in AGENTS:
         return b
-    if b in ("node", "nodejs", "bun") or b.startswith("python"):   # a wrapper: look at the script and its folders
-        for x in [x for x in a[1:4] if not x.startswith("-")]:
-            for part in x.split("/"):
-                part = re.sub(r"\.[cm]?js$", "", part)
-                if part in AGENTS or part.split("-")[0] in AGENTS:
-                    return part
+    if b in ("node", "nodejs", "bun") or b.startswith("python"):
+        rest = [x for x in a[1:] if not x.startswith("-")]
+        pkg = b == "bun" and rest[:1] in (["x"], ["run"])      # bun x <package>: the name is a package, not a path
+        for x in rest[1:2] if pkg else rest[:2]:
+            parts = x.split("/")
+            names = [(re.sub(r"\.[cm]?js$", "", parts[-1]), pkg)]
+            if "node_modules" in parts:
+                k = len(parts) - 1 - parts[::-1].index("node_modules") + 1       # the package below the last node_modules
+                names.append((parts[k + 1] if parts[k].startswith("@") and k + 1 < len(parts) else parts[k], True))
+            for n, is_pkg in names:
+                n = n.split("@")[0] or n
+                if n in AGENTS or (is_pkg and n.split("-")[0] in AGENTS):
+                    return n if n in AGENTS else n.split("-")[0]
     return ""
 
 
@@ -1170,6 +1230,24 @@ def scan(root):
     return out
 
 
+SHAREMAN = "claude-share.json"              # in the backup folder: what the share held when ~/.claude became local {rel: [size, mtime_ns, sha256]}
+
+
+def share_changes():
+    """Files of the share that are new or changed since the migration (stat only). None = no manifest."""
+    man = jload(DEST / SHAREMAN, None)
+    if not isinstance(man, dict):
+        return None
+    out = []
+    try:
+        for rel, (k, size, mt, tg) in scan(cl()[1]).items():
+            if k == stat.S_IFREG and rel != LOCAL_MARK and man.get(rel, [None])[:2] != [size, mt]:
+                out.append(rel)
+    except OSError:
+        return None
+    return sorted(out)
+
+
 def survey(src):
     """What a migration would meet. Reads every file in full (a OneDrive file that is only in the cloud is fetched now)."""
     r = {"files": 0, "bytes": 0, "sessions": 0, "odd_links": [], "special": [], "unreadable": [], "case": [], "long": []}
@@ -1208,6 +1286,8 @@ def preflight(src):
         t.unlink()
     except OSError as e:
         bad.append("The backup folder is not writable (%s)." % (e.strerror or e))
+    if not is_mount(HOME / "Maude"):
+        return bad + ["The shared folder ~/Maude is not mounted. Start the sandbox from its Windows shortcut and try again."], notes, None
     if not src.is_dir():
         return bad + ["No folder %s." % src], notes, None
     try:
@@ -1243,6 +1323,16 @@ def copy_file(src, dst):
     return h.hexdigest(), a, (a.st_size, a.st_mtime_ns) != (b.st_size, b.st_mtime_ns) or n != a.st_size
 
 
+def link_target(s, tg, src, dst):
+    """A relative link that points out of the folder is written so that it reaches the same target from the new place."""
+    if os.path.isabs(tg):
+        return tg
+    t = os.path.normpath(os.path.join(os.path.dirname(s), tg))
+    if t == str(src) or t.startswith(str(src) + os.sep):
+        return tg
+    return os.path.relpath(t, os.path.dirname(os.path.join(dst, os.path.relpath(s, src))))
+
+
 def copy_pass(src, dst, snap, done):
     changed = False
     for rel in sorted(snap):                 # a folder sorts before its content
@@ -1253,7 +1343,7 @@ def copy_pass(src, dst, snap, done):
             os.makedirs(d, mode=0o700, exist_ok=True)
         elif k == stat.S_IFLNK:
             if not os.path.islink(d):
-                os.symlink(tg, d)            # shortcut: the time of a link is not kept
+                os.symlink(link_target(s, tg, src, dst), d)   # shortcut: the time of a link is not kept
         elif k == stat.S_IFREG:
             if done.get(rel, (None,))[0] == snap[rel] and os.path.isfile(d):
                 continue
@@ -1290,11 +1380,44 @@ def migrate_copy(src, dst):
     back = scan(dst)
     for rel, v in snap.items():
         w = back.get(rel)
-        if not w or (w[0], w[1], w[3]) != (v[0], v[1], v[3]):
+        want_t = link_target(os.path.join(src, rel), v[3], src, dst) if v[0] == stat.S_IFLNK else v[3]
+        if not w or (w[0], w[1], w[3]) != (v[0], v[1], want_t):
             raise Stop("The copy differs from the source at %r." % rel)
         if v[0] == stat.S_IFREG and file_sha(os.path.join(dst, rel)) != done[rel][1]:
             raise Stop("The copy of %r differs from the source." % rel)
     return snap, done
+
+
+def bring_back(new, done):
+    """Before the first save of the new folder: history that an earlier local period left in the backup mirror or in a kept
+    ~/.claude.local-* folder, and that the new folder lacks, is copied in. A file that exists is never overwritten; a
+    different version of it is kept aside in the backup. Returns the number of files brought back."""
+    n = 0
+    mj = jload(DEST / "mirror.json", {}).get("files", {})
+    srcs = [(DEST / "mirror" / ".claude", lambda r: not mj.get(".claude/" + r, {}).get("gone"))]
+    srcs += [(k, lambda r: True) for k in sorted(HOME.glob(".claude.local-*"), key=lambda k: (len(k.name), k.name)) if k.is_dir() and not k.is_symlink()]
+    for base, ok in srcs:
+        for d, dirs, files in os.walk(base):
+            top = Path(d) == base
+            dirs[:] = sorted(x for x in dirs if not (top and (x in CLAUDE_SKIP or x.startswith(".last-"))))
+            for f in sorted(files):
+                fp = Path(d) / f
+                rel = fp.relative_to(base).as_posix()
+                if (top and (f in CLAUDE_SKIP or f.startswith(".last-"))) or f == LOCAL_MARK or TMP_RE.fullmatch(f) or fp.is_symlink() or not ok(rel) or in_a(".claude/" + rel):
+                    continue
+                dst = new / rel
+                try:
+                    if os.path.lexists(dst):
+                        if dst.is_file() and file_sha(dst) != file_sha(fp):
+                            keep_aside(fp, ".claude/" + rel)
+                        continue
+                    dst.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    sha, a, ch = copy_file(fp, dst)
+                    done[rel] = (None, sha)
+                    n += 1
+                except OSError:
+                    pass                      # a file that cannot be read stays where it is; nothing is deleted
+    return n
 
 
 def backup_missing(done):
@@ -1302,11 +1425,13 @@ def backup_missing(done):
     arch = archives()
     mem = arch[0][1]["members"] if arch else {}
     mir = jload(DEST / "mirror.json", {}).get("files", {})
-    out = []
+    out, fold = [], {}
     for root in A + M:
-        for r, st in walk(root) if root.startswith(".claude/") else []:
-            if not stat.S_ISREG(st.st_mode) or r == ".claude/" + LOCAL_MARK:
+        for r, st in walk(root) if root == ".claude" or root.startswith(".claude/") else []:
+            if not stat.S_ISREG(st.st_mode) or r == ".claude/" + LOCAL_MARK or (root == ".claude" and in_a(r)):
                 continue
+            if root not in A and fold.setdefault(r.casefold(), r) != r:
+                continue                      # a name that differs only by case: the mirror keeps one of them (a problem line says so)
             want = done.get(r[8:])
             got = (mem if root in A else mir).get(r)
             if not want or not got or (root not in A and got.get("gone")) or (not is_db(r) and got.get("sha") != want[1]):
@@ -1328,20 +1453,21 @@ def link_back(keep):
 
 
 def sync_record():
-    """The backup folder records the real state: local -> record, link -> none. Not while ~/.claude is half moved."""
+    """local -> the backup folder records it. The record is never dropped here (a link made by -NoRestore must not hide the saved chats)."""
     s, p = claude_state(), DEST / RECORD
     if s == "local" and not p.exists():
         jsave(p, {"v": 1, "since": now().isoformat(), "share": str(cl()[1])})
-    elif s == "link" and p.exists():
-        p.unlink()
+    # Only `migrate --undo` removes the record. A link with a record means "restore me": status says so, saves leave the saved history alone.
 
 
 def local_claude():
     """The backup says ~/.claude is local: make it a real folder with the marker so the restore fills it. False = the link rule."""
     c = HOME / ".claude"
     try:
-        if not jload(DEST / RECORD, {}).get("v") or c.is_symlink():
+        if not jload(DEST / RECORD, {}).get("v") or (c.is_symlink() and os.path.exists(c)):
             return False
+        if c.is_symlink():
+            c.unlink()                        # a link to a share folder that is gone
         c.mkdir(mode=0o700, exist_ok=True)
         (c / LOCAL_MARK).touch()
         return True
@@ -1407,7 +1533,12 @@ def migrate(lk, c, s, new, old):
             print("Copying %s ..." % s)
             snap, done = migrate_copy(s, new)
             step("copied")
+            back = bring_back(new, done)
+            if back:
+                print("  %d file(s) from an earlier local period are back in the new folder" % back)
             (new / LOCAL_MARK).touch(mode=0o600)         # the copy is complete and compared
+            expect = scan(new)
+            expect.pop(LOCAL_MARK, None)
             os.sync()
             print("Saving the backup from the new folder (the first time this can take minutes) ...")
             ALT = new
@@ -1419,14 +1550,16 @@ def migrate(lk, c, s, new, old):
             if miss:
                 raise Stop("the backup does not hold: %s" % ", ".join(miss[:5]))
             step("saved")
-            ag = running([s, new])
+            ag = running([s, new])                       # the last checks, right before the swap
             if ag:
                 raise Stop("%s (pid %d) %s. Close it first." % (ag[0][1], ag[0][0], ag[0][2]))
             if scan(s) != snap:
                 print("  a file changed in the share folder, copying again")
                 continue
+            jsave(DEST / SHAREMAN, {r: [v[1], v[2], done[r][1]] for r, v in snap.items() if v[0] == stat.S_IFREG})
             break
         except BaseException:
+            (DEST / SHAREMAN).unlink(missing_ok=True)
             shutil.rmtree(new, ignore_errors=True) if os.path.isdir(new) and not os.path.islink(new) else None
             raise
     else:
@@ -1445,14 +1578,25 @@ def migrate(lk, c, s, new, old):
     try:
         got = scan(c)
         got.pop(LOCAL_MARK, None)
-        if {k: (v[0], v[1], v[3]) for k, v in got.items()} != {k: (v[0], v[1], v[3]) for k, v in snap.items()}:
+        if {k: (v[0], v[1], v[3]) for k, v in got.items()} != {k: (v[0], v[1], v[3]) for k, v in expect.items()}:
             raise OSError("the new folder differs from the copy")
         if claude_state() != "local":
             raise OSError("the new folder is not in place")
     except OSError as e:
+        (DEST / SHAREMAN).unlink(missing_ok=True)
         link_back(keep_path())
         raise Stop("check after the swap failed (%s); the link is back" % e)
+    try:
+        late = scan(s) != snap                           # an agent or a second sandbox wrote to the share just now
+    except OSError:
+        late = True
+    if late:
+        (DEST / SHAREMAN).unlink(missing_ok=True)
+        link_back(keep_path())
+        raise Stop("a file in the share changed during the swap; the link is back. Run again.")
     sync_record()
+    if os.path.islink(old):
+        os.unlink(old)                                   # a leftover link could be put back by finish-swap later
     step("recorded")
     print("Done. ~/.claude is now a local folder (%d chats), saved by the backup." % sum(1 for k in done if k.startswith("projects/") and k.count("/") == 2))
     print("The old copy stays untouched at %s.\nSwitch back: maude backup migrate --undo. After 14 days you can free the space: maude backup forget-old." % s)
@@ -1463,6 +1607,9 @@ def undo(lk):
     c, s, new, old = cl()
     if claude_state() != "local":
         print("~/.claude is not a local folder made by the migration; nothing to undo.")
+        return 1
+    if not is_mount(HOME / "Maude"):
+        print("The shared folder ~/Maude is not mounted. Start the sandbox from its Windows shortcut and try again. Nothing changed.")
         return 1
     if not s.is_dir():
         print("The old copy %s is gone (forget-old), so there is no link to go back to. Nothing changed." % s)
@@ -1480,6 +1627,7 @@ def undo(lk):
     link_back(keep)
     step("undone")
     (DEST / RECORD).unlink(missing_ok=True)
+    (DEST / SHAREMAN).unlink(missing_ok=True)
     print("Done. ~/.claude is the link to ~/Maude/.claude again.\nThe local folder is kept at %s." % keep)
     if only:
         print("%d chat(s) exist only there (not on the share):" % len(only))
@@ -1491,6 +1639,36 @@ def undo(lk):
 
 def ask(q):
     return input(q) if sys.stdin.isatty() else ""
+
+
+def forget_check(c, s):
+    """(refusals, deleted locally) for the share folder s. A file of the share that has not changed since the migration was
+    copied and compared then, so the local folder may differ from it. A file that is new or changed on the share after the
+    migration must be in the local folder (same content, or the local file is a longer continuation) or in the backup mirror."""
+    man = jload(DEST / SHAREMAN, None)
+    if not isinstance(man, dict):
+        return ["no record of the share at the migration (%s); the old copy is kept" % SHAREMAN], []
+    mj = jload(DEST / "mirror.json", {}).get("files", {})
+    why, gone = [], []
+    for rel, (k, size, mt, tg) in sorted(scan(s).items()):
+        if k != stat.S_IFREG or rel == LOCAL_MARK:
+            continue
+        e, loc = man.get(rel), c / rel
+        if e and e[:2] == [size, mt]:
+            if not loc.exists():
+                gone.append(rel)
+            continue
+        sha = file_sha(s / rel)
+        m = mj.get(".claude/" + rel, {})
+        if loc.is_file() and not loc.is_symlink():
+            with open(loc, "rb") as f:
+                h = hashlib.sha256(f.read(size)).hexdigest()
+            if h == sha:
+                continue
+        if m.get("sha") == sha and not m.get("gone"):
+            continue
+        why.append("%s (%s since the migration)" % (rel, "new" if not e else "changed"))
+    return why, gone
 
 
 def cmd_forget(a):
@@ -1517,6 +1695,16 @@ def cmd_forget(a):
     if not s.is_dir() or s.is_symlink():
         print("%s is not a folder; nothing to delete." % s)
         return 1
+    why, gone = forget_check(c, s)
+    if why:
+        print("Nothing was deleted. The share copy holds data that is not safe in the local folder or the backup:")
+        for w in why[:20]:
+            print("  " + w)
+        return 1
+    if gone:
+        print("These files are in the old copy but you deleted them in ~/.claude (they are deleted with it):")
+        for w in gone[:20]:
+            print("  " + w)
     print("This deletes %s for good (%d files). If a second sandbox uses the same share and still links to it, that sandbox loses its Claude folder." % (s, len(scan(s))))
     if ask("Delete it? Type yes: ").strip().lower() != "yes":
         print("Nothing deleted.")

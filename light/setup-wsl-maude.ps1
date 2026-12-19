@@ -1120,7 +1120,7 @@ if (-not $NoRestore) {
     if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: restore of saved settings had errors (see above). The sandbox works without them." -ForegroundColor Yellow }
 }
 elseif (Test-Path -LiteralPath (Join-Path $BackupFolder 'claude-local.json')) {
-    Write-Host "The backup says ~/.claude was a local folder. With -NoRestore this sandbox links ~/.claude to the old copy on the shared folder instead. Nothing is lost; run 'maude backup restore' in the sandbox to restore from the backup." -ForegroundColor Yellow
+    Write-Host "The backup says ~/.claude was a local folder. With -NoRestore this sandbox links ~/.claude to the old copy on the shared folder instead. Chats made there are on the shared folder, and the saved history stays in the backup. Run 'maude backup restore' in the sandbox to make ~/.claude local again." -ForegroundColor Yellow
 }
 
 # ── Step 4 (user): Run maude-bootstrap.sh ──

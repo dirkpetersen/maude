@@ -60,9 +60,15 @@ maude backup forget-old        # 14 days later: delete the old copy on the share
 
 The migration only copies. It never changes, moves or deletes anything in `~/Maude/.claude`. If something goes wrong, you still have the link and the old folder. Close all agents and the web UI first. The command stops and names any program that runs or that has a file open there.
 
+A local `~/.claude` is saved as a whole. Only a short list of caches is left out (`cache`, `downloads`, `debug`, `paste-cache`, `shell-snapshots`, `session-env`, `statsig`, `telemetry`, `statusline.sh`, `MAUDE.md`). Commands, agents, rules, hooks, todos and every file that a future Claude version adds are in the backup.
+
+The migration checks the share again right after the swap. If a file there changed in that moment, the link comes back and nothing is lost. It also stores a list of the share files (size, time, hash). `maude backup status` and the daily save tell you when the old copy changed after the migration, for example because a second sandbox or a OneDrive PC writes there. `forget-old` refuses when a share file is new or changed and is not in the local folder or in the backup. It lists files that you deleted on purpose and asks.
+
+If you migrate again after `--undo`, chats of the earlier local period come back from the backup and from the kept `~/.claude.local-<number>` folders. Files that exist are never overwritten.
+
 After `--undo`, the local folder stays next to the link as `~/.claude.local-<number>`. Chats that exist only there are listed with their paths.
 
-A sandbox that was moved is created again as a local folder. Setup restores login, settings and history from the backup. If the backup cannot be read, setup says so in one line and links to the old copy on the shared folder. Nothing is lost.
+A sandbox that was moved is created again as a local folder. Setup restores login, settings and history from the backup. If the backup cannot be read, setup says so in one line and links to the old copy on the shared folder. The saved history stays in the backup. Chats made on the link are kept: `maude backup restore` makes `~/.claude` local again and merges them in. Only `migrate --undo` removes the record that says "local".
 
 ## Limits
 
