@@ -126,6 +126,26 @@ It has these functions:
 The first version starts the existing `maude.exe` and the existing setup scripts.
 The sandbox is optional. Without it, the tray app shows no error.
 
+### Browser bridge
+
+DECIDED: the sandbox can open a web page in the browser of the host, and WSL interop stays off.
+With interop on, an agent could start any Windows program with the rights of the Windows user. Interop is set for
+the whole distro, not per user, and mounting only `System32` does not help (it contains `cmd.exe` and PowerShell).
+
+PROPOSAL, how it works:
+
+- In the sandbox, `wslview` and `xdg-open` are small scripts of Maude. They write the address to a request file in
+  `<share>/.maude/open/`.
+- The tray app reads the file, deletes it and opens the default browser. Nothing is started from the sandbox.
+- The tray app trusts nothing in the file: one address, a length limit, only `http` and `https`, links are not followed,
+  and only a few requests per minute. The address is never passed through a command shell.
+- For a new website the tray app shows its name and asks once, because the page opens with the logins of the user.
+  The sign-in pages of the supported agents and of GitHub open without a question.
+- Addresses of the local network need a yes every time. `localhost` pages of the sandbox (Web UI) are allowed.
+- Without the tray app, the script prints the link. Ctrl+click opens it in Windows Terminal.
+- The same bridge works on macOS with the menu bar program (phase 6).
+- To be tested: the return to `localhost` in the sandbox after a sign-in, for each agent.
+
 DECIDED: after the first version, Rust replaces the PowerShell setup code step by step:
 
 1. Downloads and SHA-256 checks.
