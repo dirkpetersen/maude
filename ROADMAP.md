@@ -45,6 +45,7 @@ DECIDED by the owner: credentials and some settings stay in the sandbox.
   They are not put in the shared folder, not in Windows and not copied to a remote host.
 - The tray app never reads, shows or moves them.
 - Kept per place: the agent, provider and model last used for each project.
+- The Home and Work rules are part of Maude, so they also apply on a remote host. Each host has its own ticks and tags.
 - Shared between Windows and the sandbox, and only these: the Home and Work ticks and the project tags
   (`<share>/.maude/usage.json` and `<share>/.maude/tags.json`).
 - Every other place (Windows, SSH host, EC2) has its own credentials. The user signs in there.
@@ -121,7 +122,12 @@ The proposal should reuse that code. Check what can be shared with the tray app.
 
 ## Phase 3: remote SSH hosts with Astrum
 
-Status: Planned. DECIDED: Maude installs and runs Astrum on every remote host and updates it weekly.
+Status: Planned. DECIDED:
+
+- Maude installs and runs Astrum on every remote host and updates it weekly.
+- Maude runs inside Astrum. The user starts Claude Code, Codex and the other agents from Maude, as in the sandbox.
+- The built-in agent of Astrum is not used by default. Maude does not set it up and gives it no key.
+
 The flow and the update method below are a PROPOSAL.
 
 About Astrum (https://robert-mcdermott.github.io/astrum/):
@@ -138,8 +144,9 @@ PROPOSAL, flow:
 
 1. The tray app takes hosts from `~/.ssh/config`, or a host the user types.
 2. It checks the SSH connection. The normal host key check stays on. It is never switched off.
-3. After a yes from the user, it installs Astrum on the host.
-4. It opens Windows Terminal with `ssh -t <host> ~/.local/bin/astrum`.
+3. After a yes from the user, it installs Astrum and Maude on the host, for that user only.
+4. It opens Windows Terminal with `ssh -t <host> ~/.local/bin/astrum`. The first tab shows Maude (an Astrum layout).
+   After a disconnect, the next connect shows the same tabs and the agents still run.
 
 PROPOSAL, weekly update:
 
@@ -155,8 +162,13 @@ Notes:
 - A weekly automatic update of a 0.x tool from another project can bring breaking changes.
   Keep the previous binary and show the installed version.
 
-Optional: install coding agents (Claude Code, Codex and others) on the host with the installers in `light/lib/`.
-To be checked: which of these installers can run outside WSL. They were written for the Maude sandbox.
+Work needed in Maude for this:
+
+- `light/maude.py` treats every Linux system as the WSL sandbox. A remote host is not a sandbox, so it must be
+  its own platform. Without this, Kiro CLI would start with `--trust-all-tools` there, and the setting that
+  skips all permission prompts of Claude Code would be available.
+- An install script for Maude without the WSL parts (no shared folder, no Windows Terminal, no `mom`).
+- To be checked: which installers in `light/lib/` run outside the Maude sandbox.
 
 ## Phase 4: EC2 instance
 
@@ -196,10 +208,8 @@ These targets are older than this roadmap. None is production-ready.
 
 ## Open questions for the owner
 
-1. Should the remote host use the own agent of Astrum, Claude Code and the other agents inside Astrum, or both?
-2. SSM or SSH for EC2?
-3. May Maude create EC2 instances, or only use existing ones?
-4. Do the Home and Work rules also apply on remote hosts?
-5. Should projects be synced to the remote host, or cloned with git? PROPOSAL: git only.
-6. Weekly update: unattended, or ask first? Current decision: weekly. PROPOSAL: unattended, with the old binary kept.
-7. Which other settings should stay in the sandbox?
+1. SSM or SSH for EC2?
+2. May Maude create EC2 instances, or only use existing ones?
+3. Should projects be synced to the remote host, or cloned with git? PROPOSAL: git only.
+4. Weekly update: unattended, or ask first? Current decision: weekly. PROPOSAL: unattended, with the old binary kept.
+5. Which other settings should stay in the sandbox?
