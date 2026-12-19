@@ -92,8 +92,19 @@ It has these functions:
 - Check for updates. The download is checked with SHA-256.
 - Start at login. This is off by default.
 
-The tray app starts the existing `maude.exe` and the existing setup scripts. It does not replace them.
+The first version starts the existing `maude.exe` and the existing setup scripts.
 The sandbox is optional. Without it, the tray app shows no error.
+
+DECIDED: after the first version, Rust replaces the PowerShell setup code step by step:
+
+1. Downloads and SHA-256 checks.
+2. Import, removal, start and stop of the sandbox (through `wsl.exe`), Windows Terminal profile, shortcut.
+3. The part that needs admin rights (switch WSL on). Only this step asks for admin rights.
+
+The PowerShell scripts stay as a fallback until the Rust version has worked on several PCs.
+The shell scripts that run inside the sandbox stay as they are.
+PROPOSAL: sign the program, and do not add a Windows Defender exclusion. An unsigned program that downloads files,
+asks for admin rights and adds an exclusion is likely to be blocked by virus scanners.
 
 ## Phase 2: SSH agent and GitHub CLI on Windows
 
