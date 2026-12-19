@@ -236,20 +236,25 @@ Done when: Owner PC: remove the sandbox (teardown keeps the backup, A7), run set
 or a small python check that the hook is called only on `linux-sandbox` and never raises (`tests/maude-extract.py` pattern).
 Done when: Owner PC: close an agent, then `maude backup status` shows a new save within a minute; leave a terminal open 25 minutes with a changed file, then the file is in the mirror; the linger test result is written into this plan.
 
-**A6. Migrate `~/.claude` from the link to a local folder (existing sandboxes).** `maude backup migrate`, also offered by `maude update` (asks once, default yes). Steps, each safe to stop:
-1. Preconditions: mount and marker ok; `~/.claude` is a symlink to `~/Maude/.claude`; no agent is running (scan `/proc/*/comm` for claude, codex, agy, grok, kiro-cli, copilot, opencode, crush and the kanna server;
-   refuse if one is found); `flock` held; free disk space is twice the size of `~/Maude/.claude`.
-2. Copy `~/Maude/.claude/.` to `~/.claude.migrating` (not `~/.claude`). Drvfs files show wrong modes: set dirs `0700`, files `0600`, keep `+x` only for files that were `+x`
-   in the list of known scripts (statusline is made again by bootstrap).
-3. Compare file list, sizes and sha256 of the copy with the source. Differ = stop, remove the copy, nothing changed.
-4. Run `save` once and verify it (archive check, mirror manifest). Failure = stop.
-5. Replace the link: `mv ~/.claude ~/.claude.link-old` (the link itself), `mv ~/.claude.migrating ~/.claude`. Two renames; if killed between them, the next run sees
-   `~/.claude.link-old` and no `~/.claude` and finishes step 5 (rule: `.migrating` complete = marker file inside).
-6. Rename `<share>/.claude` to `<share>/.claude.migrated`. Delete only `<share>/.claude.migrated/.credentials.json` after step 4 is verified. The rest (history) stays.
-   `maude backup status` reminds "old copy on the share, remove with `maude backup forget-old` when you are sure". No automatic delete. (Owner decision 2.)
-7. State `restore: done`.
-Rollback: `maude backup migrate --undo` moves `~/.claude` to `~/.claude.local-<UTC>`, puts the link back, renames the share folder back. Works until `forget-old` ran.
-If killed at any step: old link or complete new folder is in place. Never both missing.
+**A6. Migrate `~/.claude` from the link to a local folder (existing sandboxes).** DECIDED by the owner: the migration only copies.
+It never moves, renames, changes or deletes anything in `<share>/.claude`, also not the login file. Reasons: the way back must always work,
+and two sandboxes can use the same share. Commands: `maude backup migrate --check`, `migrate`, `migrate --undo`, `forget-old`.
+1. Check, change nothing: backup enabled and a verified save possible; `~/.claude` is the link to `~/Maude/.claude`; every file readable (OneDrive files that are
+   only in the cloud are read in full or the check fails); free space at least twice the size; no agent or web UI running. `--check` stops here and prints a report.
+2. Copy to a new folder next to the link. Keep file times (Claude Code picks the last session by time). Modes: folders `0700`, files `0600`, scripts keep `+x`.
+3. Compare every file by sha256. Files that changed in the source during the copy are copied again (at most 3 rounds), else stop.
+4. Save, with the new folder as the source of `.claude`, and verify that save.
+5. Last look for running agents and source changes, then swap link and folder in ONE step: `renameat2` with `RENAME_EXCHANGE` (tested on ext4: works).
+   If the system call is missing: two renames, and every start of Maude and of the tool finishes a half swap first.
+6. Check after the swap; on any error swap back.
+A kill at any point leaves either the old link or the complete new folder. A copy that was not finished is thrown away at the next run.
+`--undo`: the link comes back; the local folder is kept aside and its path printed, with the number of sessions that exist only there.
+`forget-old`: offered at the earliest 14 days after the migration, asks, deletes `<share>/.claude` only when no other sandbox uses the share link (ask the user,
+it can not be detected for sure) and the backup is verified.
+A new sandbox after a migration: the backup is newer than the old copy on the share. The backup folder records that `.claude` is local, and setup then makes a
+local folder and restores it from the backup. It must not link to the old copy.
+Rollout (DECIDED): 1. automatic tests with a kill at every step; 2. `--check`; 3. a spare sandbox, the owner's sandbox, some volunteers, started by hand only;
+4. then `maude update` offers it with one question; 5. new sandboxes get a local folder only after that. Steps 4 and 5 are NOT switched on in this round.
 Other code that reads or writes `<share>/.claude`, to change:
 - `light/maude-bootstrap.sh:68-83` (A1); `light/setup-wsl-maude.ps1:974,977` (stop creating `<share>/.claude`; else an old sandbox bootstrap could link an empty folder);
 - `light/maude.py:2634-2638` Rename from Windows: sandbox history is now inside the distro. Use `wsl.exe -d Maude -e` with a fixed `mv` of the encoded name
