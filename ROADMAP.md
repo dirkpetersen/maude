@@ -6,6 +6,7 @@ Items marked PROPOSAL are ideas that are not agreed yet.
 
 Status words: Released, In progress, Planned, Open question.
 This page gives no dates. Phases are in the order of work.
+The detailed steps for the backup and the tray app are in [design/plan.md](design/plan.md).
 
 ## Goal
 
@@ -74,7 +75,7 @@ Work needed for `~/.claude`:
 
 - Today `light/maude-bootstrap.sh` links it to `~/Maude/.claude`. An installed sandbox must move to a local folder once:
   copy, check the copy, replace the link, and only then remove the old login file from the shared folder.
-- `light/maude.py` on Windows reads the chat history of the sandbox through the shared folder. That must change.
+- On Windows, Rename in `light/maude.py` moves the chat history of the sandbox through the shared folder. That must change.
 - The first backup must exist before the old data in the shared folder is removed.
 
 ## Terminal or window
