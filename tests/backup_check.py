@@ -459,7 +459,7 @@ man = {"v": 1, "files": {
 (m.DEST / "mirror.json").write_text(json.dumps(man))
 run("restore", "--part", "mirror")
 got = tree(m.HOME)
-check("mirror restore takes only the good file", ".claude/projects/ok.jsonl" in got and ".claude/projects/tamper.jsonl" not in got
+check("mirror restore takes the good files (a changed one too, with a warning)", ".claude/projects/ok.jsonl" in got and ".claude/projects/tamper.jsonl" in got
       and ".claude/projects/link.jsonl" not in got and ".bashrc" not in got and not (root / "escape").exists() and not os.path.exists("/tmp/mbk-abs-y"))
 
 # 14. modes fixed on restore
@@ -595,12 +595,17 @@ seed()
 run("save", "--quiet")
 new_home_same_dest(root, "home2")
 w(".claude.json", '{"installer": 1}')
-run("restore", "--part", "archive")
+rc, out, err = run("restore", "--part", "archive")
+check("no --new-home: the existing .claude.json stays", json.loads((m.HOME / ".claude.json").read_text()) == {"installer": 1})
+(m.HOME / ".claude.json").unlink()
+w(".claude.json", '{"installer": 1}')
+run("restore", "--part", "archive", "--new-home")
 check("first restore: saved .claude.json wins", json.loads((m.HOME / ".claude.json").read_text()) == {"a": 1})
 check("first restore: the installer's file is moved aside, not deleted", json.loads((m.HOME / ".claude.json.pre-restore").read_text()) == {"installer": 1})
 w(".claude.json", '{"mine": 1}')
-run("restore", "--part", "archive")
-check("later restore: your .claude.json stays", json.loads((m.HOME / ".claude.json").read_text()) == {"mine": 1})
+run("restore", "--part", "archive", "--new-home")
+check("--new-home never overwrites an earlier .pre-restore file", json.loads((m.HOME / ".claude.json.pre-restore").read_text()) == {"installer": 1}
+      and len(list(m.HOME.glob(".claude.json.pre-restore-*"))) == 1)
 
 # 24. mirror: differing history kept aside; a smaller or empty source never loses the saved copy
 root = env()
@@ -617,11 +622,11 @@ run("save", "--quiet")
 (m.HOME / ".codex/history.jsonl").write_text("")
 tick(minutes=10)
 run("save", "--quiet")
-check("empty source: the saved copy is kept aside", any(p.read_text() == "line1\nline2\nline3\n" for p in (m.DEST / "archive").glob("kept-*/mirror/.codex/history.jsonl")))
+check("empty source: the saved copy is kept aside", any(p.read_text() == "line1\nline2\nline3\n" for p in (m.DEST / "aside").glob("*/.codex/history.jsonl")))
 w(".codex/history.jsonl", "line1\nline2\nline3\nline4\n")
 tick(minutes=10)
 run("save", "--quiet")
-check("growing file: no extra kept copy", len(list((m.DEST / "archive").glob("kept-*/mirror/.codex/history.jsonl"))) == 1)
+check("growing file: no extra kept copy", len(list((m.DEST / "aside").glob("*/.codex/history.jsonl"))) == 1)
 
 # 25. snapshot: a database that cannot be opened is an OSError, not a crash; one bad .db does not stop the save
 root = env()
@@ -689,6 +694,157 @@ run("restore", "--part", "archive")
 data_rc = (m.HOME / ".bashrc").read_bytes()
 check("bashrc: bytes kept, block appended once", data_rc.startswith(b"# latin1 \xe9\xff line\n") and data_rc.count(m.KEYCHAIN_BEGIN.encode()) == 1)
 check("bashrc: mode kept, no temp file", oct((m.HOME / ".bashrc").stat().st_mode & 0o777) == "0o640" and not list(m.HOME.glob(".bashrc.tmp*")))
+
+# 30. (second review 1) a kill in the middle of a mirror save, the manifest is written in steps
+root = env()
+for i in range(60):
+    w(".codex/sessions/s%02d.jsonl" % i, "line %d\n" % i)
+_put, cnt = m.put_file, [0]
+def killer(*a, **k):
+    cnt[0] += 1
+    if cnt[0] == 57:
+        raise KeyboardInterrupt
+    return _put(*a, **k)
+m.put_file = killer
+run("save", "--quiet")
+m.put_file = _put
+check("kill in the middle: the manifest already holds the files done so far", len(json.loads((m.DEST / "mirror.json").read_text())["files"]) >= 50)
+# a newer file than its entry (kill after the copy, before the manifest) and a file without an entry
+(m.DEST / "mirror/.codex/sessions/s00.jsonl").write_text("newer line\n")
+(m.DEST / "mirror/.codex/sessions/orphan.jsonl").write_text("no entry\n")
+new_home_same_dest(root, "home2")
+rc, out, err = run("restore", "--part", "mirror")
+check("restore: a file newer than its entry is restored, with a warning", (m.HOME / ".codex/sessions/s00.jsonl").read_text() == "newer line\n" and "did not match" in out)
+check("restore: a file without an entry is restored", (m.HOME / ".codex/sessions/orphan.jsonl").read_text() == "no entry\n")
+check("restore: nothing is dropped", len(list((m.HOME / ".codex/sessions").glob("*.jsonl"))) >= 55)
+# unmanifested files are never deleted by a save
+for q in (m.HOME / ".codex/sessions").glob("s*.jsonl"):
+    q.unlink()
+(m.HOME / ".codex/sessions/orphan.jsonl").unlink()
+tick(days=9)
+run("save", "--quiet", "--force")
+check("save never deletes a mirror file without an entry", (m.DEST / "mirror/.codex/sessions/orphan.jsonl").exists())
+
+# 31. (second review 1) interrupted history restore: pending, no gone marks, no deletion, a save continues it
+root = env()
+seed()
+for i in range(8):
+    w(".codex/sessions/s%d.jsonl" % i, "line %d\n" % i)
+run("save", "--quiet")
+mj = json.loads((m.DEST / "mirror.json").read_text())
+for v in mj["files"].values():
+    v["gone"] = m.now().timestamp() - 30 * 86400   # old gone marks: would be deleted by the next save
+(m.DEST / "mirror.json").write_text(json.dumps(mj))
+new_home_same_dest(root, "home2")
+run("restore", "--part", "archive")
+check("archive restore leaves the history part pending", m.state().get("history") == "pending")
+_rm = m.restore_mirror
+m.restore_mirror = lambda *a, **k: False       # the restore keeps being interrupted
+run("save", "--quiet")
+m.restore_mirror = _rm
+check("pending: no mirror file is deleted", len(list((m.DEST / "mirror/.codex/sessions").glob("*.jsonl"))) == 8)
+check("pending: state stays pending", m.state().get("history") == "pending")
+run("save", "--quiet")
+check("the next save continues the restore", m.state().get("history") == "done" and len(list((m.HOME / ".codex/sessions").glob("*.jsonl"))) == 8)
+
+# 32. (second review 2) no aside by size for a database, one aside per file per day, 30 days
+root = env()
+def mkdb(rows, size):
+    p = m.HOME / ".codex/state_5.sqlite"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.unlink(missing_ok=True)
+    c = sqlite3.connect(p)
+    c.execute("create table t(a)")
+    c.executemany("insert into t values(?)", [("x" * size,)] * rows)
+    c.commit()
+    c.close()
+mkdb(200, 2000)
+run("save", "--quiet")
+for i in range(15):
+    tick(minutes=1)
+    c = sqlite3.connect(m.HOME / ".codex/state_5.sqlite")
+    c.execute("pragma journal_mode=wal")
+    c.execute("update t set a = ? where rowid = 1", ("y" * (1990 + i),))
+    c.commit()
+    (m.HOME / ".codex/state_5.sqlite-wal").exists()
+    run("save", "--quiet")
+    c.close()
+check("database: many saves, no aside folder", not (m.DEST / "aside").exists() and not list((m.DEST / "archive").glob("kept-*")))
+mkdb(5, 100)                                    # reset: much smaller
+run("save", "--quiet")
+run("save", "--quiet")
+check("database reset: the old copy is kept once", len(list((m.DEST / "aside").rglob("state_5.sqlite"))) == 1)
+w(".codex/history.jsonl", "a" * 1000)
+run("save", "--quiet")
+for n in (500, 100, 50):
+    tick(minutes=5)
+    w(".codex/history.jsonl", "b" * n)
+    run("save", "--quiet")
+check("a smaller file: one aside per file per day", len(list((m.DEST / "aside").rglob("history.jsonl"))) == 1)
+tick(days=31)
+run("save", "--quiet")
+check("asides of a shrink are removed after 30 days", not list((m.DEST / "aside").rglob("*.*")))
+
+# 33. (second review 3) leftovers of a killed run
+root = env()
+seed()
+(m.STATE / "maude-spool-ab12cd34").mkdir()
+(m.STATE / "maude-spool-ab12cd34/0").write_text("secret")
+(m.STATE / "maude-snap-ab12cd34").mkdir()
+(m.STATE / "maude-other").mkdir()
+(m.DEST / ".tmp").mkdir()
+(m.DEST / ".tmp/x.tmp-5").write_text("half")
+run("save", "--quiet")
+check("stale spool and temp files are removed after the lock", not (m.STATE / "maude-spool-ab12cd34").exists() and not (m.STATE / "maude-snap-ab12cd34").exists()
+      and not (m.DEST / ".tmp/x.tmp-5").exists())
+check("a folder that does not match the pattern stays", (m.STATE / "maude-other").exists())
+sp = m.STATE / "sp"
+sp.mkdir()
+w("f", "data")
+check("spool files are 0600", (m.spool(m.HOME / "f", sp, 0), oct((sp / "0").stat().st_mode & 0o777))[1] == "0o600")
+
+# 34. (second review 4) a login database over 20 MB is saved, (6) leftover temp files are not saved
+root = env()
+seed()
+p = m.HOME / ".local/share/kiro-cli/data.sqlite3"
+p.parent.mkdir(parents=True)
+c = sqlite3.connect(p)
+c.execute("create table t(a)")
+c.execute("insert into t values(?)", (os.urandom(22 << 20),))
+c.commit()
+c.close()
+w(".codex/auth.json.tmp-1234", "half")
+rc, out, err = run("save", "--quiet")
+names = tarfile.open(m.DEST / "archive" / m.archives()[0][1]["tar"]).getnames()
+check("a 22 MB login database is in the archive", ".local/share/kiro-cli/data.sqlite3" in names)
+check("leftover *.tmp-<pid> files are not saved", ".codex/auth.json.tmp-1234" not in names)
+
+# 35. (second review 7) parent folders made by restore
+root = env()
+seed()
+w(".maude/settings.json", "{}")
+run("save", "--quiet")
+new_home_same_dest(root, "home2")
+run("restore", "--part", "archive")
+check("restore: .maude folder is 0700", oct((m.HOME / ".maude").stat().st_mode & 0o777) == "0o700")
+
+# 36. (second review) bounded size over 200 saves with a changing WAL database
+root = env()
+seed()
+mkdb(300, 2000)
+sizes = {}
+for i in range(200):
+    tick(minutes=7)
+    c = sqlite3.connect(m.HOME / ".codex/state_5.sqlite")
+    c.execute("pragma journal_mode=wal")
+    c.execute("update t set a = ? where rowid = ?", ("z" * (1500 + i % 400), i % 300 + 1))
+    c.commit()
+    w(".codex/sessions/s.jsonl", "x" * (1000 + i))
+    run("save", "--quiet")
+    c.close()
+    if i in (30, 199):
+        sizes[i] = sum(q.stat().st_size for q in m.DEST.rglob("*") if q.is_file())
+check("200 saves: the backup stays bounded", sizes[199] < sizes[30] * 1.5 and not (m.DEST / "aside").exists())
 
 for r in ROOTS:
     shutil.rmtree(r, ignore_errors=True)

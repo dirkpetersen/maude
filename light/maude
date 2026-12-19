@@ -919,12 +919,11 @@ update_all() {
     fi
     echo ""
 
-    # Backup: one save (best effort, time limited). Not enabled = at most one hint a day, no change.
-    if [[ -f "$MAUDE_BACKUP_PY" ]]; then
-        _bk_on=0; [[ -f /mnt/maude-backup/.maude-backup-root ]] && _bk_on=1
-        [[ $_bk_on == 1 ]] && echo -e "${BOLD}Saving the sandbox settings (backup)...${NC}"
-        timeout -k 5 90 python3 "$MAUDE_BACKUP_PY" save --budget 40 --hint </dev/null || echo -e "${YELLOW}  backup save did not finish (see: maude backup status)${NC}"
-        [[ $_bk_on == 1 ]] && echo ""
+    # Backup: one save (best effort, time limited). Not enabled = no output at all.
+    if [[ -f "$MAUDE_BACKUP_PY" && -f /mnt/maude-backup/.maude-backup-root ]]; then
+        echo -e "${BOLD}Saving the sandbox settings (backup)...${NC}"
+        timeout -k 5 90 python3 "$MAUDE_BACKUP_PY" save --budget 40 </dev/null || echo -e "${YELLOW}  backup save did not finish (see: maude backup status)${NC}"
+        echo ""
     fi
 
     echo -e "${BOLD}Refreshing the login welcome (welcome.sh)...${NC}"

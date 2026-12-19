@@ -17,6 +17,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -96,8 +97,26 @@ def listed(r):
     return any(r == x or r.startswith(x + "/") for x in A + M)
 
 
+TMP_RE = re.compile(r".*\.tmp-\d+")
+
+
 def keep(n):
-    return n not in SKIP_NAMES and not n.endswith(SKIP_END) and not n.startswith(SKIP_START)
+    return n not in SKIP_NAMES and not n.endswith(SKIP_END) and not n.startswith(SKIP_START) and not TMP_RE.fullmatch(n)
+
+
+def tmp_of(p):
+    """Temp name for an atomic write. Below the backup folder all temp files live in DEST/.tmp (one folder to clean)."""
+    d = DEST / ".tmp" if DEST in Path(p).parents else Path(p).parent
+    d.mkdir(parents=True, exist_ok=True)
+    return d / (Path(p).name + ".tmp-%d" % os.getpid())
+
+
+def clean():
+    """After the lock: remove what a killed run left. Only this tool's own names: spool and snapshot folders in STATE, DEST/.tmp."""
+    for d in STATE.glob("maude-*-*"):
+        if re.fullmatch(r"maude-(spool|snap)-\w{8}", d.name) and d.is_dir():
+            shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree(DEST / ".tmp", ignore_errors=True)
 
 
 def inside_home(p):
@@ -151,7 +170,7 @@ def snapshot(p):
     if not is_db(p.name):
         yield p
         return
-    d = Path(tempfile.mkdtemp(dir=STATE))
+    d = Path(tempfile.mkdtemp(prefix="maude-snap-", dir=STATE))
     try:
         s = t = None
         try:
@@ -188,6 +207,24 @@ def keep_aside(src, rel=None):
     shutil.copy2(src, dst)
 
 
+def shrink_aside(old, rel, new_size, db):
+    """The saved copy is about to be replaced by a smaller one: keep it in aside/<day>/ (one per file per day,
+    removed after 30 days). A database is only kept when it lost more than half (its WAL makes it vary a little)."""
+    if not old.is_file() or (new_size * 2 >= old.stat().st_size if db else new_size >= old.stat().st_size):
+        return
+    dst = DEST / "aside" / now().strftime("%Y%m%d") / rel
+    if not dst.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(old, dst)
+
+
+def expire_aside():
+    cut = (now() - datetime.timedelta(days=30)).strftime("%Y%m%d")
+    for d in (DEST / "aside").glob("[0-9]" * 8):
+        if d.name < cut:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def file_sha(p):
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -206,7 +243,7 @@ def jload(p, default):
 def jsave(p, obj):
     p = Path(p)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(p.name + ".tmp-%d" % os.getpid())
+    tmp = tmp_of(p)
     try:
         tmp.write_text(json.dumps(obj))
         os.replace(tmp, p)
@@ -258,13 +295,13 @@ def retain():
     return len(keep & set(range(len(a))))
 
 
-def spool(src, sp, n):
-    """Copy a file into the spool folder as a stream, hashing as it goes. Returns (path, sha256, size). Over MAX_A_FILE: OSError."""
+def spool(src, sp, n, cap=MAX_A_FILE):
+    """Copy a file into the spool folder (0600) as a stream, hashing as it goes. Returns (path, sha256, size). Over cap: OSError."""
     dst, h, size = sp / str(n), hashlib.sha256(), 0
-    with open(src, "rb") as f, open(dst, "wb") as o:
+    with open(src, "rb") as f, os.fdopen(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as o:
         for c in iter(lambda: f.read(1 << 20), b""):
             size += len(c)
-            if size > MAX_A_FILE:
+            if cap and size > cap:
                 raise OSError("over 20 MB")
             h.update(c)
             o.write(c)
@@ -293,7 +330,7 @@ def collect(prev, sp):
             else:
                 try:
                     with snapshot(HOME / r) as src:
-                        data[r], sha, size = spool(src, sp, len(data))
+                        data[r], sha, size = spool(src, sp, len(data), 0 if is_db(r) else MAX_A_FILE)   # a login database has no cap
                     if r == ".claude.json":
                         json.loads(data[r].read_bytes())
                 except (OSError, ValueError):
@@ -303,7 +340,7 @@ def collect(prev, sp):
                         prev_tar = prev_tar or tarfile.open(prev["__tar__"])
                         try:
                             data[r] = sp / str(len(data))
-                            with open(data[r], "wb") as o:
+                            with os.fdopen(os.open(data[r], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as o:
                                 shutil.copyfileobj(prev_tar.extractfile(r), o)
                             members[r] = dict(old)
                             problems.append("unreadable, kept from the last archive: " + r)
@@ -338,8 +375,7 @@ def write_archive(members, data, seq):
         n += 1
         base = "settings-%s-%d" % (ts, n)
     tar_p, man_p = d / (base + ".tar.gz"), d / (base + ".json")
-    tmp = d / (base + ".tar.gz.tmp-%d" % os.getpid())
-    mtmp = d / (base + ".json.tmp-%d" % os.getpid())
+    tmp, mtmp = tmp_of(tar_p), tmp_of(man_p)
     try:
         with tarfile.open(tmp, "w:gz") as t:
             for name, i in members.items():
@@ -425,10 +461,10 @@ def mirror_sources():
 def put_file(dest, chunks_src, mode, want_sha=None):
     """Write via a temp file in the same folder, then replace. Returns (sha256, size)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".tmp-%d" % os.getpid())
+    tmp = tmp_of(dest)
     h, n = hashlib.sha256(), 0
     try:
-        with open(chunks_src, "rb") as s, open(tmp, "wb") as o:
+        with open(chunks_src, "rb") as s, os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as o:
             for c in iter(lambda: s.read(1 << 20), b""):
                 h.update(c)
                 n += len(c)
@@ -459,7 +495,7 @@ def mirror_sync(deadline, force, st, problems):
     if len(live) >= 20 and len(lost) * 2 > len(live) and not force:
         st["warning"] = "mirror: %d of %d saved history files are gone from the sandbox; nothing changed (save --force accepts)" % (len(lost), len(live))
         return None
-    t, dirty, partial, nowt = 0, False, False, now().timestamp()
+    t, dirty, partial, nowt, flushed = 0, False, False, now().timestamp(), time.monotonic()
     for r in sorted(src):
         e, s = files.get(r), sig(HOME / r, src[r])
         if e and not e.get("gone") and e.get("sig") == s:
@@ -469,8 +505,8 @@ def mirror_sync(deadline, force, st, problems):
             break
         try:
             old = DEST / "mirror" / r
-            if e and not e.get("gone") and src[r].st_size < e.get("size", 0) and old.is_file():
-                keep_aside(old, r)            # history only grows: a smaller or empty file must not lose the saved copy
+            if e and not e.get("gone"):
+                shrink_aside(old, r, src[r].st_size, is_db(old.name))   # history only grows: keep the old copy of a smaller file
             with snapshot(HOME / r) as p:
                 h, n = put_file(old, p, stat.S_IMODE(src[r].st_mode))
         except OSError:
@@ -478,9 +514,13 @@ def mirror_sync(deadline, force, st, problems):
             continue
         files[r] = {"sig": s, "size": n, "sha": h, "mode": stat.S_IMODE(src[r].st_mode), "gone": None}
         t, dirty = t + 1, True
+        if t % 50 == 0 or time.monotonic() - flushed > 5:     # a kill must not leave newer files than the manifest knows
+            jsave(mp, man)
+            flushed = time.monotonic()
     for r in lost:
         if not files[r].get("gone"):
             files[r]["gone"], dirty = nowt, True
+    expire_aside()
     if not st.get("warning"):                 # delete a copy only 7 days after it vanished, and never while a warning is open
         for r in [r for r, v in files.items() if v.get("gone") and nowt - v["gone"] > KEEP_GONE_DAYS * 86400]:
             (DEST / "mirror" / r).unlink(missing_ok=True)
@@ -537,7 +577,12 @@ def cmd_save(a):
             st["restore"] = "fresh"
     arch = archives()
     prev = dict(arch[0][1]["members"], __tar__=str(DEST / "archive" / arch[0][1]["tar"])) if arch else {}
-    sp = Path(tempfile.mkdtemp(dir=STATE))
+    clean()
+    if st.get("history") == "pending":    # an interrupted history restore: continue it first; no gone marks or deletions until it is done
+        if restore_mirror(False, time.monotonic() + a.budget):
+            st["history"] = "done"
+        save_state(st)
+    sp = Path(tempfile.mkdtemp(prefix="maude-spool-", dir=STATE))
     try:
         members, data, problems, link = collect(prev, sp)
         return save_rest(a, st, arch, members, data, problems, link)
@@ -557,7 +602,7 @@ def save_rest(a, st, arch, members, data, problems, link):
         write_archive(members, data, max([x[1].get("seq", 0) for x in arch] or [0]) + 1)
         retain()
         result.append("archive %d files" % nf)
-    r = mirror_sync(time.monotonic() + a.budget, a.force, st, problems)   # the mirror has its own time
+    r = None if st.get("history") == "pending" else mirror_sync(time.monotonic() + a.budget, a.force, st, problems)   # own time
     if r:
         result.append("history +%d files%s" % (r[0], " (partial, the rest next time)" if r[1] else ""))
     st.update(last=int(time.time()), problems=problems, link=link)
@@ -593,10 +638,15 @@ def final_mode(r, is_dir, mode):
     return (mode & 0o755) | (0o700 if is_dir else 0o600)
 
 
-def target(r):
-    """HOME/r for a checked name, or raise when a parent leads out of the home."""
+def target(r, modes=None):
+    """HOME/r for a checked name, or raise when a parent leads out of the home. Missing parent folders get the saved
+    mode, else 0700 (every listed path is below a dot folder)."""
     p = HOME / r
-    p.parent.mkdir(parents=True, exist_ok=True)
+    for q in reversed(list(Path(r).parents)[:-1]):
+        d = HOME / q
+        if not d.exists() and inside_home(d.parent):
+            d.mkdir()
+            d.chmod((modes or {}).get(q.as_posix(), {}).get("mode", 0o700))
     if not inside_home(p.parent):
         raise ValueError("parent outside home")
     return p
@@ -650,10 +700,10 @@ def write_bashrc(block):
         tmp.unlink(missing_ok=True)
 
 
-def restore_archive(force, first=False):
+def restore_archive(force, new_home=False):
     """Newest archive that passes every check goes into HOME. Existing files stay unless force; a differing one
-    keeps the saved version in archive/kept-<UTC>/ (the archive is rotated, that folder never). On the very first
-    restore the saved ~/.claude.json wins over one an installer made (the installer's file is moved aside)."""
+    keeps the saved version in archive/kept-<UTC>/ (the archive is rotated, that folder never). On a new-home restore
+    (--new-home, only setup passes it) the saved ~/.claude.json wins over one an installer made (the installer's file is moved aside, an earlier aside file is never overwritten)."""
     arch = archives()
     if not arch:
         return None
@@ -669,7 +719,7 @@ def restore_archive(force, first=False):
         with tarfile.open(DEST / "archive" / j["tar"]) as t:
             for ti in t:
                 try:
-                    p = target(ti.name)
+                    p = target(ti.name, j["members"])
                     exists = os.path.lexists(p)
                     force_here = force and not (shared and ti.name.startswith(".claude/"))  # files on the share are never overwritten
                     if ti.isdir():
@@ -677,8 +727,9 @@ def restore_archive(force, first=False):
                         if not exists:
                             os.chmod(p, final_mode(ti.name, True, ti.mode))
                         continue
-                    if exists and ti.isreg() and first and ti.name == ".claude.json" and file_sha(p) != j["members"][ti.name].get("sha"):
-                        os.replace(p, p.with_name(".claude.json.pre-restore"))
+                    if exists and ti.isreg() and new_home and ti.name == ".claude.json" and file_sha(p) != j["members"][ti.name].get("sha"):
+                        aside = p.with_name(".claude.json.pre-restore")
+                        os.replace(p, aside if not os.path.lexists(aside) else p.with_name(aside.name + "-%d" % time.time()))
                         exists = False
                     if exists and not force_here:
                         kept += 1
@@ -715,15 +766,37 @@ def restore_archive(force, first=False):
     return False
 
 
-def restore_mirror(force):
+def has_mirror():
+    return (DEST / "mirror.json").exists() or (DEST / "mirror").is_dir()
+
+
+def mirror_files():
+    """The manifest entries plus files that lie in the mirror folder without an entry (a kill before the manifest write)."""
+    files = dict(jload(DEST / "mirror.json", {}).get("files", {}))
+    base = DEST / "mirror"
+    for d, _, fs in os.walk(base):
+        for f in fs:
+            r = (Path(d) / f).relative_to(base).as_posix()
+            if r not in files and not TMP_RE.fullmatch(f):
+                files[r] = {}
+    return files
+
+
+def restore_mirror(force, deadline=None):
     """Copy saved history back. A file the user already has is kept; when it differs, the saved copy goes to
-    archive/kept-<UTC>/mirror/. Gone marks are ignored: a file deleted in the last 7 days is still restored."""
-    files = jload(DEST / "mirror.json", {}).get("files", {})
+    archive/kept-<UTC>/mirror/. Gone marks are ignored: a file deleted in the last 7 days is still restored. A saved
+    file whose checksum does not match its entry (a kill during a save) is restored anyway, with a warning. Returns
+    True when every file was handled (False = the time ran out; state history stays pending)."""
+    files = mirror_files()
     done = kept = errs = 0
-    differ = []
+    differ, odd = [], []
+    complete = True
     for r, v in sorted(files.items()):
         if not isinstance(v, dict):
             continue
+        if deadline and time.monotonic() > deadline:
+            complete = False
+            break
         try:
             if os.path.isabs(r) or ".." in r.split("/") or os.path.normpath(r) != r or not listed(r):
                 raise ValueError("path not allowed")
@@ -731,21 +804,29 @@ def restore_mirror(force):
             if not stat.S_ISREG(src.lstat().st_mode):
                 raise ValueError("not a file")
             p = target(r)
+            want = v.get("sha")
+            if want and file_sha(src) != want:
+                older = [k for k in (DEST / "archive").glob("kept-*/mirror/" + r) if file_sha(k) == want]
+                odd.append(r + (" (an older copy is in %s)" % older[0].parent.parent.parent.name if older else ""))
+                want = None                   # the file is newer than its entry: restore what is there
             if os.path.lexists(p) and not force:
                 kept += 1
-                if p.is_symlink() or not p.is_file() or p.stat().st_size != v.get("size") or file_sha(p) != v.get("sha"):
+                if p.is_symlink() or not p.is_file() or file_sha(p) != file_sha(src):
                     keep_aside(src, r)
                     differ.append(r)
                 continue
-            put_file(p, src, final_mode(r, False, int(v.get("mode", 0o600))), v.get("sha"))
+            put_file(p, src, final_mode(r, False, int(v.get("mode", 0o600))), want)
             done += 1
         except (OSError, ValueError, TypeError):
             errs += 1
         if (done + errs) % 500 == 0 and done + errs:
             print("  history: %d files..." % (done + errs), flush=True)
     print("Restored %d history files (%d existing kept, %d errors)." % (done, kept, errs))
+    if odd:
+        print("Warning: %d saved file(s) did not match their checksum (a save was interrupted); restored as they are: %s" % (len(odd), ", ".join(odd[:10]) + (" ..." if len(odd) > 10 else "")))
     if differ:
         print("Kept your own version of %d history file(s): %s\nThe saved versions are in %s" % (len(differ), ", ".join(differ[:20]) + (" ..." if len(differ) > 20 else ""), kept_dir() / "mirror"))
+    return complete
 
 
 def cmd_restore(a):
@@ -755,6 +836,7 @@ def cmd_restore(a):
     lk = lock()
     if lk is None:
         return 0
+    clean()
     if a.list:
         for m, j in archives():
             f, b = counts(j["members"])
@@ -763,17 +845,22 @@ def cmd_restore(a):
     st = state()
     ok = True
     if a.part in ("archive", "all"):
-        r = restore_archive(a.force, "restore" not in st)
+        r = restore_archive(a.force, a.new_home)
         if r is None:
             print("The backup has no saved settings: nothing to restore.")
             st["restore"] = "fresh"
         elif r:
             st["restore"] = "done"
+            if has_mirror():
+                st["history"] = "pending"     # no gone marks or deletions until the history is back
         else:
             ok = False
-    if a.part in ("mirror", "all") and (DEST / "mirror.json").exists():
-        restore_mirror(a.force)
-        st["restore"] = "done"
+        save_state(st)
+    if a.part in ("mirror", "all") and has_mirror():
+        st["restore"], st["history"] = "done", "pending"
+        save_state(st)
+        if restore_mirror(a.force):
+            st["history"] = "done"
     save_state(st)
     return 0 if ok else 1
 
@@ -826,6 +913,7 @@ def main(argv=None):
     r.add_argument("--part", choices=("archive", "mirror", "all"), default="all")
     r.add_argument("--force", action="store_true")
     r.add_argument("--list", action="store_true")
+    r.add_argument("--new-home", action="store_true")
     t = sub.add_parser("status")
     t.add_argument("--verbose", action="store_true")
     a = ap.parse_args(argv)

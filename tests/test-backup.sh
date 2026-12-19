@@ -148,7 +148,9 @@ assert_contains "timer service needs the marker file" "ConditionPathExists=/mnt/
 assert_contains "setup pipes the backup folder as base64" "ToBase64String([Text.Encoding]::UTF8.GetBytes(\$BackupFolder))" "$(cat "$L/setup-wsl-maude.ps1")"
 assert_eq "setup passes no user name in the restore command" "0" "$(grep -c 'maude-backup.py restore' "$L/setup-wsl-maude.ps1" | grep -c 'DefaultUser' || true)"
 assert_contains "root-bootstrap reads the base64 file" "--b64" "$(cat "$L/root-bootstrap.sh")"
-assert_contains "maude update prints the backup heading only with the marker" '_bk_on=1' "$(cat "$L/maude")"
+assert_contains "maude update runs the backup only with the marker" 'maude-backup/.maude-backup-root ]]; then' "$(cat "$L/maude")"
+assert_contains "setup passes --new-home to the archive restore" "archive --new-home" "$(cat "$L/setup-wsl-maude.ps1")"
+assert_eq "maude update has no hint for users without backup" "0" "$(grep -c 'save --budget 40 --hint' "$L/maude")"
 
 suite_header "backup: hook after an agent closes (A5)"
 HK=("$REPO/tests/maude-extract.py" "$L/maude.py")
@@ -192,7 +194,21 @@ killed = []
 os.killpg = lambda pid, sig: killed.append(pid)
 o = quiet(backup_after_agent, K)
 ("killed" if killed else "no") + " " + ("skipped" if "skipped" in o else "")')"
+assert_eq "exit code 0 with a warning line: the line is shown" "1" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x")
+class W(P):
+    def communicate(self, timeout=None): return (None, "Backup: 1 file(s) had a problem; see x.\n")
+len([l for l in quiet(backup_after_agent, W).splitlines() if "had a problem" in l])')"
 assert_eq "hook is wired into open_project" "1" "$(grep -c '^            backup_after_agent()' "$L/maude.py")"
 assert_eq "maude has the backup command" "1" "$(grep -c '^    backup)' "$L/maude")"
+
+suite_header "backup: SIGKILL at random moments (30 kills)"
+out=$(python3 -I "$REPO/tests/backup_kill.py" "$L/maude-backup.py" 30 2>&1) && rc=0 || rc=$?
+while IFS= read -r line; do
+    case "$line" in
+        *"  PASS "*) PASS=$((PASS+1)); echo "$line" ;;
+        *"  FAIL "*) FAIL=$((FAIL+1)); echo "$line" ;;
+    esac
+done <<< "$out"
+if [[ $rc -ne 0 ]] && ! grep -q "  FAIL " <<< "$out"; then FAIL=$((FAIL+1)); echo "  FAIL backup_kill.py crashed"; echo "$out" | tail -15; fi
 
 suite_summary

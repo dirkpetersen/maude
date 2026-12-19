@@ -3795,8 +3795,8 @@ def backup_after_agent(popen=subprocess.Popen) -> None:
         p = popen([sys.executable, str(BACKUP_TOOL), "save", "--budget", "20", "--quiet"], stdin=subprocess.DEVNULL,
                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
         _, err = p.communicate(timeout=40)
-        if p.returncode:
-            line = (err or "").strip().splitlines()
+        line = (err or "").strip().splitlines()
+        if line or p.returncode:               # a warning also shows when the exit code is 0
             print("\033[33m" + (line[0] if line else "Backup did not finish (maude backup status)")[:200] + "\033[0m")
     except BaseException as e:  # never break the normal start; Ctrl+C or a timeout skips the save
         if p is not None:

@@ -1116,7 +1116,7 @@ wsl --terminate $DistroName
 $backupCmd = 'python3 $HOME/.local/bin/maude-backup.py restore --part'
 if (-not $NoRestore) {
     Write-Host "Restoring saved settings (if any)..." -ForegroundColor Gray
-    wsl -d $DistroName -u $DefaultUser -- bash -c "$backupCmd archive"
+    wsl -d $DistroName -u $DefaultUser -- bash -c "$backupCmd archive --new-home"
     if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: restore of saved settings had errors (see above). The sandbox works without them." -ForegroundColor Yellow }
 }
 
