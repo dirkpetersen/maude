@@ -39,25 +39,42 @@ The last two rows do not exist yet.
 
 ## What stays where
 
-DECIDED by the owner: credentials and some settings stay in the sandbox.
+DECIDED by the owner:
 
-- API keys, logins and the credentials file of the sandbox stay inside the sandbox.
-  They are not put in the shared folder, not in Windows and not copied to a remote host.
-- The tray app never reads, shows or moves them.
+- Keys, logins and settings stay in the normal dotfolders, with the defaults of each agent.
+  No database and no special password store.
+- The dotfolders of the sandbox are backed up to the host, so the sandbox can be deleted and created again quickly.
+  This replaces the older rule that credentials never leave the sandbox.
+- `~/.claude` is no longer a link to the shared folder. It is a normal folder in the sandbox and part of the backup.
+- A remote host (SSH, EC2) gets nothing from this backup. The user signs in there. On EC2, the instance role is used.
 - Kept per place: the agent, provider and model last used for each project.
 - The Home and Work rules are part of Maude, so they also apply on a remote host. Each host has its own ticks and tags.
-- Shared between Windows and the sandbox, and only these: the Home and Work ticks and the project tags
+- Shared live between the host and the sandbox: the projects, and the Home and Work ticks and project tags
   (`<share>/.maude/usage.json` and `<share>/.maude/tags.json`).
-- Every other place (Windows, SSH host, EC2) has its own credentials. The user signs in there.
-  On EC2, the instance role is used.
 
-Present code, one exception to this rule: `~/.claude` in the sandbox is a link to `~/Maude/.claude`
-(`light/maude-bootstrap.sh`), and that folder is the shared folder on the Windows host.
-Claude Code writes its own sign-in file `~/.claude/.credentials.json` in that folder.
-So today a Claude sign-in made in the sandbox is stored in the shared folder, on the Windows disk.
-Nothing in the repo moves or excludes that file. The keys and the clauderc of Maude
-(`~/.maude/keys/`, `~/.azure/clauderc`) are in the sandbox home, not in the shared folder.
-Status: Open question. Moving the Claude sign-in out of the shared folder needs a change in Maude Light.
+### Backup of the dotfolders
+
+Status: Planned. The details are a PROPOSAL.
+
+- Why not links: some agents keep SQLite files, and these are not reliable on a linked Windows folder.
+- What: a fixed list, without programs and caches. Agents (`~/.claude`, `~/.claude.json`, Codex, Grok, Kiro, OpenCode,
+  Gemini and others), keys and settings (`~/.maude`, `~/.azure`, `~/.aws`), Git and SSH (`~/.gitconfig`, `~/.ssh`,
+  `~/.gnupg`). To be checked: the exact folders of each agent.
+- Where: a folder of its own on the local disk, `%LOCALAPPDATA%\Maude\Home` on Windows. Never in OneDrive or iCloud,
+  and not in the shared folder.
+- How, two parts. Logins and settings: one small archive that keeps the Linux file permissions, last three kept.
+  Chat history: can be more than 1 GB, so only changed files are copied. SQLite files are saved with the backup
+  function of SQLite.
+- When: after an agent closes, every 10 minutes when something changed, and before Maude stops or removes the sandbox.
+- Restore: during setup, before the agents are installed.
+- Limit: programs that run under the same host account can read the backup.
+
+Work needed for `~/.claude`:
+
+- Today `light/maude-bootstrap.sh` links it to `~/Maude/.claude`. An installed sandbox must move to a local folder once:
+  copy, check the copy, replace the link, and only then remove the old login file from the shared folder.
+- `light/maude.py` on Windows reads the chat history of the sandbox through the shared folder. That must change.
+- The first backup must exist before the old data in the shared folder is removed.
 
 ## Terminal or window
 
@@ -231,11 +248,30 @@ DECIDED: Rust. PROPOSAL: the look of the Go sample is the model (logo, highlight
 PROPOSAL: Maude stays in Python for now. Parts move to Rust when the tray app or a remote host needs them.
 The behavior tests are written before the code. A second agent reviews every change.
 
+## Phase 6: sandbox on macOS
+
+Status: Planned. DECIDED: this is in scope, with Lima (https://lima-vm.io). It can start after phase 1.
+The details are a PROPOSAL.
+
+Lima runs a Linux virtual machine with the virtualization of macOS 13.5 or later, on Apple and Intel Macs.
+License Apache-2.0. It has a template for Ubuntu 26.04.
+
+- Maude downloads a fixed Lima version and checks it with SHA-256.
+- It creates a machine `maude` from a template of Maude: Ubuntu 26.04, only `~/Maude` of the Mac is mounted.
+- The template must turn off two defaults of the Lima Ubuntu setup: the read-only mount of the whole Mac home folder,
+  and full admin rights (sudo without a password) for the Linux user. Agent forwarding stays off.
+- The setup scripts in `light/` run inside. The parts only for WSL must be separated first.
+- Setup writes a marker file that says what kind of place it is. Maude uses it to tell a sandbox from a remote host.
+- The dotfolders use the same backup as on Windows, in a local folder outside iCloud.
+- Memory: 4 GB as a start.
+- The menu bar program can share the Rust code of the tray app. It needs signing and approval by Apple.
+- Not tried yet. A Mac is needed for the tests.
+
 ## Long-term targets from the project plan
 
 These targets are older than this roadmap. None is production-ready.
 
-- macOS: a native path exists in the code (see `docs/macos.md`). It is not production-ready.
+- macOS without a sandbox: a native path exists in the code (see `docs/macos.md`). It is not production-ready.
 - Linux VM sandboxes: VMware and KVM images built with Packer.
 - Proxmox appliance: lower priority.
 - Full multi-user appliance: Ubuntu with web-term, appmotel and Traefik. It is alpha.
@@ -246,4 +282,4 @@ These targets are older than this roadmap. None is production-ready.
 2. May Maude create EC2 instances, or only use existing ones?
 3. Should projects be synced to the remote host, or cloned with git? PROPOSAL: git only.
 4. Weekly update: unattended, or ask first? Current decision: weekly. PROPOSAL: unattended, with the old binary kept.
-5. Which other settings should stay in the sandbox?
+5. Should the backup contain `~/.ssh` and `~/.gnupg`? PROPOSAL: yes.
