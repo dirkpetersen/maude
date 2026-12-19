@@ -59,6 +59,19 @@ Nothing in the repo moves or excludes that file. The keys and the clauderc of Ma
 (`~/.maude/keys/`, `~/.azure/clauderc`) are in the sandbox home, not in the shared folder.
 Status: Open question. Moving the Claude sign-in out of the shared folder needs a change in Maude Light.
 
+## Terminal or window
+
+DECIDED: the project list stays in the terminal. It looks and works the same on Windows, in the sandbox and on a
+remote host (SSH, EC2). The window of the tray app has no project list.
+
+PROPOSAL for the settings:
+
+- Terminal, in each place: agent, provider and model, API keys and logins.
+- Window, Windows only: set up, remove, start and stop the sandbox, shared folder, start at login, updates,
+  SSH keys, GitHub login, the list of remote hosts.
+- Both: the Home and Work ticks. The file is already shared between Windows and the sandbox.
+- For keys, the window has only a button that opens the settings in the terminal.
+
 ## Phase 0: release the test-branch work to main
 
 Status: In progress
