@@ -65,21 +65,59 @@ bun install -g kanna-code@0.88.0
 declare -F ensure_tool_symlinks >/dev/null && ensure_tool_symlinks
 echo "Tool symlinks updated in ~/.local/bin"
 
-# ── Symlink ~/.claude → ~/Maude/.claude (settings stored on host) ────
-# The drvfs mount is now active (WSL was restarted between step 5 and 6).
-# .claude and Projects dirs were pre-created on Windows by setup-wsl-maude.ps1.
-if [[ -d "$HOME/Maude/.claude" ]]; then
-    if [[ -d "$HOME/.claude" ]] && [[ ! -L "$HOME/.claude" ]]; then
-        rm -rf "$HOME/.claude"
+# ── ~/.claude: link to the share, or a real local folder ─────────────
+# Never rm -rf ~/.claude (a real folder can hold restored logins). The link to ~/Maude/.claude stays for an
+# existing sandbox. A new sandbox gets a real folder when the backup mount is active (the backup holds it).
+# An old share .claude with content is never dropped: with no backup archive the link is kept (the content
+# stays in use); with an archive the real folder is used and one line says where the old copy is.
+bk_active() { mountpoint -q /mnt/maude-backup 2>/dev/null && [[ -f /mnt/maude-backup/.maude-backup-root ]]; }
+bk_archive() { compgen -G "/mnt/maude-backup/archive/settings-*.json" >/dev/null; }
+setup_claude_dir() {
+    local c="$HOME/.claude" s="$HOME/Maude/.claude" full=0 link=0
+    [[ -d "$s" && -n "$(ls -A "$s" 2>/dev/null)" ]] && full=1
+    [[ -L "$c" ]] && return 0
+    if [[ -d "$s" ]]; then
+        if [[ $full == 1 ]]; then { bk_active && bk_archive; } || link=1; else bk_active || link=1; fi
     fi
-    if [[ ! -L "$HOME/.claude" ]]; then
-        ln -sfn "$HOME/Maude/.claude" "$HOME/.claude"
+    if [[ $link == 1 ]]; then
+        # move a real folder aside (installers may have made it); never delete it
+        [[ -d "$c" ]] && { rmdir "$c" 2>/dev/null || mv "$c" "$c.pre-link-$(date +%s)"; }
+        ln -sfn "$s" "$c"
         echo "~/.claude symlinked to ~/Maude/.claude (host-persistent)."
+    else
+        mkdir -p "$c"
+        [[ $full == 1 ]] && echo "~/.claude is local (restored). The old copy stays in ~/Maude/.claude; it is not used."
     fi
-else
-    mkdir -p "$HOME/.claude"
-    echo "WARNING: ~/Maude/.claude not found, using local ~/.claude"
-fi
+    return 0
+}
+setup_claude_dir
+
+# ── Backup timer (user level, every 10 minutes) ──────────────────────
+# Inert without the backup mount: maude-backup.py then exits at once. A timer only runs while the user manager
+# lives (a terminal is open); the save after each agent close and `maude update` cover the rest.
+ud="$HOME/.config/systemd/user"
+mkdir -p "$ud/timers.target.wants"
+cat > "$ud/maude-backup.service" <<'UNIT'
+[Unit]
+Description=Maude backup of settings and history
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=120
+ExecStart=/usr/bin/python3 %h/.local/bin/maude-backup.py save --budget 60 --quiet
+UNIT
+cat > "$ud/maude-backup.timer" <<'UNIT'
+[Unit]
+Description=Maude backup every 10 minutes
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+ln -sfn ../maude-backup.timer "$ud/timers.target.wants/maude-backup.timer"
+systemctl --user daemon-reload >/dev/null 2>&1 || true
 
 # ── ~/.kanna is a local dir; only ~/.kanna/data links to the host share ──
 declare -F ensure_kanna_layout >/dev/null && ensure_kanna_layout || true

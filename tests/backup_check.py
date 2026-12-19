@@ -1,0 +1,488 @@
+"""tests/backup_check.py - cases for light/maude-backup.py. Run by tests/test-backup.sh.
+Usage: python3 -I tests/backup_check.py <path to maude-backup.py>
+Every case builds a fake home, a fake destination and a fake state folder under one mktemp-style root and
+configures the module with them. The root is removed by its own path. The real home is never read."""
+import contextlib
+import datetime
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("mb", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+REAL_HOME = str(Path.home())
+FAILS = 0
+ROOTS = []
+
+
+def check(name, cond):
+    global FAILS
+    print("  %s %s" % ("PASS" if cond else "FAIL", name))
+    FAILS += 0 if cond else 1
+
+
+def env(marker=True):
+    """Fresh fake home, destination and state. The module is pointed at them."""
+    root = Path(tempfile.mkdtemp(prefix="mbk-"))
+    ROOTS.append(root)
+    home, dest, st = root / "home", root / "dest", root / "state"
+    for p in (home, dest, st):
+        p.mkdir()
+    m.configure(home, dest, st)
+    assert str(m.HOME).startswith(str(root)) and str(m.DEST).startswith(str(root)) and str(m.STATE).startswith(str(root))
+    assert not str(root).startswith(REAL_HOME + "/.") and m.HOME != Path(REAL_HOME)
+    m.is_mount = lambda p: True
+    if marker:
+        (dest / m.MARKER).write_text("maude-backup 1\n")
+    t = [datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)]
+    m.now = lambda: t[0]
+    m._clock = t
+    return root
+
+
+def tick(minutes=0, days=0):
+    m._clock[0] += datetime.timedelta(minutes=minutes, days=days)
+
+
+def w(rel, text="x", mode=None):
+    p = m.HOME / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(text if isinstance(text, bytes) else text.encode())
+    if mode is not None:
+        p.chmod(mode)
+    return p
+
+
+def run(*args):
+    """main() with captured stderr/stdout. Returns (rc, out, err)."""
+    o, e = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(o), contextlib.redirect_stderr(e):
+        rc = m.main(list(args))
+    return rc, o.getvalue(), e.getvalue()
+
+
+def listing(d):
+    return sorted((str(p.relative_to(d)), p.stat().st_mtime_ns) for p in Path(d).rglob("*") if p.is_file())
+
+
+def seed(n=6):
+    w(".claude.json", '{"a": 1}')
+    w(".claude/.credentials.json", "tok", 0o600)
+    w(".claude/settings.json", "{}")
+    w(".gitconfig", "[user]\n")
+    w(".ssh/id_ed25519", "PRIVATE", 0o600)
+    w(".ssh/config", "Host x\n", 0o644)
+    for i in range(n - 6):
+        w(".maude/keys/k%d" % i, "k")
+
+
+def new_home_same_dest(root, name):
+    home = root / name
+    home.mkdir()
+    st = root / (name + "-state")
+    st.mkdir()
+    m.configure(home, m.DEST, st)
+
+
+def forge(members, tweak_manifest=None):
+    """Write a valid-looking archive (correct checksums) with the given TarInfo+data members into DEST."""
+    d = m.DEST / "archive"
+    d.mkdir(parents=True, exist_ok=True)
+    base = "settings-20260101T000000Z"
+    tp = d / (base + ".tar.gz")
+    man = {}
+    with tarfile.open(tp, "w:gz") as t:
+        for ti, data in members:
+            if data is not None:
+                ti.size = len(data)
+                t.addfile(ti, io.BytesIO(data))
+                man[ti.name] = {"t": "f", "mode": ti.mode, "size": len(data), "sha": hashlib.sha256(data).hexdigest()}
+            else:
+                t.addfile(ti)
+                man[ti.name] = {"t": "d" if ti.isdir() else "l", "mode": ti.mode}
+    j = {"v": 1, "created": m.now().isoformat(), "tar": tp.name, "tar_sha256": hashlib.sha256(tp.read_bytes()).hexdigest(), "members": man}
+    (d / (base + ".json")).write_text(json.dumps(j))
+
+
+def tinfo(name, kind="f", link=None, mode=0o644):
+    ti = tarfile.TarInfo(name)
+    ti.mode = mode
+    if kind == "d":
+        ti.type = tarfile.DIRTYPE
+    elif kind == "s":
+        ti.type, ti.linkname = tarfile.SYMTYPE, link
+    elif kind == "h":
+        ti.type, ti.linkname = tarfile.LNKTYPE, link
+    return ti
+
+
+def tree(p):
+    return sorted(str(x.relative_to(p)) for x in Path(p).rglob("*")) if Path(p).exists() else []
+
+
+# 1. round trip, modes, links
+root = env()
+seed()
+os.symlink("id_ed25519", m.HOME / ".ssh/alias")
+w(".bashrc", "# top\n%s\nstuff\n%s\n" % (m.KEYCHAIN_BEGIN, m.KEYCHAIN_END))
+rc, out, err = run("save")
+check("save works", rc == 0 and len(m.archives()) == 1)
+new_home_same_dest(root, "home2")
+w(".bashrc", "# fresh\n")
+rc, out, err = run("restore", "--part", "archive")
+check("restore ok", rc == 0 and m.state().get("restore") == "done")
+check("round trip keeps 0600", oct((m.HOME / ".ssh/id_ed25519").stat().st_mode & 0o777) == "0o600")
+check("round trip keeps symlink", os.path.islink(m.HOME / ".ssh/alias") and os.readlink(m.HOME / ".ssh/alias") == "id_ed25519")
+check("round trip content", (m.HOME / ".claude.json").read_text() == '{"a": 1}')
+check("bashrc block added once", (m.HOME / ".bashrc").read_text().count(m.KEYCHAIN_BEGIN) == 1)
+run("restore", "--part", "archive", "--force")
+check("bashrc block not added twice", (m.HOME / ".bashrc").read_text().count(m.KEYCHAIN_BEGIN) == 1)
+check("no secret in output", "PRIVATE" not in out + err and "tok" not in out.split())
+
+# 2. WAL database written by a second connection while saving; restored and opened
+root = env()
+seed()
+db = m.HOME / ".local/share/kiro-cli/data.sqlite3"
+db.parent.mkdir(parents=True)
+c1 = sqlite3.connect(db)
+c1.execute("pragma journal_mode=wal")
+c1.execute("create table t(a)")
+c1.executemany("insert into t values (?)", [(i,) for i in range(100)])
+c1.commit()
+c2 = sqlite3.connect(db)
+c2.execute("begin")
+c2.execute("insert into t values (999)")      # open, uncommitted write
+w(".codex/state_5.sqlite", b"")
+(m.HOME / ".codex/state_5.sqlite").unlink()
+c3 = sqlite3.connect(m.HOME / ".codex/state_5.sqlite")
+c3.execute("pragma journal_mode=wal")
+c3.execute("create table h(a)")
+c3.execute("insert into h values (1)")
+c3.commit()
+rc, out, err = run("save")
+check("save with a busy WAL database", rc == 0)
+check("no -wal or -shm in the copies", not any(n.endswith(("-wal", "-shm")) for n in tree(m.DEST)))
+c2.rollback()
+new_home_same_dest(root, "home2")
+run("restore")
+r = sqlite3.connect(m.HOME / ".local/share/kiro-cli/data.sqlite3")
+check("restored archive database integrity", r.execute("pragma integrity_check").fetchone()[0] == "ok" and r.execute("select count(*) from t").fetchone()[0] == 100)
+r2 = sqlite3.connect(m.HOME / ".codex/state_5.sqlite")
+check("restored mirror database integrity", r2.execute("pragma integrity_check").fetchone()[0] == "ok" and r2.execute("select count(*) from h").fetchone()[0] == 1)
+for c in (c1, c2, c3, r, r2):
+    c.close()
+
+# 3. interrupted write: old copies untouched, no final file, no temp file
+root = env()
+seed()
+run("save")
+before = listing(m.DEST)
+tick(minutes=10)
+w(".gitconfig", "[user]\nchanged\n")
+real = os.replace
+def boom(a, b, *x):
+    if str(b).endswith(".tar.gz"):
+        raise OSError("interrupted")
+    return real(a, b, *x)
+m.os.replace = boom
+try:
+    rc, out, err = run("save")
+finally:
+    m.os.replace = real
+check("interrupted save reports failure", rc == 1)
+check("interrupted save leaves old copies and no temp file", listing(m.DEST) == before)
+
+# 4. damaged newest archive: restore uses the next one and says so
+root = env()
+seed()
+run("save")
+tick(days=1)   # retention keeps the newest and one of an earlier day
+w(".gitconfig", "[user]\nsecond\n")
+run("save")
+newest = sorted((m.DEST / "archive").glob("settings-*.tar.gz"))[-1]
+b = bytearray(newest.read_bytes())
+b[len(b) // 2] ^= 0xFF
+newest.write_bytes(bytes(b))
+new_home_same_dest(root, "home2")
+rc, out, err = run("restore", "--part", "archive")
+check("damaged newest: restore uses the older copy", rc == 0 and (m.HOME / ".gitconfig").read_text() == "[user]\n")
+check("damaged newest: message names it", "not usable" in err)
+
+# 5. restore gate and --skip
+root = env()
+seed()
+run("save")
+old = listing(m.DEST)
+new_home_same_dest(root, "home2")
+w(".gitconfig", "[user]\nnew empty sandbox\n")
+rc, out, err = run("save")
+check("empty new home does not overwrite the backup (gate)", rc == 1 and listing(m.DEST) == old and "restore" in err)
+rc, out, err = run("save", "--skip")
+kept = list((m.DEST / "archive").glob("kept-*/settings-*"))
+check("--skip keeps the old generations aside", rc == 0 and len(kept) == 2 and m.state()["restore"] == "declined")
+check("--skip never rotates kept copies", all(p.exists() for p in kept) and len(m.archives()) == 1)
+
+# 6. vanish check
+root = env()
+seed(16)
+run("save")
+for i in range(10):
+    (m.HOME / (".maude/keys/k%d" % i)).unlink()
+tick(minutes=10)
+n = len(m.archives())
+rc, out, err = run("save")
+check("vanish check blocks a save with 40 percent of the files", rc == 1 and "warning" in m.state() and len(m.archives()) == n)
+check("status shows the warning", "WARNING" in run("status")[1])
+rc, out, err = run("save", "--force")
+check("--force accepts it", rc == 0 and m.counts(m.archives()[0][1]["members"])[0] == 6 and "warning" not in m.state())
+root = env()
+seed(16)
+run("save")
+(m.HOME / ".maude/keys/k0").unlink()
+rc, out, err = run("save")
+check("one deleted login file does not trigger it", rc == 0)
+
+# 7. unchanged run writes nothing
+root = env()
+seed()
+run("save")
+before = listing(m.DEST)
+tick(minutes=10)
+rc, out, err = run("save")
+check("unchanged run writes nothing", rc == 0 and listing(m.DEST) == before)
+
+# 8. retention with a fake clock, 10 minute steps over 9 days
+root = env()
+seed()
+for i in range(9 * 144):
+    w(".gitconfig", "[user]\nv%d\n" % i)
+    run("save", "--quiet")
+    tick(minutes=10)
+names = [x[0].name[9:24] for x in m.archives()]
+days = {n[:8] for n in names}
+check("retention keeps three copies", len(names) == 3)
+check("retention: newest + earlier day + earlier week", len(days) == 3 and names[0] > names[1] > names[2] and
+      datetime.datetime.strptime(names[2][:8], "%Y%m%d").isocalendar()[:2] < datetime.datetime.strptime(names[0][:8], "%Y%m%d").isocalendar()[:2])
+check("retention: no stray files", len(list((m.DEST / "archive").iterdir())) == 6)
+
+# 9. mirror: copy, and deletion only after 7 days
+root = env()
+seed()
+w(".claude/projects/p1/chat.jsonl", "line\n")
+w(".codex/history.jsonl", "h\n")
+run("save")
+check("mirror copies history", (m.DEST / "mirror/.claude/projects/p1/chat.jsonl").read_text() == "line\n")
+(m.HOME / ".claude/projects/p1/chat.jsonl").unlink()
+tick(minutes=10)
+run("save")                       # day 0: the file is marked gone
+tick(days=6)
+run("save")
+check("mirror keeps a vanished file for 7 days", (m.DEST / "mirror/.claude/projects/p1/chat.jsonl").exists())
+tick(days=2)
+run("save")
+check("mirror deletes it after 7 days", not (m.DEST / "mirror/.claude/projects/p1/chat.jsonl").exists())
+tick(minutes=10)
+check("mirror: other files stay", (m.DEST / "mirror/.codex/history.jsonl").exists())
+# no deletion while a warning is open (here: the archive vanish check fires on every run)
+root = env()
+seed(16)
+w(".claude/projects/p2/c.jsonl", "z")
+run("save")
+(m.HOME / ".claude/projects/p2/c.jsonl").unlink()
+for i in range(10):
+    (m.HOME / (".maude/keys/k%d" % i)).unlink()
+tick(days=1)
+run("save")
+tick(days=9)
+rc, out, err = run("save")
+check("mirror deletion waits while a warning is open", rc == 1 and (m.DEST / "mirror/.claude/projects/p2/c.jsonl").exists())
+
+# 9b. mirror vanish check
+root = env()
+seed()
+for i in range(30):
+    w(".claude/projects/p/f%d.jsonl" % i, "d%d" % i)
+run("save")
+for i in range(20):
+    (m.HOME / (".claude/projects/p/f%d.jsonl" % i)).unlink()
+tick(minutes=10)
+rc, out, err = run("save")
+check("mirror vanish check blocks and warns", rc == 1 and "mirror" in m.state().get("warning", ""))
+files = json_files = json.loads((m.DEST / "mirror.json").read_text())["files"]
+check("mirror vanish check marks nothing gone", not any(v.get("gone") for v in files.values()))
+
+# 10. mount or marker missing: exit 0, no write
+root = env()
+seed()
+m.is_mount = lambda p: False
+rc, out, err = run("save")
+check("no mount: exit 0 and no write", rc == 0 and tree(m.DEST) == [m.MARKER] and not (m.STATE / "backup-state.json").exists())
+m.is_mount = lambda p: True
+(m.DEST / m.MARKER).unlink()
+rc, out, err = run("save")
+check("no marker: exit 0 and no write", rc == 0 and tree(m.DEST) == [])
+check("restore without marker does nothing", run("restore")[0] == 0 and tree(m.HOME).count(".ssh") == 1 and not (m.HOME / ".ssh/new").exists())
+# hint at most once a day
+rc, out, err = run("save", "--hint")
+rc2, out2, _ = run("save", "--hint")
+check("hint once a day", "enable-backup.ps1" in out and out2 == "")
+tick(days=1)
+check("hint again next day", "enable-backup.ps1" in run("save", "--hint")[1])
+check("save without --hint is silent", run("save")[1] == "")
+
+# 11. ~/.claude still a link to the share: history mirror skipped, logins archived
+root = env()
+(m.HOME / "Maude/.claude/projects/p").mkdir(parents=True)
+(m.HOME / "Maude/.claude/projects/p/c.jsonl").write_text("big history")
+(m.HOME / "Maude/.claude/.credentials.json").write_text("tok")
+(m.HOME / "Maude/.claude/settings.json").write_text("{}")
+os.symlink(m.HOME / "Maude/.claude", m.HOME / ".claude")
+seed_files = [".gitconfig", ".ssh/id_ed25519", ".ssh/config", ".claude.json"]
+w(".gitconfig", "x")
+w(".ssh/id_ed25519", "k", 0o600)
+w(".ssh/config", "c")
+w(".claude.json", "{}")
+rc, out, err = run("save")
+tar = tarfile.open(m.DEST / "archive" / m.archives()[0][1]["tar"])
+check("link: login and settings are archived", ".claude/.credentials.json" in tar.getnames() and ".claude/settings.json" in tar.getnames())
+check("link: history is not mirrored", not (m.DEST / "mirror/.claude").exists())
+check("link: status says so", "still a link" in run("status")[1])
+
+# 12. file in the last archive that is now unreadable: carried over, warned
+root = env()
+seed()
+run("save")
+tick(minutes=10)
+w(".gitconfig", "[user]\nnew\n")
+orig = m.snapshot
+@m.contextlib.contextmanager
+def bad(p):
+    if p.name == ".gitconfig":
+        raise OSError("denied")
+    with orig(p) as x:
+        yield x
+m.snapshot = bad
+rc, out, err = run("save")
+m.snapshot = orig
+newt = tarfile.open(m.DEST / "archive" / m.archives()[0][1]["tar"])
+check("unreadable file is carried from the last archive", newt.extractfile(".gitconfig").read() == b"[user]\n")
+check("unreadable file warns, without the name", rc == 0 and "problem" in err and ".gitconfig" not in err)
+check("status --verbose lists the name, plain status does not", ".gitconfig" in run("status", "--verbose")[1] and ".gitconfig" not in run("status")[1].split("saved:")[0])
+# invalid .claude.json is not saved over a good one
+w(".claude.json", "{broken")
+tick(minutes=10)
+run("save")
+t2 = tarfile.open(m.DEST / "archive" / m.archives()[0][1]["tar"])
+check("invalid .claude.json keeps the last good copy", t2.extractfile(".claude.json").read() == b'{"a": 1}')
+
+# 13. hostile archives: each refused, nothing written
+bad_cases = {
+    "path ../x": [(tinfo("../x"), b"evil")],
+    "path with dotdot inside": [(tinfo(".ssh/../../x"), b"evil")],
+    "absolute path": [(tinfo("/tmp/mbk-abs-x"), b"evil")],
+    "member outside the list": [(tinfo(".bashrc"), b"evil")],
+    "hard link": [(tinfo(".ssh/h", "h", link="/etc/passwd"), None)],
+    "symlink to /etc": [(tinfo(".ssh/l", "s", link="/etc"), None)],
+    "symlink with ..": [(tinfo(".ssh/l", "s", link="../../etc"), None)],
+    "symlink out of the list": [(tinfo(".ssh/l", "s", link="../.bashrc"), None)],
+    "fifo": [(tinfo(".ssh/f"), None)],
+}
+bad_cases["fifo"][0][0].type = tarfile.FIFOTYPE
+for label, mem in bad_cases.items():
+    root = env()
+    w(".gitconfig", "mine")
+    forge([(tinfo(".gitconfig"), b"from backup")] + mem)
+    before = tree(m.HOME)
+    rc, out, err = run("restore", "--part", "archive", "--force")
+    check("hostile archive refused: " + label, rc == 1 and tree(m.HOME) == before and (m.HOME / ".gitconfig").read_text() == "mine"
+          and not os.path.exists("/tmp/mbk-abs-x") and not (root / "x").exists())
+# parent that resolves through a symlink to outside the home
+root = env()
+outside = root / "outside"
+outside.mkdir()
+os.symlink(outside, m.HOME / ".ssh")
+forge([(tinfo(".ssh/id_ed25519", mode=0o600), b"key")])
+run("restore", "--part", "archive")
+check("parent symlink leaving the home: nothing written outside", tree(outside) == [])
+# mirror manifest hostile
+root = env()
+(m.DEST / "mirror/.claude/projects").mkdir(parents=True)
+(m.DEST / "mirror/.claude/projects/ok.jsonl").write_text("ok")
+(m.DEST / "mirror/.claude/projects/tamper.jsonl").write_text("tampered")
+(root / "secret").write_text("s")
+os.symlink(root / "secret", m.DEST / "mirror/.claude/projects/link.jsonl")
+sha = lambda b: hashlib.sha256(b).hexdigest()
+man = {"v": 1, "files": {
+    ".claude/projects/ok.jsonl": {"sha": sha(b"ok"), "mode": 0o644, "size": 2, "sig": [0, 0]},
+    ".claude/projects/tamper.jsonl": {"sha": sha(b"original"), "mode": 0o644, "size": 8, "sig": [0, 0]},
+    ".claude/projects/link.jsonl": {"sha": sha(b"s"), "mode": 0o644, "size": 1, "sig": [0, 0]},
+    "../escape": {"sha": sha(b"ok"), "mode": 0o644, "size": 2, "sig": [0, 0]},
+    "/tmp/mbk-abs-y": {"sha": sha(b"ok"), "mode": 0o644, "size": 2, "sig": [0, 0]},
+    ".bashrc": {"sha": sha(b"ok"), "mode": 0o644, "size": 2, "sig": [0, 0]}}}
+(m.DEST / "mirror.json").write_text(json.dumps(man))
+run("restore", "--part", "mirror")
+got = tree(m.HOME)
+check("mirror restore takes only the good file", ".claude/projects/ok.jsonl" in got and ".claude/projects/tamper.jsonl" not in got
+      and ".claude/projects/link.jsonl" not in got and ".bashrc" not in got and not (root / "escape").exists() and not os.path.exists("/tmp/mbk-abs-y"))
+
+# 14. modes fixed on restore
+root = env()
+forge([(tinfo(".ssh", "d", mode=0o755), None), (tinfo(".ssh/id_ed25519", mode=0o644), b"k"), (tinfo(".gnupg", "d", mode=0o777), None),
+       (tinfo(".gnupg/secring", mode=0o666), b"g"), (tinfo(".gnupg/pubring", mode=0o666), b"g")])
+run("restore", "--part", "archive")
+mode = lambda r: oct((m.HOME / r).stat().st_mode & 0o777)
+check("mode fix-up on .ssh and .gnupg", (mode(".ssh"), mode(".ssh/id_ed25519"), mode(".gnupg"), mode(".gnupg/secring")) == ("0o700", "0o600", "0o700", "0o600"))
+
+# 15. existing file kept without --force
+root = env()
+forge([(tinfo(".gitconfig"), b"from backup")])
+w(".gitconfig", "mine")
+run("restore", "--part", "archive")
+check("existing file is kept without --force", (m.HOME / ".gitconfig").read_text() == "mine")
+run("restore", "--part", "archive", "--force")
+check("--force replaces it", (m.HOME / ".gitconfig").read_text() == "from backup")
+check("restore --list works", "files" in run("restore", "--list")[1])
+
+# 16. history restore round trip
+root = env()
+seed()
+w(".claude/projects/p/c.jsonl", "chat", 0o600)
+run("save")
+new_home_same_dest(root, "home3")
+rc, out, err = run("restore")
+check("restore all: history back", (m.HOME / ".claude/projects/p/c.jsonl").read_text() == "chat")
+check("restore says what it did", "Restored" in out)
+
+# 17. nothing saved yet: restore says so, state becomes fresh
+root = env()
+rc, out, err = run("restore")
+check("empty backup: restore is fine and state is fresh", rc == 0 and m.state().get("restore") == "fresh")
+
+# 18. budget: partial copy resumes next time
+root = env()
+for i in range(5):
+    w(".claude/projects/p/f%d.jsonl" % i, "d")
+rc, out, err = run("save", "--budget", "-1")
+check("budget 0 copies nothing and says partial", "partial" in out)
+rc, out, err = run("save")
+check("next run finishes the rest", len(json.loads((m.DEST / "mirror.json").read_text())["files"]) == 5)
+
+# 19. a crash (any exception) prints one line, no traceback
+root = env()
+seed()
+m.collect = lambda prev: 1 / 0
+rc, out, err = run("save")
+check("crash: one short line, no traceback", rc == 1 and "Traceback" not in err and len(err.strip().splitlines()) == 1)
+
+for r in ROOTS:
+    shutil.rmtree(r, ignore_errors=True)
+sys.exit(1 if FAILS else 0)

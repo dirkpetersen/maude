@@ -3777,6 +3777,27 @@ def _open_other(path: Path, tool: str, model: str, fresh: bool, provider: str, t
                  lambda: _spawn([*pre, *launch_spec(tool, provider, model, tag, True, ctx)[0][1:]], env, path))
 
 
+BACKUP_TOOL = Path.home() / ".local" / "bin" / "maude-backup.py"
+BACKUP_MARKER = Path("/mnt/maude-backup/.maude-backup-root")
+
+
+def backup_after_agent(run=subprocess.run) -> None:
+    """Sandbox only: save the settings and history once an agent has closed. Best effort with a time limit.
+    Nothing happens (no output) when the backup mount is not enabled. One short yellow line on a problem."""
+    if current_platform() != "linux-sandbox":
+        return
+    try:
+        if not (BACKUP_MARKER.is_file() and BACKUP_TOOL.is_file()):
+            return
+        r = run([sys.executable, str(BACKUP_TOOL), "save", "--budget", "20", "--quiet"], stdin=subprocess.DEVNULL,
+                capture_output=True, text=True, timeout=40, check=False)
+        if r.returncode:
+            line = (r.stderr or "").strip().splitlines()
+            print("\033[33m" + (line[0] if line else "Backup did not finish (maude backup status)")[:200] + "\033[0m")
+    except Exception:  # never break the normal start
+        print("\033[33mBackup skipped (maude backup status)\033[0m")
+
+
 def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: str = DEFAULT_TOOL,
                  provider: str = "login", tag: str | None = None, update_answer: bool | None = None) -> str:
     """Launch the selected AI tool for a project. Returns "" when it started (or the user went back), else the
@@ -3831,6 +3852,7 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: s
                 os.chdir(Path.home())
             except OSError:
                 pass
+            backup_after_agent()
     return ""
 
 

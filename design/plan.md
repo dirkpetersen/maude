@@ -1,6 +1,6 @@
 # Implementation plan: backup, tray app, bridge
 
-Status: plan only. Nothing is built. The owner has not said "build".
+Status: A1 to A5 are built (second round: A6 to A8). B and C are plan only.
 DECIDED = from ROADMAP.md. PROPOSAL = idea to check or change.
 Rules for work: Sonnet agents write, a separate Fable agent reviews, commits stay local until the owner says push.
 Step ids: 0, A1..A8, B1..B9. "Owner PC" = needs the owner on a real Windows PC.
@@ -43,7 +43,11 @@ so there is no local branch with that name. GitHub `main` does not have this wor
 ## 3. Part A: backup and restore of the sandbox dotfolders
 
 DECIDED: built before the tray app. Folders are plain dotfolders. `~/.claude` stops being a link. Backup holds `~/.ssh` and `~/.gnupg`.
-Everything below the DECIDED line is PROPOSAL.
+DECIDED (owner, build approval): the tool is Python standard library only (`light/maude-backup.py`); mount model, the sandbox writes the backup itself
+(second drvfs line, no pull model for now); `maude update` offers the `.claude` migration with one question (A6); the old copy on the share stays until the user deletes it (A6).
+Everything else below is PROPOSAL.
+Built state of A1 to A5: see the "Built" notes at each step. Deviations: no `save --final` (teardown uses `save --budget 120`), no `enable-hint` command
+(a function: `save --hint` and `status` print it once a day), no `status --verify`, no `migrate` (A6), the vanish warning is shown by `status` and by the one stderr line of a save, not at TUI start.
 
 ### 3.1 Design
 
@@ -193,12 +197,13 @@ Two parts: (1) archive, blocking, before `maude-bootstrap.sh`. (2) mirror, after
 
 ### 3.6 Steps
 
-**A1. Fix the bootstrap, no data change.** `maude-bootstrap.sh:68-83`: never `rm -rf ~/.claude`. If `~/.claude` is a symlink: keep it (migration does the rest). If it is
+**A1. Fix the bootstrap, no data change.** Built: `setup_claude_dir` in `maude-bootstrap.sh`. A link stays. A real folder is kept. A new sandbox with an active mount gets a real folder.
+An old `<share>/.claude` with content and no backup archive keeps the link (content stays in use); with an archive the real folder is used and one line names the old copy. Until A6, a real folder that the installer made and a share with content is moved aside (`.claude.pre-link-<time>`), never deleted. `maude-bootstrap.sh:68-83`: never `rm -rf ~/.claude`. If `~/.claude` is a symlink: keep it (migration does the rest). If it is
 a real folder: keep it. If absent and no share `.claude`: `mkdir`. New installs (A4) get a real folder. Comments in `root-bootstrap.sh:231-236` updated.
 Also: `maude-bootstrap.sh` writes `~/.claude.json` nowhere today; no change. Tests: new case in `tests/test-path-setup.sh` style: bootstrap fragment with a fake `$HOME`.
 Done when: a fake home with a real `~/.claude` and a share `.claude` keeps the real folder (test passes).
 
-**A2. Mount scripts.** `light/enable-backup.sh` (root, idempotent, validates path, writes fstab line, creates mount point, `mount`), `light/enable-backup.ps1` (user), changes to
+**A2. Mount scripts.** Built: `enable-backup.sh` takes the path plain or as `--b64` (PowerShell 5.1 drops inner quotes, so `enable-backup.ps1` sends base64). `light/enable-backup.sh` (root, idempotent, validates path, writes fstab line, creates mount point, `mount`), `light/enable-backup.ps1` (user), changes to
 `root-bootstrap.sh` and `setup-wsl-maude.ps1` (folder + marker + piped path). `maude_exe.py` `parse_fstab_share` unchanged (checked). Tests: `tests/test-backup.sh` part for the fstab line and for
 idempotence (run twice = one line); `tests/test-maude-exe.sh` case: a two-line fstab still returns the share.
 Done when: tests pass; Owner PC: `enable-backup.ps1` on an old sandbox gives a mounted `/mnt/maude-backup` that survives `wsl --terminate`, and the Windows folder shows a file written by the sandbox.
@@ -224,7 +229,7 @@ Done when: `make test` passes; on a real sandbox `maude backup save` makes an ar
 - existing file is kept without `--force`.
 Done when: Owner PC: remove the sandbox (teardown keeps the backup, A7), run setup, and the new sandbox has the old GitHub SSH key (no new key on GitHub), `~/.gitconfig`, Claude login and history.
 
-**A5. Hooks and timer.** Hook in `maude.py` `open_project` finally block; unit files in `maude-bootstrap.sh`; `maude update` calls `save`. Tests: extend `tests/test-claude-launch.sh` style
+**A5. Hooks and timer.** Built: `backup_after_agent()` in `maude.py`; unit files in `maude-bootstrap.sh` (new sandboxes only; an old sandbox gets the timer when A6 or a later step writes it); `maude update` runs one `save --hint`. Hook in `maude.py` `open_project` finally block; unit files in `maude-bootstrap.sh`; `maude update` calls `save`. Tests: extend `tests/test-claude-launch.sh` style
 or a small python check that the hook is called only on `linux-sandbox` and never raises (`tests/maude-extract.py` pattern).
 Done when: Owner PC: close an agent, then `maude backup status` shows a new save within a minute; leave a terminal open 25 minutes with a changed file, then the file is in the mirror; the linger test result is written into this plan.
 
@@ -407,9 +412,7 @@ First step: a separate platform value for "remote host" in `maude.py` (today eve
 
 ## 7. Decisions needed from the owner
 
-1. Mount model for the backup (recommended) or the pull model? The pull model is safer but needs the tray first.
-2. When may the old `<share>/.claude.migrated` be deleted: only by the user (proposed), or automatically after N days?
-3. Automatic migration at `maude update` with one question (proposed), or only on a manual command?
+(Decided and moved to section 3: mount model, user-only delete of the old copy, one question in `maude update`, Python tool.)
 4. Code signing: provider and cost (Azure Trusted Signing, SignPath, certificate)?
 5. Is B5 (recent projects in the tray menu) wanted at all?
 6. Tray update: ask first or silent weekly (same as ROADMAP open question 4)?
