@@ -91,6 +91,7 @@ param(
     [switch]$Noble,
     [switch]$Admin,
     [switch]$NoDefenderExclusion,
+    [switch]$NoRestore,
     [string]$Release             = "main"
 )
 
@@ -494,6 +495,8 @@ $filesToDownload = @(
     @{ Url = "$GH_RAW/light/maude-bootstrap.sh";      Dest = "maude-bootstrap.sh";                 Key = "light/maude-bootstrap.sh" }
     @{ Url = "$GH_RAW/light/maude";                   Dest = "maude";                              Key = "light/maude" }
     @{ Url = "$GH_RAW/light/maude-shell.sh";          Dest = "maude-shell.sh";                     Key = "light/maude-shell.sh" }
+    @{ Url = "$GH_RAW/light/maude-backup.py";         Dest = "maude-backup.py";                    Key = "light/maude-backup.py" }
+    @{ Url = "$GH_RAW/light/enable-backup.sh";        Dest = "enable-backup.sh";                   Key = "light/enable-backup.sh" }
     @{ Url = "$GH_RAW/light/welcome.sh";              Dest = "welcome.sh";                         Key = "light/welcome.sh" }
     @{ Url = "$GH_RAW/light/welcome-stub.sh";         Dest = "welcome-stub.sh";                    Key = "light/welcome-stub.sh" }
     @{ Url = "$GH_RAW/maude.png";                     Dest = "maude.png";                          Key = "maude.png" }
@@ -979,6 +982,16 @@ New-Item -ItemType Directory -Force -Path $kannaDir    | Out-Null
 New-Item -ItemType Directory -Force -Path $projectsDir | Out-Null
 Write-Host "Host folder: $HostFolder" -ForegroundColor Gray
 
+# Backup folder: local disk only (never OneDrive, never the shared folder). The marker file tells the sandbox
+# the folder is the real one (maude-backup.py saves only into a mounted folder that holds it).
+$BackupFolder = Join-Path $env:LOCALAPPDATA "Maude\Home\$DistroName"
+New-Item -ItemType Directory -Force -Path $BackupFolder | Out-Null
+$backupMarker = Join-Path $BackupFolder '.maude-backup-root'
+if (-not (Test-Path -LiteralPath $backupMarker)) {
+    [IO.File]::WriteAllText($backupMarker, "maude-backup 1`n", (New-Object Text.UTF8Encoding($false)))
+}
+Write-Host "Backup folder: $BackupFolder" -ForegroundColor Gray
+
 # One-time scrub of any inherited Low Mandatory Integrity Level from the
 # host folder (and parents under %LOCALAPPDATA%\Maude\). Necessary when a
 # user migrates data from AppData\LocalLow — the low-IL label rides along
@@ -1065,6 +1078,8 @@ $filesToPipe = @(
     @{ Src = "root-bootstrap.sh";  Dst = "root-bootstrap.sh" }
     @{ Src = "maude";              Dst = "maude-launcher" }
     @{ Src = "maude-shell.sh";     Dst = "maude-shell.sh" }
+    @{ Src = "maude-backup.py";    Dst = "maude-backup.py" }
+    @{ Src = "enable-backup.sh";   Dst = "enable-backup.sh" }
     @{ Src = "welcome.sh";         Dst = "maude-welcome.sh" }
     @{ Src = "welcome-stub.sh";    Dst = "maude-welcome-stub.sh" }
 )
@@ -1083,6 +1098,7 @@ Remove-ItemProperty -Path HKCU:\Software\Maude -Name Share -ErrorAction Silently
 
 # Push host folder path so root-bootstrap.sh can configure the fstab mount.
 $HostFolder | wsl -d $DistroName -u root -- bash -c "cat > /tmp/maude-hostfolder && sed -i 's/\r$//' /tmp/maude-hostfolder"
+$BackupFolder | wsl -d $DistroName -u root -- bash -c "cat > /tmp/maude-backupfolder && sed -i 's/\r$//' /tmp/maude-backupfolder"
 
 wsl -d $DistroName -u root -- bash /tmp/root-bootstrap.sh $DefaultUser
 if ($LASTEXITCODE -ne 0) {
@@ -1092,6 +1108,15 @@ if ($LASTEXITCODE -ne 0) {
 
 # Restart so /etc/wsl.conf takes effect (default user, automount=false, interop=false).
 wsl --terminate $DistroName
+
+# Restore the saved logins and settings (archive part) before the bootstrap, so it sees them. Best effort:
+# a new sandbox with an empty backup folder restores nothing. The history part runs after the bootstrap.
+$backupTool = "/home/$DefaultUser/.local/bin/maude-backup.py"
+if (-not $NoRestore) {
+    Write-Host "Restoring saved settings (if any)..." -ForegroundColor Gray
+    wsl -d $DistroName -u $DefaultUser -- python3 $backupTool restore --part archive
+    if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: restore of saved settings had errors (see above). The sandbox works without them." -ForegroundColor Yellow }
+}
 
 # ── Step 4 (user): Run maude-bootstrap.sh ──
 # /tmp is cleared after wsl --terminate, so re-pipe.
@@ -1105,6 +1130,10 @@ Get-Content -LiteralPath $bootstrapSrc -Raw | wsl -d $DistroName -u root -- bash
 wsl -d $DistroName -u $DefaultUser -- bash /tmp/maude-bootstrap.sh
 if ($LASTEXITCODE -ne 0) {
     Write-Host "WARNING: User bootstrap had errors." -ForegroundColor Yellow
+}
+if (-not $NoRestore) {
+    wsl -d $DistroName -u $DefaultUser -- python3 $backupTool restore --part mirror
+    if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: restore of saved history had errors (see above)." -ForegroundColor Yellow }
 }
 
 # ── Step 5 (user): Windows Terminal profile + desktop shortcut ──

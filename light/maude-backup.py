@@ -1,0 +1,727 @@
+#!/usr/bin/env python3
+"""maude-backup: save and restore the dotfolders of the Maude sandbox to a Windows folder.
+
+  save [--budget S] [--quiet] [--force] [--skip] [--hint]   archive (logins, settings) + mirror (history)
+  restore [--part archive|mirror] [--force] [--list]       put the saved files back into a new home
+  status [--verbose]                                       what is saved, how old, any warning
+
+Standard library only. The destination is the drvfs mount /mnt/maude-backup (see enable-backup.sh).
+Nothing is written unless that folder is a mount point AND holds the marker file .maude-backup-root.
+Every run is best effort: it never raises, never prints file contents, and prints file names only in
+`status --verbose`. Design: design/plan.md section 3.
+"""
+import argparse
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import stat
+import sys
+import tarfile
+import tempfile
+import time
+import io
+from pathlib import Path
+from urllib.parse import quote
+
+HOME = Path.home()
+DEST = Path("/mnt/maude-backup")
+STATE = HOME / ".local/state/maude"
+MARKER = ".maude-backup-root"
+BASHRC_MEMBER = ".maude-bashrc-block"
+KEYCHAIN_BEGIN = "# >>> Maude keychain BEGIN"
+KEYCHAIN_END = "# >>> Maude keychain END"
+MAX_A_FILE = 20 << 20
+KEEP_GONE_DAYS = 7
+HINT = ("curl.exe --ssl-no-revoke -fSLo $env:TEMP\\enable-backup.ps1 "
+        "https://raw.githubusercontent.com/dirkpetersen/maude/main/light/enable-backup.ps1; "
+        "powershell -ExecutionPolicy Bypass -File $env:TEMP\\enable-backup.ps1")
+
+# One table. A = archive (logins and settings, small). M = mirror (history, changed files only).
+# A new agent is one new row. Candidates marked "unverified" may not exist; a missing path is skipped.
+A = [".claude.json", ".claude/.credentials.json", ".claude/settings.json", ".claude/CLAUDE.md", ".claude/yolo-mode",
+     ".claude/claude-wrapper.env", ".claude/mcp-needs-auth-cache.json",
+     ".codex/auth.json", ".codex/config.toml", ".codex/installation_id", ".codex/rules",
+     ".kiro/settings", ".kiro/identities", ".kiro/enterprise-management", ".local/share/kiro-cli/data.sqlite3",
+     ".config/gh", ".config/opencode", ".local/share/opencode/auth.json",
+     ".grok", ".copilot", ".config/crush",                                                  # unverified
+     ".antigravity", ".config/Antigravity", ".gemini/antigravity",                          # unverified
+     ".maude/settings.json", ".maude/keys", ".maude/anthropic-key", ".maude/opencode-key", ".maude/project-tags.json",
+     ".maude/agent-models.json", ".maude/maude-model", ".maude/maude-tool", ".maude/crush",
+     ".azure/clauderc", ".azure/clauderc.inactive", ".azure/config", ".azure/azureProfile.json", ".azure/msal_token_cache.json",
+     ".aws", ".gitconfig", ".ssh", ".gnupg", ".maude-tui-disabled", ".maude-perplexity"]
+M = [".claude/projects", ".claude/history.jsonl", ".claude/file-history", ".claude/plans", ".claude/sessions",
+     ".claude/backups", ".claude/uploads", ".claude/skills", ".claude/plugins",
+     ".codex/sessions", ".codex/history.jsonl", ".codex/session_index.jsonl", ".codex/memories_1.sqlite",
+     ".codex/state_5.sqlite", ".codex/thread_history_1.sqlite", ".kiro/sessions", ".kiro/session-index",
+     ".local/share/opencode", ".local/share/crush", ".grok/sessions", ".copilot/session-state", ".maude/perplexity"]
+UNDER = {".aws": {"cli"}, ".grok": {"sessions"}, ".copilot": {"session-state"}, ".local/share/opencode": {"auth.json"}}
+SKIP_NAMES = {"node_modules", ".venv", "tmp", "logs", "__pycache__", "agent", "controlmasters", "random_seed"}
+SKIP_END = (".lock", ".log", ".sock", "-wal", "-shm", "-journal")
+SKIP_START = ("S.", ".#lk")
+PRIVATE = (".ssh", ".gnupg", ".aws", ".azure", ".maude/keys")
+
+
+def configure(home, dest, state=None):
+    """Tests: point the tool at a fake home and a fake destination."""
+    global HOME, DEST, STATE
+    HOME, DEST = Path(home), Path(dest)
+    STATE = Path(state) if state else HOME / ".local/state/maude"
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def sha_bytes(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def is_mount(p):
+    return os.path.ismount(p)
+
+
+def enabled():
+    try:
+        return is_mount(DEST) and (DEST / MARKER).is_file()
+    except OSError:
+        return False
+
+
+def listed(r):
+    return any(r == x or r.startswith(x + "/") for x in A + M)
+
+
+def keep(n):
+    return n not in SKIP_NAMES and not n.endswith(SKIP_END) and not n.startswith(SKIP_START)
+
+
+def inside_home(p):
+    h = os.path.realpath(HOME)
+    return (os.path.realpath(p) + os.sep).startswith(h + os.sep)
+
+
+def link_ok(r, target):
+    """A link is kept only when its target is relative and stays inside the list."""
+    if os.path.isabs(target) or "\0" in target:
+        return False
+    t = os.path.normpath(os.path.join(os.path.dirname(r), target))
+    return not t.startswith("..") and listed(t)
+
+
+def walk(root):
+    """Yield (relative path, lstat) of the entries below one list root. Links are yielded, never followed."""
+    p = HOME / root
+    try:
+        st = p.lstat()
+    except OSError:
+        return
+    if not stat.S_ISDIR(st.st_mode):
+        if inside_home(p.parent):
+            yield root, st
+        return
+    if not inside_home(p):
+        return
+    yield root, st
+    skip = UNDER.get(root, ())
+    for d, dirs, files in os.walk(p):
+        ok = lambda n: keep(n) and (Path(d) / n).relative_to(p).as_posix() not in skip
+        dirs[:] = sorted(n for n in dirs if ok(n))
+        for n in sorted(dirs + [f for f in files if ok(f)]):
+            fp = Path(d) / n
+            try:
+                s = fp.lstat()
+            except OSError:
+                continue
+            if stat.S_ISREG(s.st_mode) or stat.S_ISDIR(s.st_mode) or stat.S_ISLNK(s.st_mode):
+                yield fp.relative_to(HOME).as_posix(), s
+
+
+def is_db(name):
+    return name.endswith((".sqlite", ".sqlite3", ".db"))
+
+
+@contextlib.contextmanager
+def snapshot(p):
+    """The file itself, or for an SQLite file a consistent copy made with the SQLite backup function."""
+    if not is_db(p.name):
+        yield p
+        return
+    d = Path(tempfile.mkdtemp(dir=STATE))
+    try:
+        s = sqlite3.connect("file:%s?mode=ro" % quote(str(p)), uri=True, timeout=5)
+        t = sqlite3.connect(str(d / "db"))
+        try:
+            s.backup(t)
+        except sqlite3.Error as e:
+            raise OSError("sqlite: %s" % e)
+        finally:
+            t.close()
+            s.close()
+        yield d / "db"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def jload(p, default):
+    try:
+        return json.loads(Path(p).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def jsave(p, obj):
+    p = Path(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp-%d" % os.getpid())
+    try:
+        tmp.write_text(json.dumps(obj))
+        os.replace(tmp, p)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def state():
+    return jload(STATE / "backup-state.json", {})
+
+
+def save_state(s):
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    jsave(STATE / "backup-state.json", s)
+
+
+def archives():
+    """Manifests of the archives, newest first."""
+    d = DEST / "archive"
+    out = []
+    for m in sorted(d.glob("settings-*.json"), reverse=True) if d.is_dir() else []:
+        j = jload(m, None)
+        if isinstance(j, dict) and isinstance(j.get("members"), dict) and (d / str(j.get("tar", ""))).name == j.get("tar"):
+            out.append((m, j))
+    return out
+
+
+def retain(keep_n=None):
+    """Keep the newest, the newest of an earlier UTC day, the newest of an earlier week. Delete the rest."""
+    a = archives()
+    day = lambda m: m[0].name[9:17]
+    wk = lambda m: datetime.datetime.strptime(day(m), "%Y%m%d").isocalendar()[:2]
+    kept = a[:1]
+    for key in (day, wk):
+        c = [x for x in a if key(x) < key(kept[-1])] if kept else []
+        if c:
+            kept.append(c[0])
+    for m, j in a:
+        if (m, j) not in kept:
+            (DEST / "archive" / j["tar"]).unlink(missing_ok=True)
+            m.unlink(missing_ok=True)
+    return len(kept)
+
+
+def collect(prev):
+    """The members of the new archive: {name: info}, plus data for files. Returns (members, data, problems)."""
+    members, data, problems = {}, {}, []
+    link = (HOME / ".claude").is_symlink()
+    prev_tar = None
+    for root in A:
+        for r, st in walk(root):
+            m = st.st_mode
+            if stat.S_ISDIR(m):
+                members[r] = {"t": "d", "mode": stat.S_IMODE(m)}
+            elif stat.S_ISLNK(m):
+                try:
+                    tg = os.readlink(HOME / r)
+                except OSError:
+                    continue
+                if link_ok(r, tg):
+                    members[r] = {"t": "l", "mode": 0o777, "link": tg}
+                else:
+                    problems.append("link skipped: " + r)
+            else:
+                try:
+                    if st.st_size > MAX_A_FILE:
+                        raise OSError("too big")
+                    with snapshot(HOME / r) as src:
+                        b = Path(src).read_bytes()
+                    if r == ".claude.json":
+                        json.loads(b)
+                except (OSError, ValueError) as e:
+                    old = prev.get(r)
+                    if old and old["t"] == "f":      # in the last archive: carry it over, never drop it silently
+                        prev_tar = prev_tar or tarfile.open(prev["__tar__"])
+                        try:
+                            b = prev_tar.extractfile(r).read()
+                            members[r], data[r] = dict(old), b
+                            problems.append("unreadable, kept from the last archive: " + r)
+                        except (OSError, KeyError, tarfile.TarError):
+                            problems.append("unreadable and lost: " + r)
+                    else:
+                        problems.append("unreadable: " + r)
+                    continue
+                members[r] = {"t": "f", "mode": stat.S_IMODE(m), "size": len(b), "sha": sha_bytes(b)}
+                data[r] = b
+    try:
+        txt = (HOME / ".bashrc").read_text(errors="replace")
+        i, j = txt.find(KEYCHAIN_BEGIN), txt.find(KEYCHAIN_END)
+        if 0 <= i < j:
+            b = (txt[i:j + len(KEYCHAIN_END)] + "\n").encode()
+            members[BASHRC_MEMBER] = {"t": "f", "mode": 0o644, "size": len(b), "sha": sha_bytes(b)}
+            data[BASHRC_MEMBER] = b
+    except OSError:
+        pass
+    if prev_tar:
+        prev_tar.close()
+    return members, data, problems, link
+
+
+def write_archive(members, data):
+    d = DEST / "archive"
+    d.mkdir(parents=True, exist_ok=True)
+    ts = now().strftime("%Y%m%dT%H%M%SZ")
+    base, n = "settings-" + ts, 0
+    while (d / (base + ".json")).exists() or (d / (base + ".tar.gz")).exists():
+        n += 1
+        base = "settings-%s-%d" % (ts, n)
+    tar_p, man_p = d / (base + ".tar.gz"), d / (base + ".json")
+    tmp = d / (base + ".tar.gz.tmp-%d" % os.getpid())
+    mtmp = d / (base + ".json.tmp-%d" % os.getpid())
+    try:
+        with tarfile.open(tmp, "w:gz") as t:
+            for name, i in members.items():
+                ti = tarfile.TarInfo(name)
+                ti.mode, ti.mtime = i["mode"], int(time.time())
+                if i["t"] == "d":
+                    ti.type = tarfile.DIRTYPE
+                    t.addfile(ti)
+                elif i["t"] == "l":
+                    ti.type, ti.linkname = tarfile.SYMTYPE, i["link"]
+                    t.addfile(ti)
+                else:
+                    ti.size = i["size"]
+                    t.addfile(ti, io.BytesIO(data[name]))
+        with open(tmp, "rb") as f:
+            os.fsync(f.fileno())
+            f.seek(0)
+            whole = sha_bytes(f.read())
+        man = {"v": 1, "created": now().isoformat(), "tar": tar_p.name, "tar_sha256": whole, "members": members}
+        bad = verify(tmp, man)               # read it again before it becomes a copy
+        if bad:
+            raise OSError("check failed: " + bad)
+        os.replace(tmp, tar_p)
+        mtmp.write_text(json.dumps(man))
+        os.replace(mtmp, man_p)               # the manifest is the commit point
+    except BaseException:
+        tar_p.unlink(missing_ok=True) if not man_p.exists() else None
+        raise
+    finally:
+        tmp.unlink(missing_ok=True)
+        mtmp.unlink(missing_ok=True)
+    return man_p
+
+
+def verify(tar_path, man):
+    """Empty string = the archive matches its manifest. Else the reason."""
+    try:
+        with open(tar_path, "rb") as f:
+            if sha_bytes(f.read()) != man.get("tar_sha256"):
+                return "archive checksum"
+        with tarfile.open(tar_path) as t:
+            seen = set()
+            for ti in t:
+                i = man["members"].get(ti.name)
+                if not i or ti.name in seen:
+                    return "member not in manifest"
+                seen.add(ti.name)
+                if ti.isreg() and sha_bytes(t.extractfile(ti).read()) != i.get("sha"):
+                    return "member checksum"
+            if seen != set(man["members"]):
+                return "member missing"
+    except (OSError, tarfile.TarError, KeyError, EOFError) as e:
+        return "unreadable archive (%s)" % type(e).__name__
+    return ""
+
+
+def counts(members):
+    f = [i for i in members.values() if i["t"] == "f"]
+    return len(f), sum(i["size"] for i in f)
+
+
+def sig(p, st):
+    s, mt = st.st_size, st.st_mtime_ns
+    if is_db(p.name):
+        try:
+            w = Path(str(p) + "-wal").stat()
+            s, mt = s + w.st_size, max(mt, w.st_mtime_ns)
+        except OSError:
+            pass
+    return [s, mt]
+
+
+def mirror_sources():
+    out = {}
+    for root in M:
+        if root.startswith(".claude/") and (HOME / ".claude").is_symlink():
+            continue                          # still a link to the share: that history is already on the host
+        for r, st in walk(root):
+            if stat.S_ISREG(st.st_mode):
+                out[r] = st
+    return out
+
+
+def put_file(dest, chunks_src, mode, want_sha=None):
+    """Write via a temp file in the same folder, then replace. Returns (sha256, size)."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".tmp-%d" % os.getpid())
+    h, n = hashlib.sha256(), 0
+    try:
+        with open(chunks_src, "rb") as s, open(tmp, "wb") as o:
+            for c in iter(lambda: s.read(1 << 20), b""):
+                h.update(c)
+                n += len(c)
+                o.write(c)
+            o.flush()
+            os.fsync(o.fileno())
+        if want_sha and h.hexdigest() != want_sha:
+            raise OSError("checksum mismatch")
+        try:
+            os.chmod(tmp, mode)
+        except OSError:
+            pass                              # drvfs ignores modes; the manifest holds them
+        os.replace(tmp, dest)
+        if dest.stat().st_size != n:
+            raise OSError("size differs after copy")
+    finally:
+        tmp.unlink(missing_ok=True)
+    return h.hexdigest(), n
+
+
+def mirror_sync(deadline, force, st, problems):
+    mp = DEST / "mirror.json"
+    man = jload(mp, {"v": 1, "files": {}})
+    files = man.setdefault("files", {})
+    src = mirror_sources()
+    live = [r for r, v in files.items() if not v.get("gone")]
+    lost = [r for r in live if r not in src]
+    if len(live) >= 20 and len(lost) * 2 > len(live) and not force:
+        st["warning"] = "mirror: %d of %d saved history files are gone from the sandbox; nothing changed (save --force accepts)" % (len(lost), len(live))
+        return None
+    t, dirty, partial, nowt = 0, False, False, now().timestamp()
+    for r in sorted(src):
+        e, s = files.get(r), sig(HOME / r, src[r])
+        if e and not e.get("gone") and e.get("sig") == s:
+            continue
+        if time.monotonic() > deadline:
+            partial = True
+            break
+        try:
+            with snapshot(HOME / r) as p:
+                h, n = put_file(DEST / "mirror" / r, p, stat.S_IMODE(src[r].st_mode))
+        except OSError:
+            problems.append("history file not copied: " + r)
+            continue
+        files[r] = {"sig": s, "size": n, "sha": h, "mode": stat.S_IMODE(src[r].st_mode), "gone": None}
+        t, dirty = t + 1, True
+    for r in lost:
+        if not files[r].get("gone"):
+            files[r]["gone"], dirty = nowt, True
+    if not st.get("warning"):                 # delete a copy only 7 days after it vanished, and never while a warning is open
+        for r in [r for r, v in files.items() if v.get("gone") and nowt - v["gone"] > KEEP_GONE_DAYS * 86400]:
+            (DEST / "mirror" / r).unlink(missing_ok=True)
+            del files[r]
+            dirty = True
+    if dirty:
+        jsave(mp, man)
+    return t, partial
+
+
+def lock():
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    f = open(STATE / "backup.lock", "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return None
+    return f
+
+
+def hint(st, always=False):
+    day = now().strftime("%Y-%m-%d")
+    if always or st.get("hint_day") != day:
+        print("Backup of the sandbox settings is not enabled. In Windows PowerShell run:\n  " + HINT)
+        st["hint_day"] = day
+        save_state(st)
+
+
+def skip_old():
+    """save --skip: the user declined the old backup. Move every old generation aside, never rotate it."""
+    k = DEST / "archive" / ("kept-" + now().strftime("%Y%m%dT%H%M%SZ"))
+    k.mkdir(parents=True, exist_ok=True)
+    for p in list((DEST / "archive").glob("settings-*")) + [DEST / "mirror", DEST / "mirror.json"]:
+        if p.exists():
+            os.replace(p, k / p.name)
+
+
+def cmd_save(a):
+    st = state()
+    if not enabled():
+        if a.hint:
+            hint(st)
+        return 0
+    lk = lock()
+    if lk is None:
+        return 0
+    if "restore" not in st:
+        if archives() or (DEST / "mirror.json").exists():
+            if not a.skip:
+                print("The backup folder holds an older save. Run 'maude backup restore', or 'maude backup save --skip' to keep it aside.", file=sys.stderr)
+                return 1
+            skip_old()
+            st["restore"] = "declined"
+        else:
+            st["restore"] = "fresh"
+    deadline = time.monotonic() + a.budget
+    arch = archives()
+    prev = dict(arch[0][1]["members"], __tar__=str(DEST / "archive" / arch[0][1]["tar"])) if arch else {}
+    members, data, problems, link = collect(prev)
+    pm = arch[0][1]["members"] if arch else {}
+    pf, pb = counts(pm)
+    nf, nb = counts(members)
+    st.pop("warning", None)
+    result = []
+    if pf >= 4 and (nf * 2 < pf or nb * 2 < pb) and not a.force:
+        st["warning"] = "archive: %d of %d saved files (names in 'status --verbose') are gone from the sandbox; nothing changed (save --force accepts)" % (pf - nf, pf)
+    elif members != {k: v for k, v in pm.items()}:
+        write_archive(members, data)
+        retain()
+        result.append("archive %d files" % nf)
+    r = mirror_sync(deadline, a.force, st, problems)
+    if r:
+        result.append("history +%d files%s" % (r[0], " (partial, the rest next time)" if r[1] else ""))
+    st.update(last=int(time.time()), problems=problems, link=link)
+    save_state(st)
+    if st.get("warning"):
+        print("Backup warning: " + st["warning"], file=sys.stderr)
+        return 1
+    if problems:
+        print("Backup: %d file(s) had a problem; see 'maude backup status'." % len(problems), file=sys.stderr)
+    if not a.quiet:
+        print("Backup saved: " + (", ".join(result) or "nothing changed"))
+    return 0
+
+
+# ---- restore ----
+
+def check_member(ti):
+    """Raise ValueError when an archive member is not allowed."""
+    n = ti.name
+    if (not n or n.startswith("/") or "\\" in n or "\0" in n or os.path.normpath(n) != n
+            or ".." in n.split("/") or not (listed(n) or n == BASHRC_MEMBER)):
+        raise ValueError("path not allowed")
+    if ti.issym():
+        if not link_ok(n, ti.linkname):
+            raise ValueError("link not allowed")
+    elif not (ti.isreg() or ti.isdir()):
+        raise ValueError("member type not allowed")
+
+
+def final_mode(r, is_dir, mode):
+    if any(r == p or r.startswith(p + "/") for p in PRIVATE):
+        return 0o700 if is_dir else 0o600
+    return (mode & 0o755) | (0o700 if is_dir else 0o600)
+
+
+def target(r):
+    """HOME/r for a checked name, or raise when a parent leads out of the home."""
+    p = HOME / r
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if not inside_home(p.parent):
+        raise ValueError("parent outside home")
+    return p
+
+
+def load_archive(m, j):
+    d = DEST / "archive"
+    bad = verify(d / j["tar"], j)
+    if bad:
+        raise ValueError(bad)
+    with tarfile.open(d / j["tar"]) as t:
+        for ti in t:
+            check_member(ti)
+            if ti.name == ".claude.json":
+                json.loads(t.extractfile(ti).read())
+
+
+def restore_archive(force):
+    """Newest archive that passes every check goes into HOME. Existing files stay unless force."""
+    arch = archives()
+    if not arch:
+        return None
+    for m, j in arch:
+        try:
+            load_archive(m, j)
+        except (ValueError, OSError, tarfile.TarError) as e:
+            print("Backup copy %s is not usable (%s), trying the next one." % (m.name[9:25], e), file=sys.stderr)
+            continue
+        done, kept, errs = 0, 0, 0
+        with tarfile.open(DEST / "archive" / j["tar"]) as t:
+            for ti in t:
+                try:
+                    p = target(ti.name)
+                    exists = os.path.lexists(p)
+                    if ti.isdir():
+                        p.mkdir(exist_ok=True)
+                        if not exists:
+                            os.chmod(p, final_mode(ti.name, True, ti.mode))
+                        continue
+                    if exists and not force:
+                        kept += 1
+                        continue
+                    if ti.issym():
+                        if exists:
+                            p.unlink()
+                        os.symlink(ti.linkname, p)
+                    elif ti.name == BASHRC_MEMBER:
+                        rc = HOME / ".bashrc"
+                        txt = rc.read_text(errors="replace") if rc.exists() else ""
+                        if KEYCHAIN_BEGIN not in txt:
+                            rc.write_text(txt + "\n" + t.extractfile(ti).read().decode())
+                    else:
+                        tmp = p.with_name(p.name + ".tmp-%d" % os.getpid())
+                        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                        with os.fdopen(fd, "wb") as o:
+                            o.write(t.extractfile(ti).read())
+                        os.chmod(tmp, final_mode(ti.name, False, ti.mode))
+                        os.replace(tmp, p)
+                    done += 1
+                except (OSError, ValueError):
+                    errs += 1
+        for p in PRIVATE:
+            q = HOME / p
+            if q.is_dir() and not q.is_symlink():
+                os.chmod(q, 0o700)
+        print("Restored %d files from the copy of %s (%d existing files kept, %d errors)." % (done, m.name[9:24], kept, errs))
+        return True
+    print("No usable copy of the settings in the backup.", file=sys.stderr)
+    return False
+
+
+def restore_mirror(force):
+    files = jload(DEST / "mirror.json", {}).get("files", {})
+    done = kept = errs = 0
+    for r, v in sorted(files.items()):
+        if not isinstance(v, dict) or v.get("gone"):
+            continue
+        try:
+            if os.path.isabs(r) or ".." in r.split("/") or os.path.normpath(r) != r or not listed(r):
+                raise ValueError("path not allowed")
+            src = DEST / "mirror" / r
+            if not stat.S_ISREG(src.lstat().st_mode):
+                raise ValueError("not a file")
+            p = target(r)
+            if os.path.lexists(p) and not force:
+                kept += 1
+                continue
+            put_file(p, src, final_mode(r, False, int(v.get("mode", 0o600))), v.get("sha"))
+            done += 1
+        except (OSError, ValueError, TypeError):
+            errs += 1
+        if (done + errs) % 500 == 0 and done + errs:
+            print("  history: %d files..." % (done + errs), flush=True)
+    print("Restored %d history files (%d existing kept, %d errors)." % (done, kept, errs))
+
+
+def cmd_restore(a):
+    if not enabled():
+        print("Backup is not enabled; nothing to restore.")
+        return 0
+    lk = lock()
+    if lk is None:
+        return 0
+    if a.list:
+        for m, j in archives():
+            f, b = counts(j["members"])
+            print("%s  %d files, %d bytes" % (m.name[9:-5], f, b))
+        return 0
+    st = state()
+    ok = True
+    if a.part in ("archive", "all"):
+        r = restore_archive(a.force)
+        if r is None:
+            print("The backup has no saved settings: nothing to restore.")
+            st["restore"] = "fresh"
+        elif r:
+            st["restore"] = "done"
+        else:
+            ok = False
+    if a.part in ("mirror", "all") and (DEST / "mirror.json").exists():
+        restore_mirror(a.force)
+        st["restore"] = "done"
+    save_state(st)
+    return 0 if ok else 1
+
+
+def cmd_status(a):
+    st = state()
+    if not enabled():
+        print("Backup: not enabled.")
+        hint(st)
+        return 0
+    arch = archives()
+    print("Backup: enabled, restore state: %s" % st.get("restore", "not decided (a new save asks first)"))
+    if arch:
+        m, j = arch[0]
+        f, b = counts(j["members"])
+        t = datetime.datetime.fromisoformat(j["created"])
+        print("  settings: %d files, %d KB, %d copies, newest %d min old" % (f, b >> 10, len(arch), (now() - t).total_seconds() // 60))
+    else:
+        print("  settings: no archive yet")
+    files = jload(DEST / "mirror.json", {}).get("files", {})
+    live = [v for v in files.values() if not v.get("gone")]
+    print("  history: %d files, %d MB%s" % (len(live), sum(v.get("size", 0) for v in live) >> 20,
+          "; ~/.claude is still a link to the share, its history is already on the host" if st.get("link") else ""))
+    if st.get("last"):
+        print("  last save: %d min ago" % ((time.time() - st["last"]) // 60))
+    if st.get("warning"):
+        print("  WARNING: " + st["warning"])
+    pr = st.get("problems", [])
+    if pr:
+        print("  %d file(s) had a problem%s" % (len(pr), ":" if a.verbose else " (status --verbose lists them)"))
+        for x in pr if a.verbose else []:
+            print("    " + x)
+    if a.verbose and arch:
+        for n in sorted(arch[0][1]["members"]):
+            print("    saved: " + n)
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="maude backup")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("save")
+    s.add_argument("--budget", type=float, default=20)
+    s.add_argument("--quiet", action="store_true")
+    s.add_argument("--force", action="store_true")
+    s.add_argument("--skip", action="store_true")
+    s.add_argument("--hint", action="store_true")
+    r = sub.add_parser("restore")
+    r.add_argument("--part", choices=("archive", "mirror", "all"), default="all")
+    r.add_argument("--force", action="store_true")
+    r.add_argument("--list", action="store_true")
+    t = sub.add_parser("status")
+    t.add_argument("--verbose", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        return {"save": cmd_save, "restore": cmd_restore, "status": cmd_status}[a.cmd](a)
+    except KeyboardInterrupt:
+        return 1
+    except Exception as e:                    # best effort: one short line, no traceback
+        print("Backup stopped: %s (%s)" % (type(e).__name__, getattr(e, "strerror", None) or "see 'maude backup status'"), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
