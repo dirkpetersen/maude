@@ -197,11 +197,12 @@ Two parts: (1) archive, blocking, before `maude-bootstrap.sh`. (2) mirror, after
 
 ### 3.6 Steps
 
-**A1. Fix the bootstrap, no data change.** Built: `setup_claude_dir` in `maude-bootstrap.sh`. A link stays. A real folder is kept. A new sandbox with an active mount gets a real folder.
-An old `<share>/.claude` with content and no backup archive keeps the link (content stays in use); with an archive the real folder is used and one line names the old copy. Until A6, a real folder that the installer made and a share with content is moved aside (`.claude.pre-link-<time>`), never deleted. `maude-bootstrap.sh:68-83`: never `rm -rf ~/.claude`. If `~/.claude` is a symlink: keep it (migration does the rest). If it is
-a real folder: keep it. If absent and no share `.claude`: `mkdir`. New installs (A4) get a real folder. Comments in `root-bootstrap.sh:231-236` updated.
-Also: `maude-bootstrap.sh` writes `~/.claude.json` nowhere today; no change. Tests: new case in `tests/test-path-setup.sh` style: bootstrap fragment with a fake `$HOME`.
-Done when: a fake home with a real `~/.claude` and a share `.claude` keeps the real folder (test passes).
+**A1. Fix the bootstrap, no data change.** Built, round 1 rule: `~/.claude` stays a link to `<share>/.claude` for EVERY sandbox, old and new, with or without the mount
+(reason: moving to a real folder before the migration of A6 has proved itself would leave the Claude history on the share and out of the backup; the owner wants that move rolled out carefully).
+`setup_claude_dir` in `maude-bootstrap.sh` never deletes: a link is kept; an empty real folder (installer-made) is removed with `rmdir` (it fails on content); a real folder with content
+that holds the marker file `.maude-local` is the live folder and is kept (A6 writes the marker when its migration finishes); any other real folder with content is moved aside to
+`.claude.pre-link-<time>` and the link is made. No share folder: a local folder. `setup-wsl-maude.ps1` keeps creating `<share>/.claude`.
+Done when: a fake home with a real `~/.claude` with content and a share `.claude` loses nothing (test passes).
 
 **A2. Mount scripts.** Built: `enable-backup.sh` takes the path plain or as `--b64` (PowerShell 5.1 drops inner quotes, so `enable-backup.ps1` sends base64). `light/enable-backup.sh` (root, idempotent, validates path, writes fstab line, creates mount point, `mount`), `light/enable-backup.ps1` (user), changes to
 `root-bootstrap.sh` and `setup-wsl-maude.ps1` (folder + marker + piped path). `maude_exe.py` `parse_fstab_share` unchanged (checked). Tests: `tests/test-backup.sh` part for the fstab line and for
@@ -222,7 +223,7 @@ Tests (`tests/test-backup.sh`, python module loaded with `importlib` from the fi
 - mountpoint missing or marker missing: exit 0, no write.
 Done when: `make test` passes; on a real sandbox `maude backup save` makes an archive and a mirror, `status` shows sizes and age.
 
-**A4. Restore and setup wiring.** `restore` command with all checks in 3.5. Setup step added; `-NoRestore` switch for tests. Tests:
+**A4. Restore and setup wiring.** Restore makes the `~/.claude` link first (`link_claude`, only when `<home>/Maude/.claude` exists and `~/.claude` is absent or an empty folder), so the saved logins and settings land in the share folder; files that exist on the share are never overwritten, not even with `--force`. A share with no `.claude` content gets them back through the link. `status` says "Claude history is on the share, not in this backup" while the link exists. `restore` command with all checks in 3.5. Setup step added; `-NoRestore` switch for tests. Tests:
 - hostile archive: member `../x`, absolute name, hard link, symlink to `/etc`, member outside the list: each refused, nothing written;
 - mode fix-up on `.ssh` and `.gnupg`;
 - bashrc block added once;

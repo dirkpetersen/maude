@@ -65,28 +65,25 @@ bun install -g kanna-code@0.88.0
 declare -F ensure_tool_symlinks >/dev/null && ensure_tool_symlinks
 echo "Tool symlinks updated in ~/.local/bin"
 
-# ── ~/.claude: link to the share, or a real local folder ─────────────
-# Never rm -rf ~/.claude (a real folder can hold restored logins). The link to ~/Maude/.claude stays for an
-# existing sandbox. A new sandbox gets a real folder when the backup mount is active (the backup holds it).
-# An old share .claude with content is never dropped: with no backup archive the link is kept (the content
-# stays in use); with an archive the real folder is used and one line says where the old copy is.
-bk_active() { mountpoint -q /mnt/maude-backup 2>/dev/null && [[ -f /mnt/maude-backup/.maude-backup-root ]]; }
-bk_archive() { compgen -G "/mnt/maude-backup/archive/settings-*.json" >/dev/null; }
+# ── ~/.claude: a link to the share (round 1 of the backup work) ──────
+# ~/.claude stays a link to ~/Maude/.claude for every sandbox, so Claude history stays on the host.
+# Nothing is ever deleted here: a link is kept; an empty real folder (an installer made it) is removed with
+# rmdir, which fails on content; a real folder with content that carries the marker .maude-local (written by
+# the migration of round 2) is the live folder and is kept; any other real folder is moved aside to
+# .claude.pre-link-<time>. Without a share folder a real local folder is made.
 setup_claude_dir() {
-    local c="$HOME/.claude" s="$HOME/Maude/.claude" full=0 link=0
-    [[ -d "$s" && -n "$(ls -A "$s" 2>/dev/null)" ]] && full=1
+    local c="$HOME/.claude" s="$HOME/Maude/.claude"
     [[ -L "$c" ]] && return 0
     if [[ -d "$s" ]]; then
-        if [[ $full == 1 ]]; then { bk_active && bk_archive; } || link=1; else bk_active || link=1; fi
-    fi
-    if [[ $link == 1 ]]; then
-        # move a real folder aside (installers may have made it); never delete it
-        [[ -d "$c" ]] && { rmdir "$c" 2>/dev/null || mv "$c" "$c.pre-link-$(date +%s)"; }
+        if [[ -d "$c" ]]; then
+            rmdir "$c" 2>/dev/null || { [[ -f "$c/.maude-local" ]] && return 0; } || true
+            [[ -d "$c" ]] && { mv "$c" "$c.pre-link-$(date +%s)" || return 0; }
+        fi
         ln -sfn "$s" "$c"
         echo "~/.claude symlinked to ~/Maude/.claude (host-persistent)."
     else
         mkdir -p "$c"
-        [[ $full == 1 ]] && echo "~/.claude is local (restored). The old copy stays in ~/Maude/.claude; it is not used."
+        echo "WARNING: ~/Maude/.claude not found, using local ~/.claude"
     fi
     return 0
 }

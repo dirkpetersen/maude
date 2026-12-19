@@ -355,7 +355,7 @@ rc, out, err = run("save")
 tar = tarfile.open(m.DEST / "archive" / m.archives()[0][1]["tar"])
 check("link: login and settings are archived", ".claude/.credentials.json" in tar.getnames() and ".claude/settings.json" in tar.getnames())
 check("link: history is not mirrored", not (m.DEST / "mirror/.claude").exists())
-check("link: status says so", "still a link" in run("status")[1])
+check("link: status says so", "Claude history is on the share" in run("status")[1])
 
 # 12. file in the last archive that is now unreadable: carried over, warned
 root = env()
@@ -479,9 +479,61 @@ check("next run finishes the rest", len(json.loads((m.DEST / "mirror.json").read
 # 19. a crash (any exception) prints one line, no traceback
 root = env()
 seed()
+orig_collect = m.collect
 m.collect = lambda prev: 1 / 0
 rc, out, err = run("save")
+m.collect = orig_collect
 check("crash: one short line, no traceback", rc == 1 and "Traceback" not in err and len(err.strip().splitlines()) == 1)
+
+# 20. remove and create again with ~/.claude as a link: history stays visible, logins come back
+root = env()
+(m.HOME / "Maude/.claude/projects/p").mkdir(parents=True)
+(m.HOME / "Maude/.claude/projects/p/c.jsonl").write_text("history")
+(m.HOME / "Maude/.claude/.credentials.json").write_text("tok")
+os.symlink(m.HOME / "Maude/.claude", m.HOME / ".claude")
+seed()
+run("save")
+home1 = m.HOME
+home2 = root / "home2"
+home2.mkdir()
+shutil.move(str(home1 / "Maude"), str(home2 / "Maude"))      # the share survives, the distro is new
+st2 = root / "state2"
+st2.mkdir()
+m.configure(home2, m.DEST, st2)
+(m.HOME / ".claude").mkdir()                                  # an installer made an empty folder
+w(".claude.json", "{}")
+(m.HOME / ".claude.json").unlink()
+rc, out, err = run("restore")
+check("again: ~/.claude is the link", (m.HOME / ".claude").is_symlink())
+check("again: history is visible", (m.HOME / ".claude/projects/p/c.jsonl").read_text() == "history")
+(m.HOME / "Maude/.claude/.credentials.json").write_text("newer")
+check("again: share file not overwritten even with --force", (run("restore", "--force")[0] == 0) and (m.HOME / "Maude/.claude/.credentials.json").read_text() == "newer")
+check("again: other settings restored", (m.HOME / ".ssh/id_ed25519").read_text() == "PRIVATE" and (m.HOME / ".claude.json").exists())
+
+# 21. share empty (new or deleted) + archive present: logins come back through the link
+root = env()
+(m.HOME / "Maude/.claude").mkdir(parents=True)
+w("Maude/.claude/.credentials.json", "tok", 0o600)
+w("Maude/.claude/settings.json", "{}")
+os.symlink(m.HOME / "Maude/.claude", m.HOME / ".claude")
+seed()
+run("save")
+home2 = root / "home2"
+(home2 / "Maude/.claude").mkdir(parents=True)                # new empty share
+st2 = root / "state2"
+st2.mkdir()
+m.configure(home2, m.DEST, st2)
+run("restore", "--part", "archive")
+check("empty share: link made, login restored through it", (m.HOME / ".claude").is_symlink()
+      and (m.HOME / "Maude/.claude/.credentials.json").read_text() == "tok" and (m.HOME / ".claude/settings.json").exists())
+
+# 22. a real ~/.claude with content is not removed by restore
+root = env()
+forge([(tinfo(".claude/settings.json"), b"saved")])
+(m.HOME / "Maude/.claude").mkdir(parents=True)
+w(".claude/mine", "keep")
+run("restore", "--part", "archive")
+check("real folder with content: kept, not replaced by a link", not (m.HOME / ".claude").is_symlink() and (m.HOME / ".claude/mine").read_text() == "keep")
 
 for r in ROOTS:
     shutil.rmtree(r, ignore_errors=True)

@@ -47,45 +47,37 @@ else
 fi
 
 suite_header "backup: ~/.claude setup in maude-bootstrap.sh (A1)"
-fn=$(sed -n '/^bk_active()/,/^setup_claude_dir$/p' "$L/maude-bootstrap.sh" | sed '$d')
+fn=$(sed -n '/^setup_claude_dir()/,/^setup_claude_dir$/p' "$L/maude-bootstrap.sh" | sed '$d')
 assert_contains "function found" "setup_claude_dir()" "$fn"
-# case <name> <active 0|1> <archive 0|1> <setup shell code>; prints a listing
+# case <name> <setup shell code>
 claude_case() {
-    local name="$1" act="$2" arc="$3" setup="$4" h="$d/c-$1"
+    local name="$1" setup="$2" h="$d/c-$1"
     mkdir -p "$h"
     ( HOME="$h"; export HOME; eval "$setup"
       eval "$fn"
-      bk_active() { [[ $act == 1 ]]; }; bk_archive() { [[ $arc == 1 ]]; }
       set -e; setup_claude_dir ) > "$h/out.txt" 2>&1
 }
 find_state() { local h="$d/c-$1"; if [[ -L "$h/.claude" ]]; then echo "link"; elif [[ -d "$h/.claude" ]]; then echo "dir"; else echo "none"; fi; }
 share_full='mkdir -p "$HOME/Maude/.claude"; echo old > "$HOME/Maude/.claude/h.jsonl"'
 share_empty='mkdir -p "$HOME/Maude/.claude"'
-claude_case existing-link 0 0 "$share_full"'; ln -s "$HOME/Maude/.claude" "$HOME/.claude"'
+claude_case existing-link "$share_full"'; ln -s "$HOME/Maude/.claude" "$HOME/.claude"'
 assert_eq "existing link stays" "link" "$(find_state existing-link)"
 assert_eq "existing link still reads the share" "old" "$(cat "$d/c-existing-link/.claude/h.jsonl")"
-claude_case real-share-noarc 0 0 "$share_full"'; mkdir -p "$HOME/.claude"; echo local > "$HOME/.claude/f"'
-assert_eq "real folder + share content, no archive: link, share used" "link" "$(find_state real-share-noarc)"
-assert_eq "local folder is moved aside, not deleted" "local" "$(cat "$d"/c-real-share-noarc/.claude.pre-link-*/f)"
-claude_case real-share-arc 1 1 "$share_full"'; mkdir -p "$HOME/.claude"; echo restored > "$HOME/.claude/f"'
-assert_eq "restored real folder is kept" "dir" "$(find_state real-share-arc)"
-assert_eq "restored file is kept" "restored" "$(cat "$d/c-real-share-arc/.claude/f")"
-assert_contains "old share copy is named, not silent" "old copy stays" "$(cat "$d/c-real-share-arc/out.txt")"
-assert_eq "old share copy is untouched" "old" "$(cat "$d/c-real-share-arc/Maude/.claude/h.jsonl")"
-claude_case real-empty-mount 1 0 "$share_empty"'; mkdir -p "$HOME/.claude"; echo local > "$HOME/.claude/f"'
-assert_eq "real folder + empty share + mount: real folder kept" "local" "$(cat "$d/c-real-empty-mount/.claude/f")"
-claude_case fresh-mount 1 0 "$share_empty"
-assert_eq "new sandbox with mount: real local folder" "dir" "$(find_state fresh-mount)"
-claude_case fresh-nomount 0 0 "$share_empty"
-assert_eq "new sandbox without mount: link as before" "link" "$(find_state fresh-nomount)"
-claude_case fresh-share-noarc 1 0 "$share_full"
-assert_eq "share has content, mount but no archive: link kept, content in use" "link" "$(find_state fresh-share-noarc)"
-assert_eq "... and the content is readable" "old" "$(cat "$d/c-fresh-share-noarc/.claude/h.jsonl")"
-claude_case fresh-share-arc 1 1 "$share_full"
-assert_eq "share has content, archive exists: real folder" "dir" "$(find_state fresh-share-arc)"
-assert_contains "... with a line that names the old copy" "old copy stays" "$(cat "$d/c-fresh-share-arc/out.txt")"
-claude_case fresh-nosharedir 0 0 ":"
-assert_eq "no share folder at all: real folder" "dir" "$(find_state fresh-nosharedir)"
+claude_case fresh-empty "$share_empty"
+assert_eq "new sandbox, empty share: link" "link" "$(find_state fresh-empty)"
+claude_case fresh-full "$share_full"
+assert_eq "new sandbox, share with history: link" "link" "$(find_state fresh-full)"
+assert_eq "... and the history is readable" "old" "$(cat "$d/c-fresh-full/.claude/h.jsonl")"
+claude_case installer-empty "$share_full"'; mkdir -p "$HOME/.claude"'
+assert_eq "empty installer-made folder does not stop the link" "link" "$(find_state installer-empty)"
+claude_case installer-content "$share_full"'; mkdir -p "$HOME/.claude"; echo local > "$HOME/.claude/f"'
+assert_eq "installer-made folder with files + share content: link" "link" "$(find_state installer-content)"
+assert_eq "the local files are moved aside, not deleted" "local" "$(cat "$d"/c-installer-content/.claude.pre-link-*/f)"
+claude_case migrated "$share_full"'; mkdir -p "$HOME/.claude"; echo local > "$HOME/.claude/f"; touch "$HOME/.claude/.maude-local"'
+assert_eq "real folder with the .maude-local marker is kept" "dir" "$(find_state migrated)"
+assert_eq "... with its file" "local" "$(cat "$d/c-migrated/.claude/f")"
+claude_case no-share ":"
+assert_eq "no share folder: local folder" "dir" "$(find_state no-share)"
 
 suite_header "backup: enable-backup.sh (A2), a copy run against a scratch /etc"
 mkdir -p "$d/e/etc" "$d/e/bin" "$d/e/mnt"

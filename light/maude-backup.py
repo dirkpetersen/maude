@@ -555,6 +555,20 @@ def load_archive(m, j):
                 json.loads(t.extractfile(ti).read())
 
 
+def link_claude():
+    """A sandbox keeps ~/.claude as a link to the share (round 1). Make the link before restoring, so the saved
+    logins and settings land in the share folder and no real ~/.claude fights with the link."""
+    c, s = HOME / ".claude", HOME / "Maude" / ".claude"
+    if s.is_dir() and not c.is_symlink():
+        try:
+            if c.is_dir():
+                c.rmdir()                     # an empty installer-made folder only; content makes this fail
+            if not c.exists():
+                os.symlink(s, c)
+        except OSError:
+            pass
+
+
 def restore_archive(force):
     """Newest archive that passes every check goes into HOME. Existing files stay unless force."""
     arch = archives()
@@ -567,17 +581,20 @@ def restore_archive(force):
             print("Backup copy %s is not usable (%s), trying the next one." % (m.name[9:25], e), file=sys.stderr)
             continue
         done, kept, errs = 0, 0, 0
+        link_claude()
+        shared = (HOME / ".claude").is_symlink()
         with tarfile.open(DEST / "archive" / j["tar"]) as t:
             for ti in t:
                 try:
                     p = target(ti.name)
                     exists = os.path.lexists(p)
+                    force_here = force and not (shared and ti.name.startswith(".claude/"))  # files on the share are never overwritten
                     if ti.isdir():
                         p.mkdir(exist_ok=True)
                         if not exists:
                             os.chmod(p, final_mode(ti.name, True, ti.mode))
                         continue
-                    if exists and not force:
+                    if exists and not force_here:
                         kept += 1
                         continue
                     if ti.issym():
@@ -681,8 +698,9 @@ def cmd_status(a):
         print("  settings: no archive yet")
     files = jload(DEST / "mirror.json", {}).get("files", {})
     live = [v for v in files.values() if not v.get("gone")]
-    print("  history: %d files, %d MB%s" % (len(live), sum(v.get("size", 0) for v in live) >> 20,
-          "; ~/.claude is still a link to the share, its history is already on the host" if st.get("link") else ""))
+    print("  history: %d files, %d MB" % (len(live), sum(v.get("size", 0) for v in live) >> 20))
+    if (HOME / ".claude").is_symlink():
+        print("  Claude history is on the share (~/Maude/.claude), not in this backup.")
     if st.get("last"):
         print("  last save: %d min ago" % ((time.time() - st["last"]) // 60))
     if st.get("warning"):
