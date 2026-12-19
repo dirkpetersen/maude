@@ -75,7 +75,7 @@ Pushes and releases happen only when the owner says so.
 
 ## Phase 1: tray app
 
-Status: In progress
+Status: Planned. Building starts when the owner says so.
 
 DECIDED: the tray app is a separate Go program named `maude-tray.exe`. Its source goes in `tray/`.
 
