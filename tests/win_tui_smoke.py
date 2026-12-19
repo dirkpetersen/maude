@@ -2147,7 +2147,8 @@ try:
     def pick_reset():
         maude.save_settings(dict(PICK_USAGE))
         maude.platform_key_file("xai").unlink(missing_ok=True)
-        for pp in pc:
+        for i, pp in enumerate(pc):  # fixed times: the first one (saved: Claude Code) is the lowest row; equal times on Windows made it random
+            os.utime(pp, (1.7e9 + i, 1.7e9 + i))
             maude.save_project(pp, tag="home", agent="Claude Code", provider="login", model="opus")
         maude.save_project(pc[1], tag="home", agent="Codex", provider="login", model="auto")
     async def pick_session(body, real_block=True):
@@ -2233,7 +2234,7 @@ try:
         assert launched and launched[-1][0] != "Codex", ("t5 launched", launched)
     async def pick_t6(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):  # delete + re-create: the old pick is gone
         await go(P); await pick("Grok CLI", "xai")
-        P.rmdir() if not any(P.iterdir()) else None
+        shutil.rmtree(P)  # in the mkdtemp share; the first round left a .git
         maude.forget_project(P)
         app._refresh_table(); await pilot.pause(0.3)
         assert getattr(app, "_picked", None) is None, app._picked
