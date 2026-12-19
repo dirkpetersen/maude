@@ -55,7 +55,7 @@ DECIDED by the owner:
 
 ### Backup of the dotfolders
 
-Status: Planned. The details are a PROPOSAL.
+Status: Planned. DECIDED: it is built before the tray app. The details are a PROPOSAL.
 
 - Why not links: some agents keep SQLite files, and these are not reliable on a linked Windows folder.
 - What: a fixed list, without programs and caches. Agents (`~/.claude`, `~/.claude.json`, Codex, Grok, Kiro, OpenCode,
@@ -295,6 +295,8 @@ License Apache-2.0. It has a template for Ubuntu 26.04.
 - Setup writes a marker file that says what kind of place it is. Maude uses it to tell a sandbox from a remote host.
 - The dotfolders use the same backup as on Windows, in a local folder outside iCloud.
 - Memory: 4 GB as a start.
+- DECIDED: vfkit (https://github.com/crc-org/vfkit) is the fallback if Lima becomes a problem. All code that is
+  only for Lima stays in one small part.
 - The menu bar program can share the Rust code of the tray app. It needs signing and approval by Apple.
 - Not tried yet. A Mac is needed for the tests.
 
@@ -313,4 +315,3 @@ These targets are older than this roadmap. None is production-ready.
 2. May Maude create EC2 instances, or only use existing ones?
 3. Should projects be synced to the remote host, or cloned with git? PROPOSAL: git only.
 4. Weekly update: unattended, or ask first? Current decision: weekly. PROPOSAL: unattended, with the old binary kept.
-5. Should the backup of the dotfolders be built before the tray app? PROPOSAL: yes.
