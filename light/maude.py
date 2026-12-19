@@ -2847,14 +2847,16 @@ def launch_block(agent: str, provider: str, tag: str | None, ctx: dict, model: s
     return "", ""
 
 
-def default_choice(tag: str | None, usage: dict, custom: dict | None, platform: str = "") -> tuple:
+def default_choice(tag: str | None, usage: dict, custom: dict | None, platform: str = "", login_only: bool = False) -> tuple:
     """(agent, provider) for a project that has no stored agent. No detected backend, no saved key test.
     1. The Home/Work ticks are the built-in defaults (effective values) and the tag allows Claude Code with Azure
        Foundry (Work, untagged): Claude Code + Foundry.
     2. Otherwise the first agent of the Agent column (AGENTS order) that the ticks of the tag allow with at least one
        provider, with its first allowed provider of the Provider column (PROVIDER_IDS order).
     AWS Kiro is skipped outside the sandbox (it cannot run there). Nothing allowed at all: Claude Code with Own login,
-    as valid_choice leaves it. Never the global last agent."""
+    as valid_choice leaves it. Never the global last agent.
+    One exception: when step 2 gives Claude Code + Anthropic, `login_only` (a claude.ai login and no usable Anthropic
+    key, see claude_login_only) is set and Own login is allowed for the tag: Claude Code + Own login."""
     if usage == usage_defaults() and "foundry" in allowed_providers(DEFAULT_TOOL, tag, usage, custom):
         return DEFAULT_TOOL, "foundry"
     sandbox = (platform or current_platform()) == "linux-sandbox"
@@ -2862,8 +2864,23 @@ def default_choice(tag: str | None, usage: dict, custom: dict | None, platform: 
         allowed = allowed_providers(a, tag, usage, custom)
         for p in PROVIDER_IDS:
             if p in allowed and (sandbox or p != "kiro"):
-                return a, p
+                return (a, "login") if (a, p) == (DEFAULT_TOOL, "anthropic") and login_only and "login" in allowed else (a, p)
     return valid_choice(tag, DEFAULT_TOOL, "login", usage, custom)
+
+
+def claude_login_only() -> bool:
+    """True when a claude.ai login exists and no Anthropic key is usable (the provider_missing test). Reads files only,
+    never runs `claude auth status` (natively the cached _LOGIN_OK counts, like the gate). A macOS Keychain login that
+    Maude cannot see is not found: that user stays on Anthropic."""
+    cs = claude_state()
+    if provider_missing(DEFAULT_TOOL, "anthropic", {"keys": launch_keys(), "custom": {}, "claude": cs}) == "":
+        return False
+    return bool(cs["logged_in"] or (is_native() and _LOGIN_OK[0]))
+
+
+def new_choice(tag: str | None, usage: dict, custom: dict | None) -> tuple:
+    """default_choice for this machine: the one place the login-only rule is fed (every caller uses it)."""
+    return default_choice(tag, usage, custom, login_only=claude_login_only())
 
 
 def claude_provider_state(provider: str, base: dict, keep: set, keys: dict, custom: dict, kiro: dict | None = None) -> dict:
@@ -9819,7 +9836,7 @@ class MaudeApp(App):
                 self._notify_snap(was, (a, p))
             return (a, p) != was
         if rec.get("agent") not in AGENTS:  # no stored agent: the first viable one, never the global last agent
-            a, p = default_choice(self._tag, self._usage, self._custom)
+            a, p = new_choice(self._tag, self._usage, self._custom)
             self._show_selection(a, p, recall_model(a))
             return False
         agent = rec["agent"]
@@ -9967,7 +9984,7 @@ class MaudeApp(App):
         if load_projects().get(_project_key(path), {}).get("agent") in AGENTS or getattr(self, "_picked", None) == path:
             a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom, prefer=self._hint)  # the shown (or stored) choice
         else:
-            a, p = default_choice(tag, self._usage, self._custom)
+            a, p = new_choice(tag, self._usage, self._custom)
             cur = (a, p)
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
@@ -10096,7 +10113,7 @@ class MaudeApp(App):
             self.notify("Could not create '%s': %s" % (name, err), severity="error")
             return
         self._picked = None  # a new project never inherits a pick (a deleted folder of the same name)
-        a, p = default_choice(tag, self._usage, self._custom)  # a new project has no choice yet
+        a, p = new_choice(tag, self._usage, self._custom)  # a new project has no choice yet
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
         self._refresh_table()
@@ -10177,7 +10194,7 @@ def headless_open(args: list[str]) -> int:
     tool = tool if tool in AGENTS else DEFAULT_TOOL
     provider = rec.get("provider") or "login"
     if rec.get("agent") not in AGENTS and tag in USAGE_MODES:  # tagged, no stored choice: the first viable one
-        tool, provider = default_choice(tag, usage, custom)
+        tool, provider = new_choice(tag, usage, custom)
     saved = rec.get("model") or recall_model(tool) or default_model(tool)
     model = model if (model and tool == DEFAULT_TOOL and model_ok(tool, model)) else saved
     if tag not in USAGE_MODES or valid_choice(tag, tool, provider, usage, custom) != (tool, provider) \

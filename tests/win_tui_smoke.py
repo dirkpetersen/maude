@@ -2,6 +2,7 @@
 Needs textual. On Windows it takes the real import path; on Linux it forces Windows mode
 after import (so it can run anywhere). Uses a fake USERPROFILE with a fake share. No window opens."""
 import asyncio
+import time
 import json
 import os
 import shutil
@@ -2281,6 +2282,23 @@ try:
         finally:
             maude.subprocess.run, maude.plat_real_claude, maude.claude_login_status = real_run, real_prc, real_cls
     asyncio.run(check_login_cwd())
+    async def check_login_default():  # a claude.ai login and no key: a project with no stored agent shows Own login
+        cred, kf = home / ".claude" / ".credentials.json", maude.anthropic_key_file()
+        cred.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+                app = pilot.app
+                await wait_table(pilot, 1)
+                maude.forget_project(proj); maude.save_project(proj, tag="home")
+                cred.unlink(missing_ok=True); kf.unlink(missing_ok=True)
+                app._apply_project(str(proj)); await pilot.pause(0.2)
+                assert (app._tool, app._provider) == ("Claude Code", "anthropic"), ("no login", app._tool, app._provider)
+                cred.write_text('{"claudeAiOauth": {"accessToken": "t", "expiresAt": %d}}' % ((time.time() + 3600) * 1000))
+                app.apply_policy(); await pilot.pause(0.2)  # what closing Settings after a login does
+                assert (app._tool, app._provider) == ("Claude Code", "login"), ("login only", app._tool, app._provider)
+        finally:
+            cred.unlink(missing_ok=True); maude.forget_project(proj)
+    asyncio.run(check_login_default())
     print("win_tui_smoke ok")
 finally:
     os.chdir(LIGHT)

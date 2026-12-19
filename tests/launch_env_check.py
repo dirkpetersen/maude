@@ -432,6 +432,34 @@ try:
             maude.MaudeApp = _oapp
 finally:
     maude.open_project, maude.launch_block, maude.MaudeApp = _oo, _olb, _oapp
+# Login only (a claude.ai login, no Anthropic key): Home defaults to Own login; the rest stays.
+import time
+_cred = home / ".claude" / ".credentials.json"; _kf = maude.anthropic_key_file()
+_cred.parent.mkdir(parents=True, exist_ok=True); _kf.parent.mkdir(parents=True, exist_ok=True)
+def _lo(login, key):
+    _cred.write_text('{"claudeAiOauth": {"accessToken": "t", "expiresAt": %d}}' % ((time.time() + 3600) * 1000)) if login else _cred.unlink(missing_ok=True)
+    _kf.write_text("sk-ant-x\n") if key else _kf.unlink(missing_ok=True)
+    return maude.new_choice("home", us, cu)
+check("login only: Home = Claude Code + Own login", _lo(True, False) == ("Claude Code", "login"))
+check("key only: Home = Claude Code + Anthropic", _lo(False, True) == ("Claude Code", "anthropic"))
+check("login and key: Home = Claude Code + Anthropic", _lo(True, True) == ("Claude Code", "anthropic"))
+check("neither: Home = Claude Code + Anthropic", _lo(False, False) == ("Claude Code", "anthropic"))
+_lo(True, False)
+check("login only, default ticks, Work: Foundry unchanged", maude.new_choice("work", us, cu) == ("Claude Code", "foundry"))
+_oap = maude.allowed_providers
+maude.allowed_providers = lambda *a: tuple(p for p in _oap(*a) if p != "login")
+check("login only, Own login not allowed: Anthropic", maude.default_choice("home", us, cu, login_only=True) == ("Claude Code", "anthropic"))
+maude.allowed_providers = _oap
+_oo2, _l2 = maude.open_project, []
+maude.open_project = lambda path, model, **k: _l2.append((k.get("tool"), k.get("provider"), k.get("tag"))) or ""
+try:
+    _lp = home / "Maude" / "Projects" / "open-login"; _lp.mkdir(parents=True, exist_ok=True)
+    maude.save_project(_lp, tag="home")
+    _rc2 = maude.headless_open([str(_lp)])
+    check("--open, tag home only, login only: launches directly with Own login", _rc2 == 0 and _l2 == [("Claude Code", "login", "home")], (_rc2, _l2))
+finally:
+    maude.open_project = _oo2; _cred.unlink(missing_ok=True); _kf.unlink(missing_ok=True)
+
 maude.save_tool("Claude Code")
 
 # G: the crash screen never prints local variables (they hold API keys and the agent's environment).
