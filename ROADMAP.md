@@ -46,6 +46,7 @@ DECIDED by the owner:
 - The dotfolders of the sandbox are backed up to the host, so the sandbox can be deleted and created again quickly.
   This replaces the older rule that credentials never leave the sandbox.
 - `~/.claude` is no longer a link to the shared folder. It is a normal folder in the sandbox and part of the backup.
+- The backup contains `~/.ssh` and `~/.gnupg`, so a new sandbox needs no new keys on GitHub.
 - A remote host (SSH, EC2) gets nothing from this backup. The user signs in there. On EC2, the instance role is used.
 - Kept per place: the agent, provider and model last used for each project.
 - The Home and Work rules are part of Maude, so they also apply on a remote host. Each host has its own ticks and tags.
@@ -282,4 +283,4 @@ These targets are older than this roadmap. None is production-ready.
 2. May Maude create EC2 instances, or only use existing ones?
 3. Should projects be synced to the remote host, or cloned with git? PROPOSAL: git only.
 4. Weekly update: unattended, or ask first? Current decision: weekly. PROPOSAL: unattended, with the old binary kept.
-5. Should the backup contain `~/.ssh` and `~/.gnupg`? PROPOSAL: yes.
+5. Should the backup of the dotfolders be built before the tray app? PROPOSAL: yes.
