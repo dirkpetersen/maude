@@ -971,6 +971,61 @@ os.utime(orphan_tar, (1, 1))
 m.clean()
 check("a tar without a manifest stays when no complete archive exists", orphan_tar.exists())
 
+# 43. (last review) a new file at the path of a copy that is not restored yet does not replace that copy
+root = env()
+seed()
+w(".codex/sessions/s1.jsonl", "old chat\n")
+run("save", "--quiet")
+new_home_same_dest(root, "home2")
+m.put_file = flaky
+run("restore", "--part", "all")
+def flaky_home(dest, src, *a, **k):           # only the restore fails, the save can write the mirror
+    if str(dest).endswith("s1.jsonl") and m.HOME in Path(dest).parents:
+        raise OSError("locked by a scanner")
+    return _put2(dest, src, *a, **k)
+m.put_file = flaky_home
+w(".codex/sessions/s1.jsonl", "a new and much longer chat\n" * 5)
+st43 = m.state()
+m.mirror_sync(m.time.monotonic() + 60, False, st43, [])
+check("a new file does not replace a saved copy that is not restored yet", (m.DEST / "mirror/.codex/sessions/s1.jsonl").read_text() == "old chat\n")
+m.put_file = _put2
+tick(minutes=10)
+run("save", "--quiet")
+tick(minutes=10)
+run("save", "--quiet")
+check("afterwards both versions are in the backup", any(q.is_file() and q.read_text(errors="replace") == "old chat\n" for q in (m.DEST / "archive").rglob("s1.jsonl"))
+      and "much longer" in (m.DEST / "mirror/.codex/sessions/s1.jsonl").read_text())
+check("the live file is not changed", "much longer" in (m.HOME / ".codex/sessions/s1.jsonl").read_text())
+
+# 44. (last review) one unreadable file without an entry does not stop the history save
+root = env()
+seed()
+run("save", "--quiet")
+(m.DEST / "mirror/.codex/sessions").mkdir(parents=True, exist_ok=True)
+(m.DEST / "mirror/.codex/sessions/locked.jsonl").write_text("x")
+w(".codex/sessions/new.jsonl", "new chat\n")
+_sha = m.file_sha
+def sha_locked(q):
+    if str(q).endswith("locked.jsonl"):
+        raise PermissionError("locked")
+    return _sha(q)
+m.file_sha = sha_locked
+tick(days=1)
+run("save", "--quiet")
+m.file_sha = _sha
+check("an unreadable file without an entry: the other history is still saved", (m.DEST / "mirror/.codex/sessions/new.jsonl").exists())
+check("an unreadable file without an entry stays", (m.DEST / "mirror/.codex/sessions/locked.jsonl").exists())
+
+# 45. (last review) a damaged state value does not stop the save
+for bad_state in ({"history_errors": 5}, {"history_errors": [["x"]]}, {"history_pos": 7, "history": "pending"}):
+    s45 = m.state()
+    s45.update(bad_state)
+    m.save_state(s45)
+    w(".codex/sessions/after.jsonl", repr(bad_state) * 2)
+    tick(minutes=10)
+    run("save", "--quiet")
+    check("damaged state %r: the save still works" % (bad_state,), (m.DEST / "mirror/.codex/sessions/after.jsonl").read_text() == repr(bad_state) * 2)
+
 for r in ROOTS:
     shutil.rmtree(r, ignore_errors=True)
 sys.exit(1 if FAILS else 0)

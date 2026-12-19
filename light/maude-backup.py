@@ -117,8 +117,11 @@ def clean():
         if re.fullmatch(r"maude-(spool|snap)-\w{8}", d.name) and d.is_dir():
             shutil.rmtree(d, ignore_errors=True)
     for f in (DEST / ".tmp").glob("*") if (DEST / ".tmp").is_dir() else []:     # another sandbox may be writing: only old ones
-        if time.time() - f.stat().st_mtime > 3600:
-            f.unlink(missing_ok=True)
+        try:
+            if time.time() - f.stat().st_mtime > 3600:
+                f.unlink()
+        except OSError:
+            pass                              # gone or locked: the next save tries again
     if archives():                           # a tar without a manifest, older than 1 hour, is a killed save
         for t in (DEST / "archive").glob("settings-*.tar.gz"):
             if not t.with_name(t.name[:-7] + ".json").exists() and time.time() - t.stat().st_mtime > 3600:
@@ -265,7 +268,16 @@ def jsave(p, obj):
 
 
 def state():
-    return jload(STATE / "backup-state.json", {})
+    s = jload(STATE / "backup-state.json", {})
+    if not isinstance(s, dict):
+        return {}
+    e = s.get("history_errors", [])
+    if not (isinstance(e, list) and all(isinstance(r, str) for r in e)):
+        del s["history_errors"]
+        s["history"] = "pending"              # the list is damaged: go through the history again, nothing is deleted until then
+    if not isinstance(s.get("history_pos", ""), str):
+        del s["history_pos"]
+    return s
 
 
 def save_state(s):
@@ -510,9 +522,12 @@ def mirror_sync(deadline, force, st, problems):
         st["adopt_day"] = day
         for r in mirror_files():
             f = DEST / "mirror" / r
-            if r not in files and mirror_ok(r) and f.is_file():
-                files[r] = {"sig": None, "size": f.stat().st_size, "sha": file_sha(f), "mode": 0o600, "gone": None}
-                dirty = True
+            try:
+                if r not in files and mirror_ok(r) and f.is_file():
+                    files[r] = {"sig": None, "size": f.stat().st_size, "sha": file_sha(f), "mode": 0o600, "gone": None}
+                    dirty = True
+            except OSError:
+                problems.append("history file in the backup not readable: " + r)
     live = [r for r, v in files.items() if not v.get("gone")]
     lost = [r for r in live if r not in src and r not in prot]
     if len(live) >= 20 and len(lost) * 2 > len(live) and not force:
@@ -520,6 +535,8 @@ def mirror_sync(deadline, force, st, problems):
         return None
     t, partial, nowt, flushed = 0, False, now().timestamp(), time.monotonic()
     for r in sorted(src):
+        if r in prot:                         # the saved copy is not restored yet: a new file must not replace it
+            continue
         e, s = files.get(r), sig(HOME / r, src[r])
         if e and not e.get("gone") and e.get("sig") == s:
             continue
