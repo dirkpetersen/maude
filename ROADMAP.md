@@ -146,6 +146,16 @@ PROPOSAL, how it works:
 - The same bridge works on macOS with the menu bar program (phase 6).
 - To be tested: the return to `localhost` in the sandbox after a sign-in, for each agent.
 
+### Second Linux user
+
+DECIDED: the sandbox can have a second Linux user who sees the Windows drives. This user needs only the files and
+starts no Windows programs, so interop stays off for the whole distro. The Maude user stays isolated.
+
+- Present code: `light/add-user.ps1` does most of this. The drives are mounted at `/mnt/<letter>` and only the second
+  user can open them. This user has sudo with a password.
+- Planned change: mount the drives in the home folder of the second user (`~/mnt/c`).
+- Planned: the tray app can add this user.
+
 DECIDED: after the first version, Rust replaces the PowerShell setup code step by step:
 
 1. Downloads and SHA-256 checks.
