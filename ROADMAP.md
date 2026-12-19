@@ -77,7 +77,10 @@ Pushes and releases happen only when the owner says so.
 
 Status: Planned. Building starts when the owner says so.
 
-DECIDED: the tray app is a separate Go program named `maude-tray.exe`. Its source goes in `tray/`.
+DECIDED: the tray app is a separate program in Rust, named `maude-tray.exe`. Its source goes in `tray/`.
+
+Why Rust: agents write the code and nobody reads it line by line, so a strict compiler is worth more than simple code.
+Rust also fits Windows well and is the language of Astrum.
 
 It has these functions:
 
@@ -186,16 +189,18 @@ Status: Planned. DECIDED: this is in scope. The details below are a PROPOSAL.
 
 After creation, the instance is a normal remote host (phase 3).
 
-## Phase 5: Maude Light in Go as the main software
+## Phase 5: Maude Light in Rust as the main software
 
-Status: Open question. The tray app is a first step. There is no decision.
+Status: Planned. DECIDED: the language is Rust. Open question: when.
 
 Today, the TUI is Python with Textual, about 10,000 lines, plus shell and PowerShell scripts.
 
 - Pro: one file, no Python, fast start, the same code on Windows, Linux and macOS.
-- Con: a full rewrite, with a long list of tests to port.
+- Con: a full rewrite, with a long list of tests to port. Textual has mouse support, forms, dialogs and tables built in.
+  In Rust (Ratatui), part of that must be added.
 
-PROPOSAL: no big rewrite. Move parts to Go only when the tray app needs them. Decide after phase 3.
+PROPOSAL: Maude stays in Python for now. Parts move to Rust when the tray app or a remote host needs them.
+The behavior tests are written before the code. A second agent reviews every change.
 
 ## Long-term targets from the project plan
 
