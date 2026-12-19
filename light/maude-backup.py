@@ -24,7 +24,6 @@ import sys
 import tarfile
 import tempfile
 import time
-import io
 from pathlib import Path
 from urllib.parse import quote
 
@@ -68,7 +67,8 @@ PRIVATE = (".ssh", ".gnupg", ".aws", ".azure", ".maude/keys")
 
 def configure(home, dest, state=None):
     """Tests: point the tool at a fake home and a fake destination."""
-    global HOME, DEST, STATE
+    global HOME, DEST, STATE, _kept
+    _kept = None
     HOME, DEST = Path(home), Path(dest)
     STATE = Path(state) if state else HOME / ".local/state/maude"
 
@@ -153,18 +153,47 @@ def snapshot(p):
         return
     d = Path(tempfile.mkdtemp(dir=STATE))
     try:
-        s = sqlite3.connect("file:%s?mode=ro" % quote(str(p)), uri=True, timeout=5)
-        t = sqlite3.connect(str(d / "db"))
+        s = t = None
         try:
+            s = sqlite3.connect("file:%s?mode=ro" % quote(str(p)), uri=True, timeout=5)
+            t = sqlite3.connect(str(d / "db"))
             s.backup(t)
         except sqlite3.Error as e:
             raise OSError("sqlite: %s" % e)
         finally:
-            t.close()
-            s.close()
+            for c in (s, t):
+                if c:
+                    c.close()
         yield d / "db"
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+_kept = None
+
+
+def kept_dir():
+    """One folder per run for everything that must never be rotated: archive/kept-<UTC>/ (mirror files below mirror/)."""
+    global _kept
+    if _kept is None:
+        _kept = DEST / "archive" / ("kept-" + now().strftime("%Y%m%dT%H%M%SZ"))
+        _kept.mkdir(parents=True, exist_ok=True)
+    return _kept
+
+
+def keep_aside(src, rel=None):
+    """Copy a file into the kept folder (mirror files keep their relative path under mirror/)."""
+    dst = kept_dir() / ("mirror/" + rel if rel else Path(src).name)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+
+
+def file_sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for c in iter(lambda: f.read(1 << 20), b""):
+            h.update(c)
+    return h.hexdigest()
 
 
 def jload(p, default):
@@ -195,35 +224,55 @@ def save_state(s):
 
 
 def archives():
-    """Manifests of the archives, newest first."""
+    """Manifests of the archives, newest first. Order = a counter that only grows (a clock that goes back changes nothing)."""
     d = DEST / "archive"
     out = []
-    for m in sorted(d.glob("settings-*.json"), reverse=True) if d.is_dir() else []:
+    for m in d.glob("settings-*.json") if d.is_dir() else []:
         j = jload(m, None)
         if isinstance(j, dict) and isinstance(j.get("members"), dict) and (d / str(j.get("tar", ""))).name == j.get("tar"):
             out.append((m, j))
-    return out
+    return sorted(out, key=lambda x: (x[1].get("seq", 0), x[1].get("created", "")), reverse=True)
 
 
-def retain(keep_n=None):
-    """Keep the newest, the newest of an earlier UTC day, the newest of an earlier week. Delete the rest."""
-    a = archives()
-    day = lambda m: m[0].name[9:17]
-    wk = lambda m: datetime.datetime.strptime(day(m), "%Y%m%d").isocalendar()[:2]
-    kept = a[:1]
-    for key in (day, wk):
-        c = [x for x in a if key(x) < key(kept[-1])] if kept else []
-        if c:
-            kept.append(c[0])
-    for m, j in a:
-        if (m, j) not in kept:
+def made(j):
+    try:
+        return datetime.datetime.fromisoformat(j["created"]).timestamp()
+    except (KeyError, ValueError):
+        return 0
+
+
+def retain():
+    """Keep the newest 3, the newest per hour for 24 hours, per day for 7 days, per week for 4 weeks. Delete the rest."""
+    a, t = archives(), now().timestamp()
+    keep = set(range(3))
+    for span, n in ((3600, 24), (86400, 7), (604800, 4)):
+        seen = set()
+        for i, (m, j) in enumerate(a):
+            if t - span * n <= made(j) and made(j) // span not in seen:
+                seen.add(made(j) // span)
+                keep.add(i)
+    for i, (m, j) in enumerate(a):
+        if i not in keep:
             (DEST / "archive" / j["tar"]).unlink(missing_ok=True)
             m.unlink(missing_ok=True)
-    return len(kept)
+    return len(keep & set(range(len(a))))
 
 
-def collect(prev):
-    """The members of the new archive: {name: info}, plus data for files. Returns (members, data, problems)."""
+def spool(src, sp, n):
+    """Copy a file into the spool folder as a stream, hashing as it goes. Returns (path, sha256, size). Over MAX_A_FILE: OSError."""
+    dst, h, size = sp / str(n), hashlib.sha256(), 0
+    with open(src, "rb") as f, open(dst, "wb") as o:
+        for c in iter(lambda: f.read(1 << 20), b""):
+            size += len(c)
+            if size > MAX_A_FILE:
+                raise OSError("over 20 MB")
+            h.update(c)
+            o.write(c)
+    return dst, h.hexdigest(), size
+
+
+def collect(prev, sp):
+    """The members of the new archive: {name: info}, spooled file contents {name: path}, problems, link flag."""
     members, data, problems = {}, {}, []
     link = (HOME / ".claude").is_symlink()
     prev_tar = None
@@ -243,34 +292,36 @@ def collect(prev):
                     problems.append("link skipped: " + r)
             else:
                 try:
-                    if st.st_size > MAX_A_FILE:
-                        raise OSError("too big")
                     with snapshot(HOME / r) as src:
-                        b = Path(src).read_bytes()
+                        data[r], sha, size = spool(src, sp, len(data))
                     if r == ".claude.json":
-                        json.loads(b)
-                except (OSError, ValueError) as e:
+                        json.loads(data[r].read_bytes())
+                except (OSError, ValueError):
+                    data.pop(r, None)
                     old = prev.get(r)
                     if old and old["t"] == "f":      # in the last archive: carry it over, never drop it silently
                         prev_tar = prev_tar or tarfile.open(prev["__tar__"])
                         try:
-                            b = prev_tar.extractfile(r).read()
-                            members[r], data[r] = dict(old), b
+                            data[r] = sp / str(len(data))
+                            with open(data[r], "wb") as o:
+                                shutil.copyfileobj(prev_tar.extractfile(r), o)
+                            members[r] = dict(old)
                             problems.append("unreadable, kept from the last archive: " + r)
                         except (OSError, KeyError, tarfile.TarError):
+                            data.pop(r, None)
                             problems.append("unreadable and lost: " + r)
                     else:
-                        problems.append("unreadable: " + r)
+                        problems.append("unreadable or over 20 MB, skipped: " + r)
                     continue
-                members[r] = {"t": "f", "mode": stat.S_IMODE(m), "size": len(b), "sha": sha_bytes(b)}
-                data[r] = b
+                members[r] = {"t": "f", "mode": stat.S_IMODE(m), "size": size, "sha": sha}
     try:
         txt = (HOME / ".bashrc").read_text(errors="replace")
         i, j = txt.find(KEYCHAIN_BEGIN), txt.find(KEYCHAIN_END)
         if 0 <= i < j:
             b = (txt[i:j + len(KEYCHAIN_END)] + "\n").encode()
+            data[BASHRC_MEMBER] = sp / "bashrc"
+            data[BASHRC_MEMBER].write_bytes(b)
             members[BASHRC_MEMBER] = {"t": "f", "mode": 0o644, "size": len(b), "sha": sha_bytes(b)}
-            data[BASHRC_MEMBER] = b
     except OSError:
         pass
     if prev_tar:
@@ -278,7 +329,7 @@ def collect(prev):
     return members, data, problems, link
 
 
-def write_archive(members, data):
+def write_archive(members, data, seq):
     d = DEST / "archive"
     d.mkdir(parents=True, exist_ok=True)
     ts = now().strftime("%Y%m%dT%H%M%SZ")
@@ -302,12 +353,12 @@ def write_archive(members, data):
                     t.addfile(ti)
                 else:
                     ti.size = i["size"]
-                    t.addfile(ti, io.BytesIO(data[name]))
+                    with open(data[name], "rb") as f:
+                        t.addfile(ti, f)
+        whole = file_sha(tmp)
         with open(tmp, "rb") as f:
             os.fsync(f.fileno())
-            f.seek(0)
-            whole = sha_bytes(f.read())
-        man = {"v": 1, "created": now().isoformat(), "tar": tar_p.name, "tar_sha256": whole, "members": members}
+        man = {"v": 1, "seq": seq, "created": now().isoformat(), "tar": tar_p.name, "tar_sha256": whole, "members": members}
         bad = verify(tmp, man)               # read it again before it becomes a copy
         if bad:
             raise OSError("check failed: " + bad)
@@ -326,9 +377,8 @@ def write_archive(members, data):
 def verify(tar_path, man):
     """Empty string = the archive matches its manifest. Else the reason."""
     try:
-        with open(tar_path, "rb") as f:
-            if sha_bytes(f.read()) != man.get("tar_sha256"):
-                return "archive checksum"
+        if file_sha(tar_path) != man.get("tar_sha256"):
+            return "archive checksum"
         with tarfile.open(tar_path) as t:
             seen = set()
             for ti in t:
@@ -418,8 +468,11 @@ def mirror_sync(deadline, force, st, problems):
             partial = True
             break
         try:
+            old = DEST / "mirror" / r
+            if e and not e.get("gone") and src[r].st_size < e.get("size", 0) and old.is_file():
+                keep_aside(old, r)            # history only grows: a smaller or empty file must not lose the saved copy
             with snapshot(HOME / r) as p:
-                h, n = put_file(DEST / "mirror" / r, p, stat.S_IMODE(src[r].st_mode))
+                h, n = put_file(old, p, stat.S_IMODE(src[r].st_mode))
         except OSError:
             problems.append("history file not copied: " + r)
             continue
@@ -458,8 +511,7 @@ def hint(st, always=False):
 
 def skip_old():
     """save --skip: the user declined the old backup. Move every old generation aside, never rotate it."""
-    k = DEST / "archive" / ("kept-" + now().strftime("%Y%m%dT%H%M%SZ"))
-    k.mkdir(parents=True, exist_ok=True)
+    k = kept_dir()
     for p in list((DEST / "archive").glob("settings-*")) + [DEST / "mirror", DEST / "mirror.json"]:
         if p.exists():
             os.replace(p, k / p.name)
@@ -483,10 +535,17 @@ def cmd_save(a):
             st["restore"] = "declined"
         else:
             st["restore"] = "fresh"
-    deadline = time.monotonic() + a.budget
     arch = archives()
     prev = dict(arch[0][1]["members"], __tar__=str(DEST / "archive" / arch[0][1]["tar"])) if arch else {}
-    members, data, problems, link = collect(prev)
+    sp = Path(tempfile.mkdtemp(dir=STATE))
+    try:
+        members, data, problems, link = collect(prev, sp)
+        return save_rest(a, st, arch, members, data, problems, link)
+    finally:
+        shutil.rmtree(sp, ignore_errors=True)
+
+
+def save_rest(a, st, arch, members, data, problems, link):
     pm = arch[0][1]["members"] if arch else {}
     pf, pb = counts(pm)
     nf, nb = counts(members)
@@ -495,10 +554,10 @@ def cmd_save(a):
     if pf >= 4 and (nf * 2 < pf or nb * 2 < pb) and not a.force:
         st["warning"] = "archive: %d of %d saved files (names in 'status --verbose') are gone from the sandbox; nothing changed (save --force accepts)" % (pf - nf, pf)
     elif members != {k: v for k, v in pm.items()}:
-        write_archive(members, data)
+        write_archive(members, data, max([x[1].get("seq", 0) for x in arch] or [0]) + 1)
         retain()
         result.append("archive %d files" % nf)
-    r = mirror_sync(deadline, a.force, st, problems)
+    r = mirror_sync(time.monotonic() + a.budget, a.force, st, problems)   # the mirror has its own time
     if r:
         result.append("history +%d files%s" % (r[0], " (partial, the rest next time)" if r[1] else ""))
     st.update(last=int(time.time()), problems=problems, link=link)
@@ -557,20 +616,44 @@ def load_archive(m, j):
 
 def link_claude():
     """A sandbox keeps ~/.claude as a link to the share (round 1). Make the link before restoring, so the saved
-    logins and settings land in the share folder and no real ~/.claude fights with the link."""
+    logins and settings land in the share folder. Same rule as setup_claude_dir in maude-bootstrap.sh: an empty folder
+    goes, a folder with the .maude-local marker stays, any other folder with content is moved aside, never deleted."""
     c, s = HOME / ".claude", HOME / "Maude" / ".claude"
     if s.is_dir() and not c.is_symlink():
         try:
             if c.is_dir():
-                c.rmdir()                     # an empty installer-made folder only; content makes this fail
+                try:
+                    c.rmdir()
+                except OSError:
+                    if (c / ".maude-local").exists():
+                        return
+                    os.replace(c, HOME / (".claude.pre-link-%d" % time.time()))
             if not c.exists():
                 os.symlink(s, c)
         except OSError:
             pass
 
 
-def restore_archive(force):
-    """Newest archive that passes every check goes into HOME. Existing files stay unless force."""
+def write_bashrc(block):
+    """Append the keychain block once. Binary mode, temp file + replace, mode kept."""
+    rc = HOME / ".bashrc"
+    old = rc.read_bytes() if rc.exists() else b""
+    if KEYCHAIN_BEGIN.encode() in old:
+        return
+    tmp = rc.with_name(".bashrc.tmp-%d" % os.getpid())
+    try:
+        tmp.write_bytes(old + b"\n" + block)
+        if rc.exists():
+            shutil.copymode(rc, tmp)
+        os.replace(tmp, rc)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def restore_archive(force, first=False):
+    """Newest archive that passes every check goes into HOME. Existing files stay unless force; a differing one
+    keeps the saved version in archive/kept-<UTC>/ (the archive is rotated, that folder never). On the very first
+    restore the saved ~/.claude.json wins over one an installer made (the installer's file is moved aside)."""
     arch = archives()
     if not arch:
         return None
@@ -580,7 +663,7 @@ def restore_archive(force):
         except (ValueError, OSError, tarfile.TarError) as e:
             print("Backup copy %s is not usable (%s), trying the next one." % (m.name[9:25], e), file=sys.stderr)
             continue
-        done, kept, errs = 0, 0, 0
+        done, kept, errs, differ = 0, 0, 0, []
         link_claude()
         shared = (HOME / ".claude").is_symlink()
         with tarfile.open(DEST / "archive" / j["tar"]) as t:
@@ -594,23 +677,25 @@ def restore_archive(force):
                         if not exists:
                             os.chmod(p, final_mode(ti.name, True, ti.mode))
                         continue
+                    if exists and ti.isreg() and first and ti.name == ".claude.json" and file_sha(p) != j["members"][ti.name].get("sha"):
+                        os.replace(p, p.with_name(".claude.json.pre-restore"))
+                        exists = False
                     if exists and not force_here:
                         kept += 1
+                        if ti.isreg() and (p.is_symlink() or not p.is_file() or file_sha(p) != j["members"][ti.name].get("sha")):
+                            differ.append(ti.name)
                         continue
                     if ti.issym():
                         if exists:
                             p.unlink()
                         os.symlink(ti.linkname, p)
                     elif ti.name == BASHRC_MEMBER:
-                        rc = HOME / ".bashrc"
-                        txt = rc.read_text(errors="replace") if rc.exists() else ""
-                        if KEYCHAIN_BEGIN not in txt:
-                            rc.write_text(txt + "\n" + t.extractfile(ti).read().decode())
+                        write_bashrc(t.extractfile(ti).read())
                     else:
                         tmp = p.with_name(p.name + ".tmp-%d" % os.getpid())
                         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                         with os.fdopen(fd, "wb") as o:
-                            o.write(t.extractfile(ti).read())
+                            shutil.copyfileobj(t.extractfile(ti), o)
                         os.chmod(tmp, final_mode(ti.name, False, ti.mode))
                         os.replace(tmp, p)
                     done += 1
@@ -621,16 +706,23 @@ def restore_archive(force):
             if q.is_dir() and not q.is_symlink():
                 os.chmod(q, 0o700)
         print("Restored %d files from the copy of %s (%d existing files kept, %d errors)." % (done, m.name[9:24], kept, errs))
+        if differ or errs:                    # the next saves rotate the archive: keep this generation for good
+            keep_aside(DEST / "archive" / j["tar"])
+            keep_aside(m)
+            print("Kept your own version of: %s\nThe saved version is in %s" % (", ".join(differ) or "-", kept_dir()))
         return True
     print("No usable copy of the settings in the backup.", file=sys.stderr)
     return False
 
 
 def restore_mirror(force):
+    """Copy saved history back. A file the user already has is kept; when it differs, the saved copy goes to
+    archive/kept-<UTC>/mirror/. Gone marks are ignored: a file deleted in the last 7 days is still restored."""
     files = jload(DEST / "mirror.json", {}).get("files", {})
     done = kept = errs = 0
+    differ = []
     for r, v in sorted(files.items()):
-        if not isinstance(v, dict) or v.get("gone"):
+        if not isinstance(v, dict):
             continue
         try:
             if os.path.isabs(r) or ".." in r.split("/") or os.path.normpath(r) != r or not listed(r):
@@ -641,6 +733,9 @@ def restore_mirror(force):
             p = target(r)
             if os.path.lexists(p) and not force:
                 kept += 1
+                if p.is_symlink() or not p.is_file() or p.stat().st_size != v.get("size") or file_sha(p) != v.get("sha"):
+                    keep_aside(src, r)
+                    differ.append(r)
                 continue
             put_file(p, src, final_mode(r, False, int(v.get("mode", 0o600))), v.get("sha"))
             done += 1
@@ -649,6 +744,8 @@ def restore_mirror(force):
         if (done + errs) % 500 == 0 and done + errs:
             print("  history: %d files..." % (done + errs), flush=True)
     print("Restored %d history files (%d existing kept, %d errors)." % (done, kept, errs))
+    if differ:
+        print("Kept your own version of %d history file(s): %s\nThe saved versions are in %s" % (len(differ), ", ".join(differ[:20]) + (" ..." if len(differ) > 20 else ""), kept_dir() / "mirror"))
 
 
 def cmd_restore(a):
@@ -666,7 +763,7 @@ def cmd_restore(a):
     st = state()
     ok = True
     if a.part in ("archive", "all"):
-        r = restore_archive(a.force)
+        r = restore_archive(a.force, "restore" not in st)
         if r is None:
             print("The backup has no saved settings: nothing to restore.")
             st["restore"] = "fresh"
@@ -732,6 +829,8 @@ def main(argv=None):
     t = sub.add_parser("status")
     t.add_argument("--verbose", action="store_true")
     a = ap.parse_args(argv)
+    global _kept
+    _kept = None
     try:
         return {"save": cmd_save, "restore": cmd_restore, "status": cmd_status}[a.cmd](a)
     except KeyboardInterrupt:

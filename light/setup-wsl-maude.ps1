@@ -1098,7 +1098,8 @@ Remove-ItemProperty -Path HKCU:\Software\Maude -Name Share -ErrorAction Silently
 
 # Push host folder path so root-bootstrap.sh can configure the fstab mount.
 $HostFolder | wsl -d $DistroName -u root -- bash -c "cat > /tmp/maude-hostfolder && sed -i 's/\r$//' /tmp/maude-hostfolder"
-$BackupFolder | wsl -d $DistroName -u root -- bash -c "cat > /tmp/maude-backupfolder && sed -i 's/\r$//' /tmp/maude-backupfolder"
+# base64: a piped text with a non-ASCII user name would be damaged by the PowerShell 5.1 code page
+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($BackupFolder)) | wsl -d $DistroName -u root -- bash -c "cat > /tmp/maude-backupfolder.b64"
 
 wsl -d $DistroName -u root -- bash /tmp/root-bootstrap.sh $DefaultUser
 if ($LASTEXITCODE -ne 0) {
@@ -1111,10 +1112,11 @@ wsl --terminate $DistroName
 
 # Restore the saved logins and settings (archive part) before the bootstrap, so it sees them. Best effort:
 # a new sandbox with an empty backup folder restores nothing. The history part runs after the bootstrap.
-$backupTool = "/home/$DefaultUser/.local/bin/maude-backup.py"
+# $HOME is expanded inside the distro, so the user name never passes through a PowerShell argument
+$backupCmd = 'python3 $HOME/.local/bin/maude-backup.py restore --part'
 if (-not $NoRestore) {
     Write-Host "Restoring saved settings (if any)..." -ForegroundColor Gray
-    wsl -d $DistroName -u $DefaultUser -- python3 $backupTool restore --part archive
+    wsl -d $DistroName -u $DefaultUser -- bash -c "$backupCmd archive"
     if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: restore of saved settings had errors (see above). The sandbox works without them." -ForegroundColor Yellow }
 }
 
@@ -1132,7 +1134,7 @@ if ($LASTEXITCODE -ne 0) {
     Write-Host "WARNING: User bootstrap had errors." -ForegroundColor Yellow
 }
 if (-not $NoRestore) {
-    wsl -d $DistroName -u $DefaultUser -- python3 $backupTool restore --part mirror
+    wsl -d $DistroName -u $DefaultUser -- bash -c "$backupCmd mirror"
     if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: restore of saved history had errors (see above)." -ForegroundColor Yellow }
 }
 

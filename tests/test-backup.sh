@@ -104,6 +104,8 @@ b64=$(printf '%s' 'D:\Backup\Maude' | base64 -w0)
 run_e --b64 "$b64"
 assert_eq "new path replaces the old line, others stay" "2" "$(wc -l < "$d/e/etc/fstab")"
 assert_contains "base64 form works" 'D:\Backup\Maude ' "$(cat "$d/e/etc/fstab")"
+run_e 'C:\Users\001x y\Home'
+assert_contains "backslash before three octal digits is written as \\134" 'C:\Users\134001x\040y\Home ' "$(cat "$d/e/etc/fstab")"
 assert_eq "mount point folder made" "yes" "$([ -d "$d/e/mnt/maude-backup" ] && echo yes || echo no)"
 assert_contains "mount is tried" "MOUNT" "$(cat "$d/e/mount.log")"
 assert_eq "wsl.conf is not changed" "default=tester" "$(sed -n 2p "$d/e/etc/wsl.conf")"
@@ -141,33 +143,55 @@ printf '#!/bin/sh\necho hi\n%.0s' $(seq 400) > "$d/f/srv/maude-backup.py"
 try_fetch && rc=0 || rc=$?
 assert_eq "wrong shebang refused" "1" "$rc"
 
+suite_header "backup: wiring texts"
+assert_contains "timer service needs the marker file" "ConditionPathExists=/mnt/maude-backup/.maude-backup-root" "$(cat "$L/maude-bootstrap.sh")"
+assert_contains "setup pipes the backup folder as base64" "ToBase64String([Text.Encoding]::UTF8.GetBytes(\$BackupFolder))" "$(cat "$L/setup-wsl-maude.ps1")"
+assert_eq "setup passes no user name in the restore command" "0" "$(grep -c 'maude-backup.py restore' "$L/setup-wsl-maude.ps1" | grep -c 'DefaultUser' || true)"
+assert_contains "root-bootstrap reads the base64 file" "--b64" "$(cat "$L/root-bootstrap.sh")"
+assert_contains "maude update prints the backup heading only with the marker" '_bk_on=1' "$(cat "$L/maude")"
+
 suite_header "backup: hook after an agent closes (A5)"
 HK=("$REPO/tests/maude-extract.py" "$L/maude.py")
 hook() { python3 -I "${HK[@]}" "$1"; }
-pre='import types
-calls = []
-class R: returncode = 0; stderr = ""
-def fake(*a, **k): calls.append(a[0]); return R()
+pre='calls = []
+class P:
+    returncode = 0
+    pid = 99999999
+    def __init__(self, argv, **kw): calls.append((argv, kw))
+    def communicate(self, timeout=None): return (None, "")
 d = r"'"$d"'/hk"; os.makedirs(d, exist_ok=True)
 marker = Path(d) / "marker"; tool = Path(d) / "tool.py"
 BACKUP_MARKER = marker; BACKUP_TOOL = tool
+import io, contextlib
+def quiet(f, *a):
+    b = io.StringIO()
+    with contextlib.redirect_stdout(b): f(*a)
+    return b.getvalue()
 '
-assert_eq "no marker: nothing runs" "0" "$(hook "$pre"'backup_after_agent(fake); len(calls)')"
-assert_eq "no tool: nothing runs" "0" "$(hook "$pre"'marker.write_text("x"); backup_after_agent(fake); len(calls)')"
-assert_eq "marker and tool: save is called once with a budget" "1 save --budget" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x"); backup_after_agent(fake); "%d %s %s" % (len(calls), calls[0][2], calls[0][3])')"
-assert_eq "not the sandbox: nothing runs" "0" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x"); IS_MAC = True; backup_after_agent(fake); len(calls)')"
-assert_eq "windows: nothing runs" "0" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x"); IS_WIN = True; backup_after_agent(fake); len(calls)')"
-assert_eq "exception: never raises, one yellow line" "1" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x")
+assert_eq "no marker: nothing runs" "0" "$(hook "$pre"'quiet(backup_after_agent, P); len(calls)')"
+assert_eq "no tool: nothing runs" "0" "$(hook "$pre"'marker.write_text("x"); quiet(backup_after_agent, P); len(calls)')"
+assert_eq "marker and tool: one save call with a budget" "1 save --budget" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x"); quiet(backup_after_agent, P); "%d %s %s" % (len(calls), calls[0][0][2], calls[0][0][3])')"
+assert_eq "the child runs in its own session" "True" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x"); quiet(backup_after_agent, P); calls[0][1]["start_new_session"]')"
+assert_eq "one 'Saving backup' line" "1" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x"); len(quiet(backup_after_agent, P).strip().splitlines())')"
+assert_eq "not the sandbox: nothing runs" "0" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x"); IS_MAC = True; quiet(backup_after_agent, P); len(calls)')"
+assert_eq "windows: nothing runs" "0" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x"); IS_WIN = True; quiet(backup_after_agent, P); len(calls)')"
+assert_eq "start fails: never raises, skipped line" "1" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x")
 def boom(*a, **k): raise OSError("x")
-import io, contextlib
-b = io.StringIO()
-with contextlib.redirect_stdout(b): backup_after_agent(boom)
-len(b.getvalue().strip().splitlines())')"
-assert_eq "timeout: never raises" "ok" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x")
-def slow(*a, **k): raise subprocess.TimeoutExpired("x", 1)
-import io, contextlib
-with contextlib.redirect_stdout(io.StringIO()): backup_after_agent(slow)
-"ok"')"
+len([l for l in quiet(backup_after_agent, boom).splitlines() if "skipped" in l])')"
+assert_eq "timeout: kills the group, does not wait, skipped line" "killed skipped" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x")
+class T(P):
+    def communicate(self, timeout=None): raise subprocess.TimeoutExpired("x", 1)
+killed = []
+os.killpg = lambda pid, sig: killed.append(pid)
+o = quiet(backup_after_agent, T)
+("killed" if killed else "no") + " " + ("skipped" if "skipped" in o else "")')"
+assert_eq "Ctrl+C: skips the save, no traceback, group killed" "killed skipped" "$(hook "$pre"'marker.write_text("x"); tool.write_text("x")
+class K(P):
+    def communicate(self, timeout=None): raise KeyboardInterrupt()
+killed = []
+os.killpg = lambda pid, sig: killed.append(pid)
+o = quiet(backup_after_agent, K)
+("killed" if killed else "no") + " " + ("skipped" if "skipped" in o else "")')"
 assert_eq "hook is wired into open_project" "1" "$(grep -c '^            backup_after_agent()' "$L/maude.py")"
 assert_eq "maude has the backup command" "1" "$(grep -c '^    backup)' "$L/maude")"
 

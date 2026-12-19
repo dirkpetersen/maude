@@ -3781,20 +3781,31 @@ BACKUP_TOOL = Path.home() / ".local" / "bin" / "maude-backup.py"
 BACKUP_MARKER = Path("/mnt/maude-backup/.maude-backup-root")
 
 
-def backup_after_agent(run=subprocess.run) -> None:
-    """Sandbox only: save the settings and history once an agent has closed. Best effort with a time limit.
-    Nothing happens (no output) when the backup mount is not enabled. One short yellow line on a problem."""
+def backup_after_agent(popen=subprocess.Popen) -> None:
+    """Sandbox only: save the settings and history once an agent has closed. Best effort, 40 s limit, Ctrl+C skips it.
+    Nothing happens (no output) when the backup mount is not enabled. The child runs in its own session and is
+    killed on a timeout or Ctrl+C without waiting (a hung drvfs call can ignore SIGKILL for a long time)."""
     if current_platform() != "linux-sandbox":
         return
+    p = None
     try:
         if not (BACKUP_MARKER.is_file() and BACKUP_TOOL.is_file()):
             return
-        r = run([sys.executable, str(BACKUP_TOOL), "save", "--budget", "20", "--quiet"], stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, timeout=40, check=False)
-        if r.returncode:
-            line = (r.stderr or "").strip().splitlines()
+        print("Saving backup... (Ctrl+C skips)", flush=True)
+        p = popen([sys.executable, str(BACKUP_TOOL), "save", "--budget", "20", "--quiet"], stdin=subprocess.DEVNULL,
+                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        _, err = p.communicate(timeout=40)
+        if p.returncode:
+            line = (err or "").strip().splitlines()
             print("\033[33m" + (line[0] if line else "Backup did not finish (maude backup status)")[:200] + "\033[0m")
-    except Exception:  # never break the normal start
+    except BaseException as e:  # never break the normal start; Ctrl+C or a timeout skips the save
+        if p is not None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if not isinstance(e, (Exception, KeyboardInterrupt)):
+            raise
         print("\033[33mBackup skipped (maude backup status)\033[0m")
 
 

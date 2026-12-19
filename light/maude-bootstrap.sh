@@ -97,6 +97,7 @@ mkdir -p "$ud/timers.target.wants"
 cat > "$ud/maude-backup.service" <<'UNIT'
 [Unit]
 Description=Maude backup of settings and history
+ConditionPathExists=/mnt/maude-backup/.maude-backup-root
 [Service]
 Type=oneshot
 Nice=19

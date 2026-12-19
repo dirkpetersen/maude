@@ -187,8 +187,8 @@ fi
 
 # ── Backup mount: /mnt/maude-backup (only when setup-wsl-maude.ps1 piped a folder) ──
 # enable-backup.sh writes the one fstab line. Without it, maude-backup.py does nothing (safe state).
-if [[ -s /tmp/maude-backupfolder && -f /tmp/enable-backup.sh ]]; then
-    bash /tmp/enable-backup.sh "$(tr -d '\r' < /tmp/maude-backupfolder)" \
+if [[ -s /tmp/maude-backupfolder.b64 && -f /tmp/enable-backup.sh ]]; then
+    bash /tmp/enable-backup.sh --b64 "$(tr -d '\r\n' < /tmp/maude-backupfolder.b64)" \
         || echo "WARNING: backup mount not configured (the sandbox works without it)."
 fi
 

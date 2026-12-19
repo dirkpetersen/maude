@@ -18,7 +18,9 @@ UID_N=$(id -u "$DEFAULT_USER"); GID_N=$(id -g "$DEFAULT_USER")
 
 MP=/mnt/maude-backup
 mkdir -p "$MP"
-src=${WINPATH// /\\040}
+# A backslash before three octal digits would be read as an fstab escape (\001): write those as \134. Spaces: \040.
+src=$(printf '%s' "$WINPATH" | sed -E 's/\\([0-7]{3})/\\134\1/g')
+src=${src// /\\040}
 line=$(printf '%s %s drvfs defaults,uid=%s,gid=%s,umask=077 0 0' "$src" "$MP" "$UID_N" "$GID_N")
 if ! grep -qxF "$line" /etc/fstab 2>/dev/null; then
   # Drop any stale line for this mount point (old path or options), then add ours.

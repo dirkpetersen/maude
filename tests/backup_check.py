@@ -267,12 +267,40 @@ for i in range(9 * 144):
     w(".gitconfig", "[user]\nv%d\n" % i)
     run("save", "--quiet")
     tick(minutes=10)
-names = [x[0].name[9:24] for x in m.archives()]
-days = {n[:8] for n in names}
-check("retention keeps three copies", len(names) == 3)
-check("retention: newest + earlier day + earlier week", len(days) == 3 and names[0] > names[1] > names[2] and
-      datetime.datetime.strptime(names[2][:8], "%Y%m%d").isocalendar()[:2] < datetime.datetime.strptime(names[0][:8], "%Y%m%d").isocalendar()[:2])
-check("retention: no stray files", len(list((m.DEST / "archive").iterdir())) == 6)
+ages = [(m.now() - datetime.datetime.fromisoformat(x[1]["created"])).total_seconds() / 3600 for x in m.archives()]
+check("retention: bounded (newest 3 + 24 hours + 7 days + 4 weeks)", 20 <= len(ages) <= 38)
+check("retention: newest 3 are the last 3 saves", all(a < 0.6 for a in ages[:3]))
+check("retention: hourly copies for the last day", sum(1 for a in ages if a < 24) >= 22)
+check("retention: a daily copy from about 7 days ago", any(6 * 24 < a < 8 * 24 for a in ages))
+check("retention: no stray files", len(list((m.DEST / "archive").iterdir())) == 2 * len(ages))
+# the same-day damage case: a file deleted or damaged is still in a copy that is 10-30 minutes old
+root = env()
+seed()
+for i in range(5):
+    w(".gitconfig", "[user]\nv%d\n" % i)
+    run("save", "--quiet")
+    tick(minutes=10)
+(m.HOME / ".gitconfig").write_text("")
+run("save", "--quiet")
+tick(minutes=10)
+run("save", "--quiet")
+check("same-day damage: an older copy still has the good file", any(
+    tarfile.open(m.DEST / "archive" / j["tar"]).extractfile(".gitconfig").read().startswith(b"[user]") for _, j in m.archives()))
+
+# 8b. a clock that goes back does not make an old archive the newest
+root = env()
+seed()
+run("save", "--quiet")
+tick(days=2)
+w(".gitconfig", "[user]\nlater\n")
+run("save", "--quiet")
+tick(days=-3)
+w(".gitconfig", "[user]\nclock went back\n")
+run("save", "--quiet")
+check("clock back: the last save is still the newest", tarfile.open(m.DEST / "archive" / m.archives()[0][1]["tar"]).extractfile(".gitconfig").read().endswith(b"back\n"))
+new_home_same_dest(root, "home2")
+run("restore", "--part", "archive")
+check("clock back: restore uses it", (m.HOME / ".gitconfig").read_text().endswith("back\n"))
 
 # 9. mirror: copy, and deletion only after 7 days
 root = env()
@@ -480,7 +508,7 @@ check("next run finishes the rest", len(json.loads((m.DEST / "mirror.json").read
 root = env()
 seed()
 orig_collect = m.collect
-m.collect = lambda prev: 1 / 0
+m.collect = lambda *a: 1 / 0
 rc, out, err = run("save")
 m.collect = orig_collect
 check("crash: one short line, no traceback", rc == 1 and "Traceback" not in err and len(err.strip().splitlines()) == 1)
@@ -527,13 +555,140 @@ run("restore", "--part", "archive")
 check("empty share: link made, login restored through it", (m.HOME / ".claude").is_symlink()
       and (m.HOME / "Maude/.claude/.credentials.json").read_text() == "tok" and (m.HOME / ".claude/settings.json").exists())
 
-# 22. a real ~/.claude with content is not removed by restore
+# 22. a real ~/.claude with content: the migration marker keeps it, anything else is moved aside and the link made
 root = env()
 forge([(tinfo(".claude/settings.json"), b"saved")])
 (m.HOME / "Maude/.claude").mkdir(parents=True)
 w(".claude/mine", "keep")
+w(".claude/.maude-local", "")
 run("restore", "--part", "archive")
-check("real folder with content: kept, not replaced by a link", not (m.HOME / ".claude").is_symlink() and (m.HOME / ".claude/mine").read_text() == "keep")
+check("real folder with the .maude-local marker: kept, no link", not (m.HOME / ".claude").is_symlink() and (m.HOME / ".claude/mine").read_text() == "keep")
+root = env()
+forge([(tinfo(".claude/settings.json"), b"saved")])
+(m.HOME / "Maude/.claude").mkdir(parents=True)
+w(".claude/installer-made", "x")
+run("restore", "--part", "archive")
+aside = list(m.HOME.glob(".claude.pre-link-*"))
+check("installer-made folder with content: moved aside, link made, logins in the share",
+      (m.HOME / ".claude").is_symlink() and len(aside) == 1 and (aside[0] / "installer-made").exists()
+      and (m.HOME / "Maude/.claude/settings.json").read_text() == "saved")
+
+# 23. restore keeps a differing file and the saved generation survives later rotation (never rotated)
+root = env()
+seed()
+run("save", "--quiet")
+new_home_same_dest(root, "home2")
+w(".gitconfig", "[user]\ninstaller\n")
+rc, out, err = run("restore", "--part", "archive")
+kept = list((m.DEST / "archive").glob("kept-*"))
+check("kept file: restore says which and where", ".gitconfig" in out and "kept-" in out)
+check("kept file: the saved generation is in a kept folder", len(kept) == 1 and list(kept[0].glob("settings-*.tar.gz")) and list(kept[0].glob("settings-*.json")))
+check("kept file: your file stays", (m.HOME / ".gitconfig").read_text() == "[user]\ninstaller\n")
+for i in range(40):
+    tick(days=1)
+    w(".gitconfig", "[user]\nday%d\n" % i)
+    run("save", "--quiet")
+check("kept file: later rotation does not touch the kept folder", len(list(kept[0].glob("settings-*.tar.gz"))) == 1 and len(m.archives()) <= 38)
+# the first restore: the saved ~/.claude.json wins over one an installer made
+root = env()
+seed()
+run("save", "--quiet")
+new_home_same_dest(root, "home2")
+w(".claude.json", '{"installer": 1}')
+run("restore", "--part", "archive")
+check("first restore: saved .claude.json wins", json.loads((m.HOME / ".claude.json").read_text()) == {"a": 1})
+check("first restore: the installer's file is moved aside, not deleted", json.loads((m.HOME / ".claude.json.pre-restore").read_text()) == {"installer": 1})
+w(".claude.json", '{"mine": 1}')
+run("restore", "--part", "archive")
+check("later restore: your .claude.json stays", json.loads((m.HOME / ".claude.json").read_text()) == {"mine": 1})
+
+# 24. mirror: differing history kept aside; a smaller or empty source never loses the saved copy
+root = env()
+w(".codex/history.jsonl", "line1\nline2\nline3\n")
+run("save", "--quiet")
+new_home_same_dest(root, "home2")
+w(".codex/history.jsonl", "other\n")
+rc, out, err = run("restore", "--part", "mirror")
+check("mirror restore: differing file kept, saved copy aside", (m.HOME / ".codex/history.jsonl").read_text() == "other\n"
+      and list((m.DEST / "archive").glob("kept-*/mirror/.codex/history.jsonl"))[0].read_text() == "line1\nline2\nline3\n")
+root = env()
+w(".codex/history.jsonl", "line1\nline2\nline3\n")
+run("save", "--quiet")
+(m.HOME / ".codex/history.jsonl").write_text("")
+tick(minutes=10)
+run("save", "--quiet")
+check("empty source: the saved copy is kept aside", any(p.read_text() == "line1\nline2\nline3\n" for p in (m.DEST / "archive").glob("kept-*/mirror/.codex/history.jsonl")))
+w(".codex/history.jsonl", "line1\nline2\nline3\nline4\n")
+tick(minutes=10)
+run("save", "--quiet")
+check("growing file: no extra kept copy", len(list((m.DEST / "archive").glob("kept-*/mirror/.codex/history.jsonl"))) == 1)
+
+# 25. snapshot: a database that cannot be opened is an OSError, not a crash; one bad .db does not stop the save
+root = env()
+seed()
+try:
+    with m.snapshot(m.HOME / "nothing-here.sqlite3"):
+        pass
+    ok = False
+except OSError:
+    ok = True
+check("snapshot: unopenable database raises OSError", ok)
+w(".local/share/kiro-cli/data.sqlite3", "this is not a database")
+rc, out, err = run("save")
+check("one unreadable .db does not stop the save", rc == 0 and len(m.archives()) == 1 and "problem" in err)
+
+# 26. restore ignores gone marks
+root = env()
+w(".codex/history.jsonl", "h\n")
+w(".codex/session_index.jsonl", "i\n")
+run("save", "--quiet")
+(m.HOME / ".codex/history.jsonl").unlink()
+tick(minutes=10)
+run("save", "--quiet")
+check("gone mark is set", json.loads((m.DEST / "mirror.json").read_text())["files"][".codex/history.jsonl"]["gone"])
+new_home_same_dest(root, "home2")
+rc, out, err = run("restore", "--part", "mirror")
+check("gone-marked file is restored", (m.HOME / ".codex/history.jsonl").read_text() == "h\n" and "0 errors" in out)
+
+# 27. the mirror has its own time, even when the archive step is slow
+root = env()
+seed()
+for i in range(5):
+    w(".claude/projects/p/f%d.jsonl" % i, "d")
+import time as _t
+orig_write = m.write_archive
+def slow(*a, **k):
+    _t.sleep(1.3)
+    return orig_write(*a, **k)
+m.write_archive = slow
+rc, out, err = run("save", "--budget", "1")
+m.write_archive = orig_write
+check("mirror advances although the archive used the whole budget", len(json.loads((m.DEST / "mirror.json").read_text())["files"]) == 5)
+
+# 28. big class A files: stream, cap at 20 MB, list the skipped one
+root = env()
+seed()
+w(".grok/big.bin", b"x" * (21 << 20))
+w(".grok/ok.bin", b"y" * (5 << 20))
+rc, out, err = run("save")
+t3 = tarfile.open(m.DEST / "archive" / m.archives()[0][1]["tar"])
+check("over 20 MB: skipped and warned, 5 MB kept", ".grok/big.bin" not in t3.getnames() and ".grok/ok.bin" in t3.getnames() and "problem" in err)
+check("over 20 MB: named in status --verbose", ".grok/big.bin" in run("status", "--verbose")[1])
+new_home_same_dest(root, "home2")
+run("restore", "--part", "archive")
+check("5 MB file restored", (m.HOME / ".grok/ok.bin").stat().st_size == 5 << 20)
+
+# 29. .bashrc: binary safe, mode kept, no temp file left
+root = env()
+seed()
+w(".bashrc", "# top\n%s\nx\n%s\n" % (m.KEYCHAIN_BEGIN, m.KEYCHAIN_END))
+run("save", "--quiet")
+new_home_same_dest(root, "home2")
+w(".bashrc", b"# latin1 \xe9\xff line\n", 0o640)
+run("restore", "--part", "archive")
+data_rc = (m.HOME / ".bashrc").read_bytes()
+check("bashrc: bytes kept, block appended once", data_rc.startswith(b"# latin1 \xe9\xff line\n") and data_rc.count(m.KEYCHAIN_BEGIN.encode()) == 1)
+check("bashrc: mode kept, no temp file", oct((m.HOME / ".bashrc").stat().st_mode & 0o777) == "0o640" and not list(m.HOME.glob(".bashrc.tmp*")))
 
 for r in ROOTS:
     shutil.rmtree(r, ignore_errors=True)

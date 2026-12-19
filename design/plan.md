@@ -165,10 +165,12 @@ Class lists live as data at the top of `maude-backup.py`, one table, so a new ag
 - Budget: `save --budget 20` stops copying after 20 seconds and leaves the rest for the next run (per-file, so it resumes). The first full copy of 1 GB over drvfs
   can take minutes; `migrate` and `status` show a size first.
 
-**Retention** (PROPOSAL, archive): keep three, chosen by age slot, not by count: the newest; the newest one of an earlier UTC day; the newest one of an earlier UTC week.
-Reason: three copies at 10 minute steps are all bad after 30 minutes. With slots, a bad state replaces only "newest". A slot may be empty on a young backup.
-Mirror: a file that vanished from the source gets `gone_since`. The copy is deleted after 7 days, only when no vanish warning is open.
-Overwritten history files are not versioned (limit; history is append-mostly).
+**Retention** (built, archive): time buckets, one small function (`retain`). Keep the newest 3 copies, the newest per hour for 24 hours, per day for 7 days, per week for 4 weeks (at most 38).
+Reason: a file that is deleted or damaged is still in a copy that is minutes or hours old, not only in one slot per day. Order of the copies is a counter in the manifest (`seq`, only grows), so a clock that goes back
+does not make an old copy the newest. A restore that kept a differing file copies its generation to `archive/kept-<UTC>/`, which is never rotated (like `save --skip`).
+Mirror: a file that vanished from the source gets `gone_since`. The copy is deleted after 7 days, only when no vanish warning is open. Restore ignores the gone mark.
+Overwritten history files are not versioned, but history is append-mostly: a source file that is smaller than the saved copy first copies the saved one to `archive/kept-<UTC>/mirror/`.
+A restore that finds a different file keeps it and copies the saved one there too. The archive step and the mirror have each their own time budget. Class A files are streamed (spool folder), 20 MB cap each.
 
 ### 3.4 When it runs (PROPOSAL)
 
@@ -218,7 +220,7 @@ Tests (`tests/test-backup.sh`, python module loaded with `importlib` from the fi
 - empty new home does not overwrite (restore gate), and `--skip` keeps old copies;
 - vanish check blocks a save with 40 % of the files, `--force` allows it;
 - unchanged run writes nothing (compare directory listing and mtimes);
-- retention slots with a fake clock (10 minute steps over 9 days);
+- retention buckets with a fake clock (10 minute steps over 9 days);
 - mirror deletion applied only after 7 days;
 - mountpoint missing or marker missing: exit 0, no write.
 Done when: `make test` passes; on a real sandbox `maude backup save` makes an archive and a mirror, `status` shows sizes and age.
