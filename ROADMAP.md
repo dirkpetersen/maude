@@ -199,6 +199,11 @@ Today, the TUI is Python with Textual, about 10,000 lines, plus shell and PowerS
 - Con: a full rewrite, with a long list of tests to port. Textual has mouse support, forms, dialogs and tables built in.
   In Rust (Ratatui), part of that must be added.
 
+Design: two samples of the start screen, in Rust and in Go, are in [design/start-screen](design/start-screen/README.md).
+DECIDED: Rust. PROPOSAL: the look of the Go sample is the model (logo, highlighted choices, filled button).
+
+![Start screen, Go sample](design/start-screen/screenshots/go-120x36.png)
+
 PROPOSAL: Maude stays in Python for now. Parts move to Rust when the tray app or a remote host needs them.
 The behavior tests are written before the code. A second agent reviews every change.
 

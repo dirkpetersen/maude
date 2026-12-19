@@ -1,0 +1,15 @@
+[package]
+name = "maude-sample-rust"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ratatui = "0.30.2"
+unicode-width = "0.2.3"
+
+[profile.release]
+lto = true
+strip = true
+opt-level = 3
+codegen-units = 1
+panic = "unwind"
