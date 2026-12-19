@@ -65,21 +65,57 @@ bun install -g kanna-code@0.88.0
 declare -F ensure_tool_symlinks >/dev/null && ensure_tool_symlinks
 echo "Tool symlinks updated in ~/.local/bin"
 
-# ── Symlink ~/.claude → ~/Maude/.claude (settings stored on host) ────
-# The drvfs mount is now active (WSL was restarted between step 5 and 6).
-# .claude and Projects dirs were pre-created on Windows by setup-wsl-maude.ps1.
-if [[ -d "$HOME/Maude/.claude" ]]; then
-    if [[ -d "$HOME/.claude" ]] && [[ ! -L "$HOME/.claude" ]]; then
-        rm -rf "$HOME/.claude"
-    fi
-    if [[ ! -L "$HOME/.claude" ]]; then
-        ln -sfn "$HOME/Maude/.claude" "$HOME/.claude"
+# ── ~/.claude: a link to the share (round 1 of the backup work) ──────
+# ~/.claude stays a link to ~/Maude/.claude for every sandbox, so Claude history stays on the host.
+# Nothing is ever deleted here: a link is kept; an empty real folder (an installer made it) is removed with
+# rmdir, which fails on content; a real folder with content that carries the marker .maude-local (written by
+# the migration of round 2) is the live folder and is kept; any other real folder is moved aside to
+# .claude.pre-link-<time>. Without a share folder a real local folder is made.
+setup_claude_dir() {
+    local c="$HOME/.claude" s="$HOME/Maude/.claude"
+    [[ -L "$c" ]] && return 0
+    if [[ -d "$s" ]]; then
+        if [[ -d "$c" ]]; then
+            rmdir "$c" 2>/dev/null || { [[ -f "$c/.maude-local" ]] && return 0; } || true
+            [[ -d "$c" ]] && { mv "$c" "$c.pre-link-$(date +%s)" || return 0; }
+        fi
+        ln -sfn "$s" "$c"
         echo "~/.claude symlinked to ~/Maude/.claude (host-persistent)."
+    else
+        mkdir -p "$c"
+        echo "WARNING: ~/Maude/.claude not found, using local ~/.claude"
     fi
-else
-    mkdir -p "$HOME/.claude"
-    echo "WARNING: ~/Maude/.claude not found, using local ~/.claude"
-fi
+    return 0
+}
+setup_claude_dir
+
+# ── Backup timer (user level, every 10 minutes) ──────────────────────
+# Inert without the backup mount: maude-backup.py then exits at once. A timer only runs while the user manager
+# lives (a terminal is open); the save after each agent close and `maude update` cover the rest.
+ud="$HOME/.config/systemd/user"
+mkdir -p "$ud/timers.target.wants"
+cat > "$ud/maude-backup.service" <<'UNIT'
+[Unit]
+Description=Maude backup of settings and history
+ConditionPathExists=/mnt/maude-backup/.maude-backup-root
+[Service]
+Type=oneshot
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=120
+ExecStart=/usr/bin/python3 %h/.local/bin/maude-backup.py save --budget 60 --quiet
+UNIT
+cat > "$ud/maude-backup.timer" <<'UNIT'
+[Unit]
+Description=Maude backup every 10 minutes
+[Timer]
+OnCalendar=*:0/10
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+ln -sfn ../maude-backup.timer "$ud/timers.target.wants/maude-backup.timer"
+systemctl --user daemon-reload >/dev/null 2>&1 || true
 
 # ── ~/.kanna is a local dir; only ~/.kanna/data links to the host share ──
 declare -F ensure_kanna_layout >/dev/null && ensure_kanna_layout || true

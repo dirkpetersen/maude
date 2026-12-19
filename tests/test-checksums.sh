@@ -51,7 +51,7 @@ actual="$(awk '{print $2}' "$out")"
 assert_eq "paths match installer download keys" "${expected}" "${actual}"
 assert_eq "installer Url count equals listed file count" \
     "$(tr -d '\r' < "${INSTALLER}" | grep -c 'Url *= *"\$GH_RAW/')" "$(wc -l < "$out" | tr -d ' ')"
-assert_eq "exactly 8 files listed" "8" "$(wc -l < "$out" | tr -d ' ')"
+assert_eq "exactly 10 files listed" "10" "$(wc -l < "$out" | tr -d ' ')"
 
 # A reformatted entry (Url/Key split over lines) must make the generator fail
 if command -v python3 >/dev/null 2>&1; then

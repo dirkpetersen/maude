@@ -185,6 +185,13 @@ else
     echo "WARNING: No host folder path found, skipping sandbox mount."
 fi
 
+# ── Backup mount: /mnt/maude-backup (only when setup-wsl-maude.ps1 piped a folder) ──
+# enable-backup.sh writes the one fstab line. Without it, maude-backup.py does nothing (safe state).
+if [[ -s /tmp/maude-backupfolder.b64 && -f /tmp/enable-backup.sh ]]; then
+    bash /tmp/enable-backup.sh --b64 "$(tr -d '\r\n' < /tmp/maude-backupfolder.b64)" \
+        || echo "WARNING: backup mount not configured (the sandbox works without it)."
+fi
+
 # ── Hushlogin (suppress Ubuntu MOTD) ─────────────────────────────────
 touch "/home/$USERNAME/.hushlogin"
 chown "$USERNAME:$USERNAME" "/home/$USERNAME/.hushlogin"
@@ -228,12 +235,12 @@ USER_HOME="/home/$USERNAME"
 mkdir -p "$USER_HOME/bin" "$USER_HOME/.local/bin" "$USER_HOME/.local/state"
 chown -R "$USERNAME:$USERNAME" "$USER_HOME/bin" "$USER_HOME/.local"
 
-# ── ~/.claude symlink is created in maude-bootstrap.sh (step 6) ───────
+# ── ~/.claude is set up in maude-bootstrap.sh (step 6) ────────────────
 # The drvfs mount for ~/Maude isn't active until after WSL restart.
-# Creating the symlink here would leave it broken, causing Claude Code's
+# Creating a link here would leave it broken, causing Claude Code's
 # installer to fail with "mkdir: cannot create directory: File exists".
-# The .claude and Projects dirs are pre-created on the Windows side by
-# setup-wsl-maude.ps1 so they exist when the mount activates.
+# maude-bootstrap.sh keeps ~/.claude a link to the share (it never deletes
+# ~/.claude; a real folder with content is moved aside, never removed).
 
 # ── Profile.d scripts (welcome + shell tweaks) ────────────────────────
 # Both files live in the repo; they're piped to /tmp by the PowerShell
@@ -314,6 +321,11 @@ su - "$USERNAME" -c '
 if [[ -f /tmp/maude-launcher ]]; then
     install -m 755 -o "$USERNAME" -g "$USERNAME" /tmp/maude-launcher "/home/$USERNAME/.local/bin/maude"
     echo "'maude' launcher installed to ~/.local/bin/maude"
+fi
+
+# ── Install maude-backup.py (if copied to /tmp by setup script) ───────
+if [[ -f /tmp/maude-backup.py ]]; then
+    install -m 755 -o "$USERNAME" -g "$USERNAME" /tmp/maude-backup.py "/home/$USERNAME/.local/bin/maude-backup.py"
 fi
 
 # ── Install packages from stdin (fallback — normally baked into template) ─

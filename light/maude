@@ -33,6 +33,7 @@ show_help() {
     echo -e "  ${CYAN}maude tui${NC}                 Interactive project launcher (experimental)"
     echo -e "  ${CYAN}maude web${NC}                 Launch web UI (kanna, experimental)"
     echo -e "  ${CYAN}maude github${NC}              Wizard for Git/SSH/GPG (Textual UI)"
+    echo -e "  ${CYAN}maude backup${NC} <cmd>        Save and restore settings and history: save | restore | status"
     echo -e "  ${CYAN}maude update${NC}              Update Claude Code, Bun, the maude TUI, and kanna"
     echo -e "  ${CYAN}maude help${NC}                Show this help message"
     echo ""
@@ -230,6 +231,26 @@ _fetch_pplx_tui() {
     fi
     rm -f "$tmp"
     [[ $rc -eq 0 ]] || echo -e "${YELLOW}perplexity-tui.py not updated (kept existing copy, if any)${NC}" >&2
+    return "$rc"
+}
+
+# Download maude-backup.py (the settings backup tool) to ~/.local/bin: shebang, size and import checked, then mv.
+# Any failure keeps the old file and returns 1.
+MAUDE_BACKUP_PY="$HOME/.local/bin/maude-backup.py"
+_fetch_backup_tool() {
+    local ts="${1:-$(date +%s)}" tmp rc=0
+    tmp="${MAUDE_BACKUP_PY}.new.$$"
+    mkdir -p "$(dirname "$MAUDE_BACKUP_PY")"
+    if curl -fsSL "$GH_RAW/maude-backup.py?cache=${ts}" -o "$tmp" \
+       && [[ $(wc -c < "$tmp") -gt 2000 && "$(head -n 1 "$tmp")" == "#!/usr/bin/env python3" ]] \
+       && grep -q '^def main' "$tmp" && grep -q '^if __name__ == "__main__":' "$tmp" \
+       && (cd "$(dirname "$tmp")" && PYTHONSAFEPATH=1 timeout 30 python3 -c "$_MAUDE_PY_CHECK" "$(basename "$tmp")" >/dev/null 2>&1 </dev/null); then
+        chmod +x "$tmp" && mv -f "$tmp" "$MAUDE_BACKUP_PY" || rc=1
+    else
+        rc=1
+    fi
+    rm -f "$tmp"
+    [[ $rc -eq 0 ]] || echo -e "${YELLOW}maude-backup.py not updated (kept existing copy, if any)${NC}" >&2
     return "$rc"
 }
 
@@ -738,6 +759,7 @@ update_all() {
           exit 1
       fi
       _fetch_pplx_tui "$ts" 2>&1 || true  # the Perplexity CLI agent: its failure must not fail the maude.py job
+      _fetch_backup_tool "$ts" 2>&1 || true  # the backup tool: same rule
     ) > "${JOUT[maudepy]}" 2>&1 8>&- &
     JPID[maudepy]=$!
 
@@ -896,6 +918,13 @@ update_all() {
         rc=1
     fi
     echo ""
+
+    # Backup: one save (best effort, time limited). Not enabled = no output at all.
+    if [[ -f "$MAUDE_BACKUP_PY" && -f /mnt/maude-backup/.maude-backup-root ]]; then
+        echo -e "${BOLD}Saving the sandbox settings (backup)...${NC}"
+        timeout -k 5 90 python3 "$MAUDE_BACKUP_PY" save --budget 40 </dev/null || echo -e "${YELLOW}  backup save did not finish (see: maude backup status)${NC}"
+        echo ""
+    fi
 
     echo -e "${BOLD}Refreshing the login welcome (welcome.sh)...${NC}"
     local welcome_dst="$MAUDE_LIB_DIR/welcome.sh"
@@ -1283,6 +1312,11 @@ case "$1" in
     github)
         launch_setup_git
         exit 0
+        ;;
+    backup)
+        shift
+        [[ -f "$MAUDE_BACKUP_PY" ]] || _fetch_backup_tool || exit 1
+        exec python3 "$MAUDE_BACKUP_PY" "$@"
         ;;
     update)
         # Set by maude_maybe_update: this is the re-exec'd continuation of a
