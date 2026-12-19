@@ -78,9 +78,11 @@ for i in range(N):
         h.mkdir(exist_ok=True)
         tool(h, ["restore", "--part", "archive", "--new-home"], random.random() * 0.2)
         tool(h, ["restore", "--part", "mirror"], random.random() * 0.2)
+for f in (dest / ".tmp").glob("*"):         # temp files younger than 1 hour stay (another sandbox may use them)
+    os.utime(f, (1, 1))
 check("the last normal save works", tool(src, ["save", "--quiet"]) == 0)
-check("no spool, snapshot or temp folder left", not list((Path(str(src) + "-state")).glob("maude-*")) and not (dest / ".tmp").exists()
-      and not [p for p in dest.rglob("*") if ".tmp-" in p.name])
+check("no spool, snapshot or temp folder left", not list((Path(str(src) + "-state")).glob("maude-*")) and not list((dest / ".tmp").glob("*"))
+      and not [p for p in dest.rglob("*") if "mbk-tmp-" in p.name])
 want = {r: p for r, p in files(src).items() if not r.endswith(".sqlite")}
 mir = {r: p for r, p in files(dest / "mirror").items()}
 check("every history file is in the mirror, same content", all(r in mir and sha(mir[r]) == sha(p) for r, p in want.items() if r.startswith(".codex/sessions")))

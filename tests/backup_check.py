@@ -14,6 +14,7 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+import time
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("mb", sys.argv[1])
@@ -793,10 +794,13 @@ seed()
 (m.STATE / "maude-snap-ab12cd34").mkdir()
 (m.STATE / "maude-other").mkdir()
 (m.DEST / ".tmp").mkdir()
-(m.DEST / ".tmp/x.tmp-5").write_text("half")
+(m.DEST / ".tmp/x.mbk-tmp-5").write_text("half")
+os.utime(m.DEST / ".tmp/x.mbk-tmp-5", (1, 1))
+(m.DEST / ".tmp/fresh.mbk-tmp-6").write_text("another sandbox is writing")
 run("save", "--quiet")
 check("stale spool and temp files are removed after the lock", not (m.STATE / "maude-spool-ab12cd34").exists() and not (m.STATE / "maude-snap-ab12cd34").exists()
-      and not (m.DEST / ".tmp/x.tmp-5").exists())
+      and not (m.DEST / ".tmp/x.mbk-tmp-5").exists())
+check("a young temp file (another sandbox) stays", (m.DEST / ".tmp/fresh.mbk-tmp-6").exists())
 check("a folder that does not match the pattern stays", (m.STATE / "maude-other").exists())
 sp = m.STATE / "sp"
 sp.mkdir()
@@ -813,11 +817,11 @@ c.execute("create table t(a)")
 c.execute("insert into t values(?)", (os.urandom(22 << 20),))
 c.commit()
 c.close()
-w(".codex/auth.json.tmp-1234", "half")
+w(".codex/auth.json.mbk-tmp-1234", "half")
 rc, out, err = run("save", "--quiet")
 names = tarfile.open(m.DEST / "archive" / m.archives()[0][1]["tar"]).getnames()
 check("a 22 MB login database is in the archive", ".local/share/kiro-cli/data.sqlite3" in names)
-check("leftover *.tmp-<pid> files are not saved", ".codex/auth.json.tmp-1234" not in names)
+check("leftover *.tmp-<pid> files are not saved", ".codex/auth.json.mbk-tmp-1234" not in names)
 
 # 35. (second review 7) parent folders made by restore
 root = env()
@@ -845,6 +849,127 @@ for i in range(200):
     if i in (30, 199):
         sizes[i] = sum(q.stat().st_size for q in m.DEST.rglob("*") if q.is_file())
 check("200 saves: the backup stays bounded", sizes[199] < sizes[30] * 1.5 and not (m.DEST / "aside").exists())
+
+# 37. (third review 1) a history file the restore could not read is never deleted
+root = env()
+seed()
+for i in range(3):
+    w(".codex/sessions/s%d.jsonl" % i, "line %d\n" % i)
+run("save", "--quiet")
+new_home_same_dest(root, "home2")
+_put2 = m.put_file
+def flaky(dest, src, *a, **k):
+    if str(dest).endswith("s1.jsonl"):
+        raise OSError("locked by a scanner")
+    return _put2(dest, src, *a, **k)
+m.put_file = flaky
+run("restore", "--part", "all")
+check("unreadable at restore: the path is in the state, the restore is done", m.state().get("history_errors") == [".codex/sessions/s1.jsonl"] and m.state().get("history") == "done")
+tick(days=9)
+run("save", "--quiet")
+tick(days=9)
+run("save", "--quiet")
+mj = json.loads((m.DEST / "mirror.json").read_text())["files"]
+check("unreadable at restore: the mirror copy is not marked gone or deleted after 18 days", (m.DEST / "mirror/.codex/sessions/s1.jsonl").exists() and not mj[".codex/sessions/s1.jsonl"].get("gone"))
+check("unreadable at restore: status shows it", "1 file(s) not restored" in run("status")[1])
+m.put_file = _put2
+run("save", "--quiet")
+check("the next save restores it quietly and clears the state", (m.HOME / ".codex/sessions/s1.jsonl").exists() and "history_errors" not in m.state())
+m.put_file = flaky
+new_home_same_dest(root, "home3")
+run("restore", "--part", "all")
+(m.DEST / "mirror.json").exists()
+m.put_file = _put2
+shutil.rmtree(m.HOME / ".codex")
+tick(days=1)
+run("save", "--quiet", "--force")
+check("save --force drops the protection", "history_errors" not in m.state())
+
+# 38. (third review 2) no new kept folder per unfinished run; a timed restore always progresses
+root = env()
+seed()
+w(".codex/sessions/s0.jsonl", "saved\n")
+run("save", "--quiet")
+new_home_same_dest(root, "home2")
+w(".codex/sessions/s0.jsonl", "mine\n")
+for i in range(3):
+    tick(minutes=1)
+    run("restore", "--part", "mirror")
+check("a differing file is kept aside once, not once per run", len(list((m.DEST / "archive").glob("kept-*/mirror/.codex/sessions/s0.jsonl"))) == 1)
+root = env()
+seed()
+for i in range(6):
+    w(".codex/sessions/s%d.jsonl" % i, "line %d\n" % i)
+run("save", "--quiet")
+new_home_same_dest(root, "home2")
+st2, calls = {}, 0
+with contextlib.redirect_stdout(io.StringIO()):
+    while calls < 10 and not m.restore_mirror(False, st2, time.monotonic() - 5):
+        calls += 1
+check("a restore with no time left still progresses and finishes", calls <= 7 and len(list((m.HOME / ".codex/sessions").glob("*.jsonl"))) == 6 and "history_pos" not in st2)
+
+# 39. (third review 3) only M paths, nothing through a folder link
+root = env()
+seed()
+(m.DEST / "mirror/.ssh").mkdir(parents=True)
+(m.DEST / "mirror/.ssh/id_x").write_text("not history")
+(root / "outside").mkdir()
+(root / "outside/evil.jsonl").write_text("evil")
+(m.DEST / "mirror/.codex").mkdir()
+os.symlink(root / "outside", m.DEST / "mirror/.codex/sessions")
+sh = lambda t: hashlib.sha256(t.encode()).hexdigest()
+(m.DEST / "mirror.json").write_text(json.dumps({"v": 1, "files": {
+    ".ssh/id_x": {"sha": sh("not history"), "mode": 0o600, "size": 11},
+    ".codex/sessions/evil.jsonl": {"sha": sh("evil"), "mode": 0o644, "size": 4}}}))
+run("restore", "--part", "mirror")
+check("mirror restore: a path outside the M list is refused", not (m.HOME / ".ssh/id_x").exists())
+check("mirror restore: a path through a folder link is refused", not (m.HOME / ".codex/sessions/evil.jsonl").exists())
+
+# 40. (third review 4) restore waits for the lock
+root = env()
+seed()
+run("save", "--quiet")
+import fcntl, threading
+held = open(m.STATE / "backup.lock", "w")
+fcntl.flock(held, fcntl.LOCK_EX)
+_lock = m.lock
+m.lock = lambda wait=0: _lock(1)
+rc, out, err = run("restore", "--part", "mirror")
+m.lock = _lock
+check("restore with a busy lock: one line, exit code 1", rc == 1 and len(err.strip().splitlines()) == 1)
+threading.Timer(0.5, lambda: fcntl.flock(held, fcntl.LOCK_UN)).start()
+rc, out, err = run("restore", "--part", "mirror")
+check("restore waits for the lock and then runs", rc == 0)
+held.close()
+
+# 41. (third review 6) leftovers of a killed run
+root = env()
+seed()
+run("save", "--quiet")
+tar = list((m.DEST / "archive").glob("settings-*.tar.gz"))[0]
+os.utime(tar, (1, 1))
+orphan_tar = m.DEST / "archive/settings-20200101T000000Z.tar.gz"
+orphan_tar.write_bytes(b"half")
+os.utime(orphan_tar, (1, 1))
+young = m.DEST / "archive/settings-20200102T000000Z.tar.gz"
+young.write_bytes(b"half")
+w(".codex/sessions/a.jsonl.mbk-tmp-77", "half restore")
+w(".codex/sessions/user.tmp-77", "a user file")
+(m.DEST / "mirror/.codex/sessions").mkdir(parents=True)
+(m.DEST / "mirror/.codex/sessions/lost.jsonl").write_text("no entry")
+tick(days=1)
+run("save", "--quiet")
+check("a tar without a manifest older than 1 hour is removed", not orphan_tar.exists() and tar.exists())
+check("a young tar without a manifest stays", young.exists())
+check("a temp file of a killed restore is removed, a user file stays", not (m.HOME / ".codex/sessions/a.jsonl.mbk-tmp-77").exists() and (m.HOME / ".codex/sessions/user.tmp-77").exists())
+check("a mirror file without an entry is adopted into the manifest", ".codex/sessions/lost.jsonl" in json.loads((m.DEST / "mirror.json").read_text())["files"])
+root = env()
+orphan_tar = m.DEST / "archive/settings-20200101T000000Z.tar.gz"
+orphan_tar.parent.mkdir(parents=True)
+orphan_tar.write_bytes(b"only copy")
+os.utime(orphan_tar, (1, 1))
+m.clean()
+check("a tar without a manifest stays when no complete archive exists", orphan_tar.exists())
 
 for r in ROOTS:
     shutil.rmtree(r, ignore_errors=True)

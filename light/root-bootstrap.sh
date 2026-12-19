@@ -239,8 +239,8 @@ chown -R "$USERNAME:$USERNAME" "$USER_HOME/bin" "$USER_HOME/.local"
 # The drvfs mount for ~/Maude isn't active until after WSL restart.
 # Creating a link here would leave it broken, causing Claude Code's
 # installer to fail with "mkdir: cannot create directory: File exists".
-# maude-bootstrap.sh keeps a link, or makes a real local folder when the
-# backup mount is active (it never deletes ~/.claude).
+# maude-bootstrap.sh keeps ~/.claude a link to the share (it never deletes
+# ~/.claude; a real folder with content is moved aside, never removed).
 
 # ── Profile.d scripts (welcome + shell tweaks) ────────────────────────
 # Both files live in the repo; they're piped to /tmp by the PowerShell

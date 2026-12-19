@@ -97,7 +97,7 @@ def listed(r):
     return any(r == x or r.startswith(x + "/") for x in A + M)
 
 
-TMP_RE = re.compile(r".*\.tmp-\d+")
+TMP_RE = re.compile(r".*\.mbk-tmp-\d+")      # the exact name of this tool's own temp files
 
 
 def keep(n):
@@ -108,7 +108,7 @@ def tmp_of(p):
     """Temp name for an atomic write. Below the backup folder all temp files live in DEST/.tmp (one folder to clean)."""
     d = DEST / ".tmp" if DEST in Path(p).parents else Path(p).parent
     d.mkdir(parents=True, exist_ok=True)
-    return d / (Path(p).name + ".tmp-%d" % os.getpid())
+    return d / (Path(p).name + ".mbk-tmp-%d" % os.getpid())
 
 
 def clean():
@@ -116,7 +116,13 @@ def clean():
     for d in STATE.glob("maude-*-*"):
         if re.fullmatch(r"maude-(spool|snap)-\w{8}", d.name) and d.is_dir():
             shutil.rmtree(d, ignore_errors=True)
-    shutil.rmtree(DEST / ".tmp", ignore_errors=True)
+    for f in (DEST / ".tmp").glob("*") if (DEST / ".tmp").is_dir() else []:     # another sandbox may be writing: only old ones
+        if time.time() - f.stat().st_mtime > 3600:
+            f.unlink(missing_ok=True)
+    if archives():                           # a tar without a manifest, older than 1 hour, is a killed save
+        for t in (DEST / "archive").glob("settings-*.tar.gz"):
+            if not t.with_name(t.name[:-7] + ".json").exists() and time.time() - t.stat().st_mtime > 3600:
+                t.unlink(missing_ok=True)
 
 
 def inside_home(p):
@@ -150,6 +156,9 @@ def walk(root):
     for d, dirs, files in os.walk(p):
         ok = lambda n: keep(n) and (Path(d) / n).relative_to(p).as_posix() not in skip
         dirs[:] = sorted(n for n in dirs if ok(n))
+        for f in files:                       # a restore that was killed leaves its own temp file here
+            if TMP_RE.fullmatch(f):
+                (Path(d) / f).unlink(missing_ok=True)
         for n in sorted(dirs + [f for f in files if ok(f)]):
             fp = Path(d) / n
             try:
@@ -202,7 +211,11 @@ def kept_dir():
 
 def keep_aside(src, rel=None):
     """Copy a file into the kept folder (mirror files keep their relative path under mirror/)."""
-    dst = kept_dir() / ("mirror/" + rel if rel else Path(src).name)
+    sub = "mirror/" + rel if rel else Path(src).name
+    size = Path(src).stat().st_size
+    if any(k.stat().st_size == size and file_sha(k) == file_sha(src) for k in (DEST / "archive").glob("kept-*/" + sub)):
+        return                                # the same content is already kept
+    dst = kept_dir() / sub
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src, dst)
 
@@ -490,12 +503,22 @@ def mirror_sync(deadline, force, st, problems):
     man = jload(mp, {"v": 1, "files": {}})
     files = man.setdefault("files", {})
     src = mirror_sources()
+    prot = set() if force else set(st.get("history_errors", []))      # not restored yet: never marked gone, never deleted
+    dirty = False
+    day = now().strftime("%Y%m%d")
+    if st.get("adopt_day") != day:            # shortcut: one walk of the mirror per day finds files a killed save left without an entry
+        st["adopt_day"] = day
+        for r in mirror_files():
+            f = DEST / "mirror" / r
+            if r not in files and mirror_ok(r) and f.is_file():
+                files[r] = {"sig": None, "size": f.stat().st_size, "sha": file_sha(f), "mode": 0o600, "gone": None}
+                dirty = True
     live = [r for r, v in files.items() if not v.get("gone")]
-    lost = [r for r in live if r not in src]
+    lost = [r for r in live if r not in src and r not in prot]
     if len(live) >= 20 and len(lost) * 2 > len(live) and not force:
         st["warning"] = "mirror: %d of %d saved history files are gone from the sandbox; nothing changed (save --force accepts)" % (len(lost), len(live))
         return None
-    t, dirty, partial, nowt, flushed = 0, False, False, now().timestamp(), time.monotonic()
+    t, partial, nowt, flushed = 0, False, now().timestamp(), time.monotonic()
     for r in sorted(src):
         e, s = files.get(r), sig(HOME / r, src[r])
         if e and not e.get("gone") and e.get("sig") == s:
@@ -522,7 +545,7 @@ def mirror_sync(deadline, force, st, problems):
             files[r]["gone"], dirty = nowt, True
     expire_aside()
     if not st.get("warning"):                 # delete a copy only 7 days after it vanished, and never while a warning is open
-        for r in [r for r, v in files.items() if v.get("gone") and nowt - v["gone"] > KEEP_GONE_DAYS * 86400]:
+        for r in [r for r, v in files.items() if v.get("gone") and r not in prot and nowt - v["gone"] > KEEP_GONE_DAYS * 86400]:
             (DEST / "mirror" / r).unlink(missing_ok=True)
             del files[r]
             dirty = True
@@ -531,14 +554,18 @@ def mirror_sync(deadline, force, st, problems):
     return t, partial
 
 
-def lock():
+def lock(wait=0):
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     f = open(STATE / "backup.lock", "w")
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return None
-    return f
+    end = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError:
+            if time.monotonic() >= end:
+                return None
+            time.sleep(1)
 
 
 def hint(st, always=False):
@@ -578,9 +605,14 @@ def cmd_save(a):
     arch = archives()
     prev = dict(arch[0][1]["members"], __tar__=str(DEST / "archive" / arch[0][1]["tar"])) if arch else {}
     clean()
+    if a.force:
+        st.pop("history_errors", None)
     if st.get("history") == "pending":    # an interrupted history restore: continue it first; no gone marks or deletions until it is done
-        if restore_mirror(False, time.monotonic() + a.budget):
+        if restore_mirror(False, st, time.monotonic() + a.budget):
             st["history"] = "done"
+        save_state(st)
+    elif st.get("history_errors"):        # files the restore could not read: try again quietly
+        restore_mirror(False, st, time.monotonic() + a.budget, only=set(st["history_errors"]))
         save_state(st)
     sp = Path(tempfile.mkdtemp(prefix="maude-spool-", dir=STATE))
     try:
@@ -690,7 +722,7 @@ def write_bashrc(block):
     old = rc.read_bytes() if rc.exists() else b""
     if KEYCHAIN_BEGIN.encode() in old:
         return
-    tmp = rc.with_name(".bashrc.tmp-%d" % os.getpid())
+    tmp = rc.with_name(".bashrc.mbk-tmp-%d" % os.getpid())
     try:
         tmp.write_bytes(old + b"\n" + block)
         if rc.exists():
@@ -743,7 +775,7 @@ def restore_archive(force, new_home=False):
                     elif ti.name == BASHRC_MEMBER:
                         write_bashrc(t.extractfile(ti).read())
                     else:
-                        tmp = p.with_name(p.name + ".tmp-%d" % os.getpid())
+                        tmp = p.with_name(p.name + ".mbk-tmp-%d" % os.getpid())
                         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                         with os.fdopen(fd, "wb") as o:
                             shutil.copyfileobj(t.extractfile(ti), o)
@@ -782,23 +814,34 @@ def mirror_files():
     return files
 
 
-def restore_mirror(force, deadline=None):
+def mirror_ok(r):
+    """A history path from the manifest or the folder: relative, in the M list, and really below <dest>/mirror (no folder links)."""
+    base = os.path.realpath(DEST / "mirror")
+    return (not os.path.isabs(r) and ".." not in r.split("/") and os.path.normpath(r) == r
+            and any(r == x or r.startswith(x + "/") for x in M) and os.path.realpath(DEST / "mirror" / r).startswith(base + os.sep))
+
+
+def restore_mirror(force, st, deadline=None, only=None):
     """Copy saved history back. A file the user already has is kept; when it differs, the saved copy goes to
-    archive/kept-<UTC>/mirror/. Gone marks are ignored: a file deleted in the last 7 days is still restored. A saved
-    file whose checksum does not match its entry (a kill during a save) is restored anyway, with a warning. Returns
-    True when every file was handled (False = the time ran out; state history stays pending)."""
+    archive/kept-<UTC>/mirror/ (once). Gone marks are ignored. A saved file whose checksum does not match its entry
+    is restored anyway, with a warning. A file that cannot be read now (OSError) goes to st["history_errors"]: a save
+    retries it quietly and never marks it gone or deletes it. st["history_pos"] is where a timed run stopped.
+    Returns True when every file was handled."""
     files = mirror_files()
-    done = kept = errs = 0
-    differ, odd = [], []
-    complete = True
+    done = kept = errs = handled = 0
+    differ, odd, bad, ok = [], [], set(), set()
+    complete, last = True, ""
+    pos = "" if only is not None else st.get("history_pos", "")
     for r, v in sorted(files.items()):
-        if not isinstance(v, dict):
+        if (only is not None and r not in only) or (pos and r <= pos) or not isinstance(v, dict):
             continue
-        if deadline and time.monotonic() > deadline:
+        if deadline and handled and time.monotonic() > deadline:
             complete = False
             break
+        handled += 1
+        last = r
         try:
-            if os.path.isabs(r) or ".." in r.split("/") or os.path.normpath(r) != r or not listed(r):
+            if not mirror_ok(r):
                 raise ValueError("path not allowed")
             src = DEST / "mirror" / r
             if not stat.S_ISREG(src.lstat().st_mode):
@@ -814,18 +857,34 @@ def restore_mirror(force, deadline=None):
                 if p.is_symlink() or not p.is_file() or file_sha(p) != file_sha(src):
                     keep_aside(src, r)
                     differ.append(r)
-                continue
-            put_file(p, src, final_mode(r, False, int(v.get("mode", 0o600))), want)
-            done += 1
-        except (OSError, ValueError, TypeError):
+            else:
+                put_file(p, src, final_mode(r, False, int(v.get("mode", 0o600))), want)
+                done += 1
+            ok.add(r)
+        except OSError:
             errs += 1
-        if (done + errs) % 500 == 0 and done + errs:
+            bad.add(r)
+        except (ValueError, TypeError):
+            errs += 1
+        if (done + errs) % 500 == 0 and done + errs and only is None:
             print("  history: %d files..." % (done + errs), flush=True)
+    left = (set(st.get("history_errors", [])) - ok) | bad
+    st["history_errors"] = sorted(left)
+    if not left:
+        st.pop("history_errors")
+    if complete:
+        st.pop("history_pos", None)
+    elif only is None:
+        st["history_pos"] = last
+    if only is not None and not (errs or odd or differ):
+        return complete                       # a quiet retry
     print("Restored %d history files (%d existing kept, %d errors)." % (done, kept, errs))
+    if bad:
+        print("%d history file(s) could not be read; a later save tries again (status lists them)." % len(bad))
     if odd:
         print("Warning: %d saved file(s) did not match their checksum (a save was interrupted); restored as they are: %s" % (len(odd), ", ".join(odd[:10]) + (" ..." if len(odd) > 10 else "")))
     if differ:
-        print("Kept your own version of %d history file(s): %s\nThe saved versions are in %s" % (len(differ), ", ".join(differ[:20]) + (" ..." if len(differ) > 20 else ""), kept_dir() / "mirror"))
+        print("Kept your own version of %d history file(s): %s\nThe saved versions are in %s" % (len(differ), ", ".join(differ[:20]) + (" ..." if len(differ) > 20 else ""), _kept or "archive/kept-*/mirror"))
     return complete
 
 
@@ -833,10 +892,14 @@ def cmd_restore(a):
     if not enabled():
         print("Backup is not enabled; nothing to restore.")
         return 0
-    lk = lock()
+    lk = lock(60)
     if lk is None:
-        return 0
+        print("Another backup run holds the lock; try again in a minute.", file=sys.stderr)
+        return 1
     clean()
+    for r in A + M:                           # the walk removes temp files a killed restore left in the home
+        for _ in walk(r):
+            pass
     if a.list:
         for m, j in archives():
             f, b = counts(j["members"])
@@ -859,7 +922,7 @@ def cmd_restore(a):
     if a.part in ("mirror", "all") and has_mirror():
         st["restore"], st["history"] = "done", "pending"
         save_state(st)
-        if restore_mirror(a.force):
+        if restore_mirror(a.force, st):
             st["history"] = "done"
     save_state(st)
     return 0 if ok else 1
@@ -883,6 +946,8 @@ def cmd_status(a):
     files = jload(DEST / "mirror.json", {}).get("files", {})
     live = [v for v in files.values() if not v.get("gone")]
     print("  history: %d files, %d MB" % (len(live), sum(v.get("size", 0) for v in live) >> 20))
+    if st.get("history_errors"):
+        print("  history: %d file(s) not restored yet (a save retries them)%s" % (len(st["history_errors"]), ": " + ", ".join(st["history_errors"][:20]) if a.verbose else ""))
     if (HOME / ".claude").is_symlink():
         print("  Claude history is on the share (~/Maude/.claude), not in this backup.")
     if st.get("last"):
