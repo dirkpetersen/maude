@@ -617,4 +617,31 @@ finally:
     maude._spawn, maude._pause = real_spawn, real_pause
 
 
+# M: a fresh sandbox (no ~/.maude settings or records) on a share that already holds .maude/usage.json and tags.json
+# (made by maude.exe without a sandbox): ticks and tags are read as they are, and the migration changes neither file.
+import json
+for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
+    if f.exists():
+        f.unlink()
+sh = home / "Maude" / ".maude"
+import shutil
+shutil.rmtree(sh, ignore_errors=True)
+sh.mkdir()
+pm = [home / "Maude" / "Projects" / n for n in ("m1", "m2")]
+for q in pm:
+    q.mkdir(parents=True, exist_ok=True)
+um = maude.usage_defaults()
+um["agents"]["Codex"]["work"] = False
+(sh / "usage.json").write_text(json.dumps(um))
+(sh / "tags.json").write_text(json.dumps({"m1": "work", "m2": "home"}))
+before = ((sh / "usage.json").read_bytes(), (sh / "tags.json").read_bytes())
+maude.seed_share(maude.load_settings())
+check("M: shared ticks and tags are read by a fresh sandbox",
+      maude.load_usage()["agents"]["Codex"]["work"] is False and [maude.project_tag(str(q)) for q in pm] == ["work", "home"])
+maude.migrate_workhome(lambda: pm, stl)
+check("M: migration leaves the tags and ticks unchanged",
+      maude.load_usage() == um and [maude.project_tag(str(q)) for q in pm] == ["work", "home"]
+      and ((sh / "usage.json").read_bytes(), (sh / "tags.json").read_bytes()) == before)
+
+
 sys.exit(1 if fails else 0)

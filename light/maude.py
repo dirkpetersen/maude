@@ -2165,17 +2165,38 @@ def usage_defaults() -> dict:
             for section, rows in (("agents", USAGE_AGENTS), ("platforms", USAGE_PLATFORMS))}
 
 
-TAGS_SHARE = ".maude-tags.json"
+SHARE_DIR = ".maude"
+USAGE_SHARE = "usage.json"
+TAGS_SHARE = "tags.json"
 
 
-def usage_share_file(name: str = ".maude-usage.json") -> Path | None:
-    """<share root>/.maude-usage.json (the Work/Home ticks) or, with name=TAGS_SHARE, the project tags: shared by the
-    sandbox and maude.exe (never a key). None on macOS (no share) and when the share folder does not exist (it is
-    never created here)."""
+def _share_dir_linked(f: Path) -> bool:
+    """True when the file sits in a <share>/.maude that is a link: a sandbox agent could point it elsewhere."""
+    return f.parent.name == SHARE_DIR and f.parent.is_symlink()
+
+
+def usage_share_file(name: str = USAGE_SHARE) -> Path | None:
+    """<share root>/.maude/usage.json (the Work/Home ticks) or, with name=TAGS_SHARE, tags.json (the project tags):
+    shared by the sandbox and maude.exe (never a key). None on macOS (no share) and when the share folder does not
+    exist (it is never created here; <share>/.maude is created only by a move or a write). An old
+    <share>/.maude-<name> is moved into place once; if that fails the old path is returned, so nothing is lost."""
     if IS_MAC:
         return None
     root = PROJECTS_DIR.parent
-    return root / name if root.is_dir() else None
+    if not root.is_dir():
+        return None
+    d = root / SHARE_DIR
+    new, old = d / name, root / (".maude-" + name)
+    if d.is_symlink() or os.path.lexists(new) or old.is_symlink() or not old.is_file():
+        return new
+    try:
+        d.mkdir(exist_ok=True)
+        os.replace(old, new)  # one try: the next call tries again
+    except FileNotFoundError:
+        pass  # the other side moved it at the same moment
+    except OSError:
+        return old
+    return new
 
 
 def _read_share_json(name: str):
@@ -2183,19 +2204,23 @@ def _read_share_json(name: str):
     try:
         f = usage_share_file(name)
         # a sandbox agent can write the share: a regular file of at most 64 KiB only (a link to /dev/zero would hang the start)
-        if f and f.is_file() and not f.is_symlink() and f.stat().st_size <= 65536:
+        if f and not _share_dir_linked(f) and f.is_file() and not f.is_symlink() and f.stat().st_size <= 65536:
             return json.loads(f.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError, MemoryError):
         pass
     return None
 
 
-def write_usage_share(usage: dict, name: str = ".maude-usage.json") -> bool:
+def write_usage_share(usage: dict, name: str = USAGE_SHARE) -> bool:
     """Write a shared file atomically. True when written or when there is no share; False on an error."""
     f = usage_share_file(name)
     if f is None:
         return True
+    if _share_dir_linked(f):
+        return False
     try:
+        if f.parent.name == SHARE_DIR:
+            f.parent.mkdir(exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(f.parent), prefix=".share-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -2213,6 +2238,18 @@ def write_usage_share(usage: dict, name: str = ".maude-usage.json") -> bool:
         return False
 
 
+def seed_share(settings: dict) -> None:
+    """Start-up of the TUI and --open: on Windows make the share folder (so the shared files are there before any
+    sandbox exists), then seed both shared files. Not on macOS (no share); in the sandbox ~/Maude is a mount: never made."""
+    if IS_WIN:
+        try:
+            PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    seed_usage_share(settings)
+    seed_tags_share()
+
+
 def seed_usage_share(settings: dict) -> None:
     """Share exists, shared file missing, local settings.json has "usage": copy it once. Never overwrites."""
     f = usage_share_file()
@@ -2221,10 +2258,10 @@ def seed_usage_share(settings: dict) -> None:
 
 
 def load_usage(settings: dict | None = None) -> dict:
-    """The shared <share>/.maude-usage.json when it is a JSON object, else settings.json "usage", merged over
+    """The shared <share>/.maude/usage.json when it is a JSON object, else settings.json "usage", merged over
     usage_defaults(). Anything unknown or not a bool gives the default. Never raises."""
     usage = usage_defaults()
-    saved = _read_share_json(".maude-usage.json")
+    saved = _read_share_json(USAGE_SHARE)
     if not isinstance(saved, dict):
         saved = (load_settings() if settings is None else settings).get("usage")
     for section, rows in usage.items():
@@ -2304,7 +2341,7 @@ def _share_key(base: str, name: str) -> str:
 
 
 def _share_tags() -> dict | None:
-    """{folder name: "home"|"work"} from <share>/.maude-tags.json, or None when the file is missing or not an object
+    """{folder name: "home"|"work"} from <share>/.maude/tags.json, or None when the file is missing or not an object
     (then the local records are the truth). Bad entries are dropped."""
     obj = _read_share_json(TAGS_SHARE)
     if not isinstance(obj, dict):
@@ -2315,7 +2352,7 @@ def _share_tags() -> dict | None:
 
 def load_projects() -> dict:
     """{project key: {"tag", "agent", "provider", "model"}}. The tag of a project directly in the share's Projects
-    folder comes from the shared <share>/.maude-tags.json when that file is valid (no entry = untagged); everything
+    folder comes from the shared <share>/.maude/tags.json when that file is valid (no entry = untagged); everything
     else from ~/.maude/project-tags.json. A missing or corrupt file, or a bad record, gives nothing. Never raises."""
     projects = _load_local_projects()
     shared = _share_tags()
@@ -2339,7 +2376,7 @@ SHARE_TAGS_OK = True
 
 
 def _sync_share_tags(projects: dict) -> None:
-    """Write the tags of the projects directly in the share's Projects folder to <share>/.maude-tags.json (by folder
+    """Write the tags of the projects directly in the share's Projects folder to <share>/.maude/tags.json (by folder
     name), only when they changed. Outside folders are never written. A failure only sets SHARE_TAGS_OK."""
     global SHARE_TAGS_OK
     SHARE_TAGS_OK = True
@@ -2362,7 +2399,7 @@ def _sync_share_tags(projects: dict) -> None:
 
 def seed_tags_share() -> None:
     """Once per machine (marker "tags_seeded" in the local settings.json), when the share exists: add the local
-    home/work tags of share projects to <share>/.maude-tags.json, only for projects the file does not list yet. The
+    home/work tags of share projects to <share>/.maude/tags.json, only for projects the file does not list yet. The
     file is created only when there is something to add. A tag cleared later cannot come back: no second merge."""
     st = load_settings()
     f = usage_share_file(TAGS_SHARE)
@@ -6351,7 +6388,7 @@ class CredsEntryScreen(ModalScreen[bool]):
         if not save_settings(s):
             raise OSError("the Work/Home ticks (could not write ~/.maude/settings.json)")
         if not write_usage_share(shown):
-            raise OSError("the shared Work/Home ticks (could not write .maude-usage.json in the share)")
+            raise OSError("the shared Work/Home ticks (could not write .maude/usage.json in the share)")
 
     def _save_bypass(self) -> None:
         """Sandbox: store the "skip permission prompts" tick, only when it changed, and make ~/.claude/settings.json
@@ -9076,8 +9113,7 @@ class MaudeApp(App):
         self._extra: tuple = (self._select,) if (self._select and native) else ()
         self._bar_on = False  # the warning bar (#win-warning) is active
         self._settings = load_settings()
-        seed_usage_share(self._settings)
-        seed_tags_share()
+        seed_share(self._settings)
         self._usage = load_usage(self._settings)
         self._custom = load_custom(self._settings)
         self._tag: str | None = None  # Home/Work tag of the highlighted project (None = untagged or none)
@@ -9438,7 +9474,7 @@ class MaudeApp(App):
             return
         save_project(path, tag=tag)
         if not SHARE_TAGS_OK:
-            self.notify("The tag is saved here, but not in the shared .maude-tags.json (could not write it).", severity="warning")
+            self.notify("The tag is saved here, but not in the shared .maude/tags.json (could not write it).", severity="warning")
         self._refresh_table()
         self._select_project(path)
         self._apply_project(str(path), notify_snap=True)
@@ -10132,8 +10168,7 @@ def headless_open(args: list[str]) -> int:
         return 2
     migrate_default_mode()
     folder = Path(os.path.realpath(path))
-    seed_usage_share(load_settings())
-    seed_tags_share()
+    seed_share(load_settings())
     migrate_workhome(lambda: [p["path"] for p in list_projects()] + [f for f in plat_outside_projects() if os.path.isdir(f)])
     rec = load_projects().get(_project_key(folder), {})
     tag = rec.get("tag")

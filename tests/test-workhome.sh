@@ -237,16 +237,17 @@ assert_eq "OpenAI Work on: no warning" "0" "$(py "$PRE
 U2 = usage_defaults(); U2['agents']['Codex']['work'] = True; U2['platforms']['openai']['work'] = True
 len(tick_warnings(U2, CA))")"
 
-# ── shared Work/Home ticks: <share>/.maude-usage.json (fake HOME, fake ~/Maude, never a key) ──
-SH="$d/home/Maude/.maude-usage.json"
+# ── shared Work/Home ticks: <share>/.maude/usage.json (fake HOME, fake ~/Maude, never a key) ──
+SH="$d/home/Maude/.maude/usage.json"
 mkdir -p "$d/home/.maude"
 echo '{"usage": {"agents": {"Codex": {"home": true, "work": false}}}}' > "$d/home/.maude/settings.json"
 assert_eq "no share folder: no file path, write is a no-op" "None|True" "$(py "seed_usage_share(load_settings()); str(usage_share_file()) + '|' + str(write_usage_share(usage_defaults()))")"
 assert_eq "no share folder: nothing created" "no" "$([[ -e $d/home/Maude ]] && echo yes || echo no)"
 assert_eq "no share folder: settings.json usage is used" "True" "$(py "load_usage()['agents']['Codex']['home']")"
 mkdir -p "$d/home/Maude"
+assert_eq "reading creates no .maude folder" "no" "$([[ -e $d/home/Maude/.maude ]] && echo yes || echo no)"
 py "seed_usage_share(load_settings())" > /dev/null
-assert_file_exists "seed copies settings.json usage to the share" "$SH"
+assert_file_exists "seed copies settings.json usage to the share (creates .maude)" "$SH"
 assert_eq "seeded file holds exactly the usage dict" "['agents']" "$(py "str(list(json.load(open('$SH')).keys()))")"
 echo '{"agents": {"Codex": {"home": false, "work": true}}}' > "$SH"
 py "seed_usage_share(load_settings())" > /dev/null
@@ -265,10 +266,62 @@ assert_eq "shared file over 64 KiB is ignored" "True" "$(py "load_usage()['agent
 echo '[1]' > "$SH"
 assert_eq "shared file that is not an object falls back" "True" "$(py "load_usage()['agents']['Codex']['home']")"
 assert_eq "write_usage_share writes and is read back" "False" "$(py "u = usage_defaults(); u['agents']['Codex']['home'] = False; write_usage_share(u); load_usage()['agents']['Codex']['home']")"
-assert_eq "no temp file is left in the share" "1" "$(ls -A "$d/home/Maude" | wc -l)"
+assert_eq "no temp file is left in the share" "1" "$(ls -A "$d/home/Maude/.maude" | wc -l)"
 
-# ── shared project tags: <share>/.maude-tags.json (keyed by folder name, share projects only) ──
-TG="$d/home/Maude/.maude-tags.json"
+# ── move from the old names (<share>/.maude-usage.json, .maude-tags.json) into <share>/.maude/ ──
+M="$d/home/Maude"
+rm -rf "$M/.maude"; rm -f "$M"/.maude-*
+echo '{"agents": {"Codex": {"home": false, "work": true}}}' > "$M/.maude-usage.json"
+assert_eq "old file only: read through load_usage" "False,True" "$(py "u = load_usage()['agents']['Codex']; str(u['home']) + ',' + str(u['work'])")"
+assert_eq "old file only: moved, content same, old gone" "no|yes" "$([[ -e $M/.maude-usage.json ]] && echo yes || echo no)|$(grep -q '"work": true' "$M/.maude/usage.json" && echo yes || echo no)"
+echo '{"p9": "work"}' > "$M/.maude-tags.json"
+assert_eq "old tags file is read and moved" "{'p9': 'work'}|no" "$(py "str(_share_tags())")|$([[ -e $M/.maude-tags.json ]] && echo yes || echo no)"
+echo '{"agents": {"Codex": {"home": true, "work": true}}}' > "$M/.maude-usage.json"
+assert_eq "both exist: the new file wins, the old one is untouched" "False|yes" "$(py "str(load_usage()['agents']['Codex']['home'])")|$([[ -e $M/.maude-usage.json ]] && echo yes || echo no)"
+# move fails (.maude is a regular file): the old path is used for read and write
+rm -rf "$M/.maude"; : > "$M/.maude"
+assert_eq "move fails: old path returned" ".maude-usage.json" "$(py "usage_share_file().name")"
+assert_eq "move fails: old file still read" "True,True" "$(py "u = load_usage()['agents']['Codex']; str(u['home']) + ',' + str(u['work'])")"
+assert_eq "move fails: write goes to the old file" "True|False|yes" "$(py "u = usage_defaults(); u['agents']['Codex']['home'] = False; str(write_usage_share(u)) + '|' + str(load_usage()['agents']['Codex']['home'])")|$(grep -q '"home": false' "$M/.maude-usage.json" && echo yes || echo no)"
+rm -f "$M/.maude" "$M"/.maude-*
+# no file at all: reading creates nothing
+py "load_usage(); _share_tags(); seed_usage_share({})" > /dev/null
+assert_eq "no file: reading creates no .maude folder" "no" "$([[ -e $M/.maude ]] && echo yes || echo no)"
+# .maude is a link: never followed
+mkdir -p "$d/elsewhere"; echo '{"agents": {"Codex": {"home": false, "work": false}}}' > "$d/elsewhere/usage.json"
+ln -s "$d/elsewhere" "$M/.maude"
+assert_eq ".maude link: not read" "True" "$(py "load_usage()['agents']['Codex']['home']")"
+assert_eq ".maude link: write refused, target untouched" "False|1" "$(py "str(write_usage_share(usage_defaults()))")|$(ls -A "$d/elsewhere" | wc -l)"
+echo '{"agents": {}}' > "$M/.maude-usage.json"
+py "usage_share_file()" > /dev/null
+assert_eq ".maude link: old file not moved through it" "yes" "$([[ -e $M/.maude-usage.json ]] && echo yes || echo no)"
+rm -f "$M/.maude" "$M"/.maude-*
+assert_eq "write creates the .maude folder" "True|yes" "$(py "str(write_usage_share(usage_defaults()))")|$([[ -d $M/.maude ]] && echo yes || echo no)"
+rm -rf "$M/.maude"
+
+# ── Windows without a sandbox: seed_share makes the share, later saves land in <share>/.maude ──
+d0="$d"; d="$d0/win"; S="$d0/winshare"; SPJ="import types; mx = types.SimpleNamespace(project_key=lambda f: os.path.normpath(f).casefold()); IS_WIN = True; PROJECTS_DIR = Path('$S/Projects'); "
+mkdir -p "$d/home/.maude"; rm -f "$d/home/.maude/project-tags.json"
+echo '{"usage": {"agents": {"Codex": {"home": false, "work": true}}}}' > "$d/home/.maude/settings.json"
+py "$SPJ seed_share(load_settings())" > /dev/null
+assert_eq "IS_WIN, no share: seed_share makes the share and Projects" "yes" "$([[ -d $S/Projects ]] && echo yes || echo no)"
+assert_eq "the local usage is seeded into <share>/.maude/usage.json" "False" "$(py "str(json.load(open('$S/.maude/usage.json'))['agents']['Codex']['home'])")"
+mkdir -p "$S/Projects/pa"
+py "$SPJ save_project('$S/Projects/pa', tag='home')" > /dev/null
+assert_eq "a saved tag lands in <share>/.maude/tags.json" '{"pa": "home"}' "$(py "json.dumps(json.load(open('$S/.maude/tags.json')))")"
+assert_eq "no old-style files in the share" "0" "$(ls -A "$S" | grep -c '^\.maude-')"
+# a sandbox set up later: fresh HOME, same share, nothing local
+d="$d0/fresh"; mkdir -p "$d/home"
+SJ="PROJECTS_DIR = Path('$S/Projects'); "
+before="$(cat "$S/.maude/usage.json" "$S/.maude/tags.json")"
+assert_eq "fresh sandbox reads the shared ticks" "False,True" "$(py "$SJ u = load_usage()['agents']['Codex']; str(u['home']) + ',' + str(u['work'])")"
+assert_eq "fresh sandbox reads the shared tag" "home" "$(py "$SJ project_tag('$S/Projects/pa')")"
+py "$SJ seed_share(load_settings())" > /dev/null
+assert_eq "seeds leave the shared files unchanged" "$before" "$(cat "$S/.maude/usage.json" "$S/.maude/tags.json")"
+d="$d0"
+
+# ── shared project tags: <share>/.maude/tags.json (keyed by folder name, share projects only) ──
+TG="$d/home/Maude/.maude/tags.json"
 rm -f "$SH" "$TG"; mkdir -p "$d/home/Maude/Projects/p1" "$d/home/Maude/Projects/p2" "$d/home/Maude/Projects/p3" "$d/out"
 P="$d/home/Maude/Projects"
 printf '{"version": 1, "projects": {"%s": {"tag": "work", "agent": "Codex"}, "%s": {"tag": "home"}, "%s": {"tag": "work"}}}\n' "$P/p1" "$P/p2" "$d/out" > "$d/home/.maude/project-tags.json"
