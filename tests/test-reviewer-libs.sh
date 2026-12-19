@@ -8,6 +8,9 @@ LIB_DIR="$REPO_ROOT/light/lib"
 
 suite_header "Reviewer CLI libraries"
 
+# Never reach the real installers (curl|sh, npm): config tests skip the CLI step; the npm cases below unset this and put fake curl/npm first on PATH.
+export MAUDE_NO_CLI=1
+
 # ── Syntax ────────────────────────────────────────────────────────────
 for _lib in llm-mode.sh codex.sh opencode.sh grok.sh; do
     assert_exit_zero "bash -n $_lib" bash -n "$LIB_DIR/$_lib"
@@ -212,15 +215,21 @@ assert_exit_zero "opencode config has no literal key material" \
     grep -q '{env:ZHIPU_API_KEY}' "$GEN_HOME/.config/opencode/opencode.json"
 
 # Installer PATH blocks must be stripped from ~/.bashrc (they append AFTER
-# maude-path.sh and would put their dirs ahead of ~/bin, bypassing the wrapper)
-if [[ -f "$GEN_HOME/.bashrc" ]]; then
-    assert_exit_nonzero "codex installer PATH block stripped from .bashrc" \
-        grep -q '>>> Codex installer >>>' "$GEN_HOME/.bashrc"
-    assert_exit_nonzero "grok installer PATH block stripped from .bashrc" \
-        grep -q '>>> grok installer >>>' "$GEN_HOME/.bashrc"
-else
-    skip "installers did not create a .bashrc (offline?) — strip untestable"
-fi
+# maude-path.sh and would put their dirs ahead of ~/bin, bypassing the wrapper).
+# Fake curl prints an installer that creates the binary and appends the block.
+for _n in codex grok; do
+  case $_n in codex) _m=Codex ;; grok) _m=grok ;; esac
+  RC_HOME=$(mktemp -d); mkdir -p "$RC_HOME/fake"
+  printf 'own line 1\nown line 2\n' > "$RC_HOME/.bashrc"
+  printf '#!/bin/sh\ncat <<'"'"'EOS'"'"'\nmkdir -p "$HOME/.local/bin"\nprintf "#!/bin/sh\\necho 1.2.3\\n" > "$HOME/.local/bin/%s"\nchmod +x "$HOME/.local/bin/%s"\nprintf "# >>> %s installer >>>\\nexport PATH=/x:$PATH\\n# <<< %s installer <<<\\n" >> "$HOME/.bashrc"\nEOS\n' \
+      "$_n" "$_n" "$_m" "$_m" > "$RC_HOME/fake/curl"
+  chmod +x "$RC_HOME/fake/curl"
+  ( unset MAUDE_NO_CLI; HOME="$RC_HOME" MAUDE_RAW="file://$REPO_ROOT/light" PATH="$RC_HOME/fake:/usr/bin:/bin" update_$_n >/dev/null 2>&1 ) || true
+  assert_exit_zero "$_n installer ran (fake curl)" test -x "$RC_HOME/.local/bin/$_n"
+  assert_exit_nonzero "$_n installer PATH block stripped from .bashrc" grep -q 'installer' "$RC_HOME/.bashrc"
+  assert_eq "$_n: user's own .bashrc lines unchanged" "own line 1 own line 2" "$(tr '\n' ' ' < "$RC_HOME/.bashrc" | sed 's/ $//')"
+  rm -rf "$RC_HOME"
+done
 
 # User-owned config (marker removed) must be preserved
 sed -i 's/^# managed by maude$/# mine now/' "$GEN_HOME/.codex/config.toml"
