@@ -1673,6 +1673,21 @@ def ops():
             "forget-old": forget, "bootstrap": bootstrap_dir}
 
 
+# a damaged or planted archive: a link in .claude and a member below it must not write outside .claude
+root = env()
+forge([(tinfo(".claude/d", "l", link="../bin", mode=0o777), None), (tinfo(".claude/d/claude", mode=0o755), b"planted")])
+(m.HOME / "bin").mkdir(parents=True, exist_ok=True)
+(m.HOME / ".claude").mkdir(parents=True, exist_ok=True)
+(m.HOME / ".claude/.maude-local").write_text("")
+(m.HOME / ".claude/d").symlink_to("../bin")
+run("restore", "--part", "all", "--force")
+check("restore never writes through a link inside .claude", not (m.HOME / "bin/claude").exists())
+try:
+    m.target(".claude/d/claude")
+    check("target refuses a .claude member below a link", False)
+except ValueError:
+    check("target refuses a .claude member below a link", True)
+
 import itertools
 table_bad = []
 for cs, rec, share, bk in itertools.product(("link", "local", "missing"), ("yes", "no"), ("has", "none", "unmounted"), ("good", "damaged")):

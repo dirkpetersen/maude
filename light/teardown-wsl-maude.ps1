@@ -93,7 +93,7 @@ t="$HOME/.local/bin/maude-backup.py"
 [ -f /mnt/maude-backup/.maude-backup-root ] || exit 11
 # a save that is not complete (a history restore still pending, a time limit) is run again, up to 12 times; a hang is killed after 10 minutes
 for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-  timeout -k 5 600 python3 "$t" save --budget 300 && exit 0
+  timeout -k 5 600 python3 "$t" save --budget 86400 && exit 0
   [ $? -eq 124 ] && exit 124
 done
 exit 1

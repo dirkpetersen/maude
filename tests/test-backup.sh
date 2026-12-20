@@ -166,7 +166,7 @@ assert_contains "teardown: the elevated child gets the distro name and the insta
 assert_contains "teardown: ... also in the download form" "-DistroName '\$dn' -InstallDir '\$id'" "$td"
 assert_eq "teardown: every parameter reaches the elevated child or is only for the parent" "-DeleteBackup" "$(for p in DistroName InstallDir IncludeTemplate Admin DeleteBackup BackupHandled; do grep -q -- "-$p" <<< "$(sed -n '/^if (\$Admin -and -not \$isElevated)/,/^}/p' <<< "$td")" || echo "-$p"; done)"
 assert_contains "teardown: a failed save stops the teardown unless -SkipBackup" 'if (-not $SkipBackup) {' "$td"
-assert_contains "teardown: the save is repeated until it is complete, a hang is killed" 'timeout -k 5 600 python3 "$t" save --budget 300 && exit 0' "$td"
+assert_contains "teardown: the save is repeated until it is complete, a hang is killed" 'timeout -k 5 600 python3 "$t" save --budget 86400 && exit 0' "$td"
 assert_contains "teardown: a local ~/.claude without a backup is named as lost" "ALL your Claude chats and settings will be LOST" "$td"
 assert_eq "teardown: no 60 s budget and no 'remove anyway' question any more" "0" "$(grep -c -e 'save --budget 60' -e 'Remove the sandbox anyway' <<< "$td" || true)"
 assert_contains "teardown: the folder comes from the normal user's LOCALAPPDATA" 'Join-Path $env:LOCALAPPDATA "Maude\Home\$DistroName"' "$td"

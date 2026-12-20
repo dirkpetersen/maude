@@ -754,6 +754,8 @@ def target(r, modes=None):
     p = HOME / r
     for q in reversed(list(Path(r).parents)[:-1]):
         d = HOME / q
+        if q.parts[0] == ".claude" and len(q.parts) > 1 and d.is_symlink():   # a save never follows links, so no real member is below one
+            raise ValueError("parent is a link")
         if not d.exists() and inside_home(d.parent):
             d.mkdir()
             d.chmod((modes or {}).get(q.as_posix(), {}).get("mode", 0o700))
