@@ -672,4 +672,28 @@ check("M: migration leaves the tags and ticks unchanged",
       and ((sh / "usage.json").read_bytes(), (sh / "tags.json").read_bytes()) == before)
 
 
+# N: Claude Code + anthropic, no usable key, a claude.ai login = start with the login
+def anth_ctx(login, key="", rc=None):
+    c = ctx0()
+    c["keys"] = dict(c["keys"], anthropic=key)
+    c["claude"] = dict(c["claude"], rc=rc or {}, logged_in=login, key="")
+    c["claude_login"] = login
+    c["environ"] = {k: v for k, v in c["environ"].items() if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE"))}
+    c["claude"]["environ"] = dict(c["environ"])
+    return c
+cn, cl = anth_ctx(True), anth_ctx(True)
+check("N1: no key + login: not missing", maude.provider_missing("Claude Code", "anthropic", cn) == "")
+a1, e1 = maude.launch_spec("Claude Code", "anthropic", "opus", "home", False, cn, "continue")
+a2, e2 = maude.launch_spec("Claude Code", "login", "opus", "home", False, cl, "continue")
+check("N2: argv and env equal provider login", a1 == a2 and e1 == e2 and "ANTHROPIC_API_KEY" not in e1)
+ck = anth_ctx(True, key="sk-test")
+_, e3 = maude.launch_spec("Claude Code", "anthropic", "opus", "home", False, ck)
+check("N3: a usable key still wins", e3.get("ANTHROPIC_API_KEY") == "sk-test")
+check("N4: no key, no login: anthropic page", maude.provider_missing("Claude Code", "anthropic", anth_ctx(False)) == "anthropic")
+check("N5: OpenCode + anthropic needs the key even with a login",
+      maude.provider_missing("OpenCode", "anthropic", anth_ctx(True)) == "anthropic")
+check("N6: key helper", maude.anthropic_key_ok({"anthropic": "k"}, {}) and not maude.anthropic_key_ok({}, {})
+      and maude.anthropic_key_ok({}, {"ANTHROPIC_BASE_URL": "u"}))
+
+
 sys.exit(1 if fails else 0)

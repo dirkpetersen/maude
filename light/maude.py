@@ -2817,6 +2817,12 @@ def launch_keys() -> dict:
     return keys
 
 
+def anthropic_key_ok(keys: dict, rc: dict) -> bool:
+    """A usable Anthropic key: saved key, or a key, token or base URL (custom endpoint, may need no key) in clauderc."""
+    return bool(keys.get("anthropic") or rc.get("ANTHROPIC_API_KEY") or rc.get("ANTHROPIC_AUTH_TOKEN")
+                or rc.get("ANTHROPIC_BASE_URL"))
+
+
 def provider_missing(agent: str, provider: str, ctx: dict, model: str = MODEL_AUTO) -> str:
     """"" when the provider has what it needs, else the Settings page to open (a platform id or "custom")."""
     keys, custom = ctx["keys"], ctx["custom"]
@@ -2851,9 +2857,8 @@ def provider_missing(agent: str, provider: str, ctx: dict, model: str = MODEL_AU
                 ok = merged.get("CLAUDE_CODE_USE_BEDROCK") == "1" or (cl.get("parked") and _BEDROCK_PROFILE_RE.search(cl.get("aws", "")))
             return "" if ok else "bedrock"
         if provider == "anthropic":
-            # a custom endpoint in clauderc (ANTHROPIC_BASE_URL) may need no key (dummy key, header auth proxy)
-            ok = (keys.get("anthropic") or rc.get("ANTHROPIC_API_KEY") or rc.get("ANTHROPIC_AUTH_TOKEN")
-                  or rc.get("ANTHROPIC_BASE_URL"))
+            # no key but a claude.ai login: launch_spec starts with the login
+            ok = anthropic_key_ok(keys, rc) or ctx.get("claude_login")
             return "" if ok else "anthropic"
     if provider in KEY_VAR:
         return "" if keys.get(provider) else provider
@@ -2902,7 +2907,7 @@ def claude_login_only() -> bool:
     never runs `claude auth status` (natively the cached _LOGIN_OK counts, like the gate). A macOS Keychain login that
     Maude cannot see is not found: that user stays on Anthropic."""
     cs = claude_state()
-    if provider_missing(DEFAULT_TOOL, "anthropic", {"keys": launch_keys(), "custom": {}, "claude": cs}) == "":
+    if anthropic_key_ok(launch_keys(), cs.get("rc", {})):
         return False
     return bool(cs["logged_in"] or (is_native() and _LOGIN_OK[0]))
 
@@ -2944,8 +2949,11 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
     ctx["environ"] (only the provider's platform and, if the tag allows it, perplexity are kept), then the
     provider's own variables are added after the scrub. Claude Code: claude_launch (resume = "continue", "resume" or
     ""); the other agents: tool_command plus the provider's key variable. Never an effort flag."""
-    keep = launch_keep(provider, tag, ctx["usage"], agent)
     keys = ctx["keys"]
+    if (agent == DEFAULT_TOOL and provider == "anthropic" and ctx.get("claude_login")
+            and not anthropic_key_ok(keys, ctx["claude"].get("rc", {}))):
+        provider = "login"  # no usable key but a claude.ai login: start with the login (the stored choice stays)
+    keep = launch_keep(provider, tag, ctx["usage"], agent)
     if agent == DEFAULT_TOOL:
         if provider == "kiro" and not ctx.get("kiro"):
             raise ValueError("the AWS Kiro gateway is not running")
@@ -3517,8 +3525,10 @@ def claude_hint() -> str:
 
 def launch_context() -> dict:
     """The impure inputs of launch_spec for this machine."""
+    cs = claude_state()
     return {"environ": dict(os.environ), "usage": load_usage(), "custom": load_custom(), "keys": launch_keys(),
-            "bypass": claude_bypass_on(), "platform": current_platform(), "claude": claude_state(),
+            "bypass": claude_bypass_on(), "platform": current_platform(), "claude": cs,
+            "claude_login": bool(cs["logged_in"] or (is_native() and _LOGIN_OK[0])),
             "kiro_allow_all": load_settings().get("kiro_allow_all") is True}
 
 
