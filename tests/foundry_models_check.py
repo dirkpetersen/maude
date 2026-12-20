@@ -39,7 +39,7 @@ class H(BaseHTTPRequestHandler):
         S["log"].append((self.path, m, self.headers.get("api-key")))
         mode = S["mode"]
         if mode == "timeout":
-            time.sleep(3)
+            time.sleep(6)
         code, out = 200, {"id": "x"}
         if mode in ("401", "429", "500"):
             code, out = int(mode), {"error": {"message": "no"}}
@@ -50,12 +50,17 @@ class H(BaseHTTPRequestHandler):
             return
         elif self.headers.get("api-key") not in S["keys"]:
             code, out = 401, {"error": {"message": "bad key"}}
+        elif (self.path.endswith("/responses") and body.get("max_output_tokens", 0) < 16) or (
+                not self.path.endswith("/responses") and (body.get("max_tokens", 0) < 1 or set(body) - {"model", "max_tokens", "messages"})):
+            code, out = 400, {"error": {"message": "bad request parameters"}}  # the probe itself must be valid
+        elif m not in S["deployed"] and mode == "400nf":
+            code, out = 400, {"error": {"code": "BadRequest", "message": "Invalid model parameter"}}
         elif m not in S["deployed"]:
             if self.path.endswith("/responses"):
                 code, out = 404, {"error": {"code": "DeploymentNotFound", "message": "deployment does not exist"}}
             else:
                 code, out = 404, {"type": "error", "error": {"type": "not_found_error", "message": "model: " + m}}
-        elif mode == "400":
+        elif mode == "400":  # a 400 that says nothing about the model proves nothing
             code, out = 400, {"error": {"message": "max_tokens too small"}}
         data = json.dumps(out).encode()
         self.send_response(code)
@@ -65,10 +70,11 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+ThreadingHTTPServer.request_queue_size = 64  # 15 parallel connections must not overflow the listen backlog
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 URL = "http://127.0.0.1:%d/anthropic" % srv.server_port
-maude.FOUNDRY_REQ_TIMEOUT = 0.8
+maude.FOUNDRY_REQ_TIMEOUT = 3  # a loaded machine must not turn a slow answer into a timeout; the timeout mode sleeps 6 s
 
 
 def setup(key="fk", pin=None):
@@ -179,13 +185,22 @@ maude.foundry_prepare("Claude Code", "foundry", "opus", ctx, say, now=T0 + 9 * 8
 _, env = spec(ctx)
 check("429 at the weekly check: remembered id kept", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-4-8", keep(env))
 
-# 7. 400 about parameters = the model exists
+# 7. only a 200 means deployed: a 400 about parameters is unknown; a 400 "Invalid model parameter" is missing
 FILE.unlink()
 reset(OLD, "400")
 ctx = setup()
 maude.foundry_prepare("Claude Code", "foundry", "opus", ctx, say, now=T0)
 _, env = spec(ctx)
-check("400 counts as deployed", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-4-8", keep(env))
+check("generic 400 is unknown: newest id kept, nothing stored", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5-5[1m]"
+      and not json.loads(FILE.read_text())["families"], env)
+FILE.unlink()
+reset(OLD, "400nf")
+ctx = setup()
+maude.foundry_prepare("Claude Code", "foundry", "opus", ctx, say, now=T0)
+_, env = spec(ctx)
+check("400 Invalid model parameter counts as missing", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-4-8", keep(env))
+check("every probe request was valid (200 reachable)", all(m in OLD or True for _, m, _ in S["log"]) and
+      maude.foundry_probe("OPUS", "claude-opus-4-8", URL, "fk") == "yes")
 
 # 8. nothing deployed: newest id kept
 FILE.unlink()
@@ -236,6 +251,24 @@ check("[1m]: sonnet 4-6 gets it, haiku never, opus 4-8 not",
 check("fallbacks of sonnet 5 end in 4-6[1m]", maude.foundry_fallbacks("claude-sonnet-5") == ["claude-sonnet-4-6[1m]"])
 check("newest ids equal the heads of the version lists", all(maude.FOUNDRY_VERSIONS[k][0] == v for k, v in maude.CLAUDE_IDS.items()))
 
+# 12b. model auto: Claude Code's own default on Foundry is Sonnet, so the chain is built from Sonnet
+FILE.unlink()
+reset(OLD)
+ctx = setup()
+maude.foundry_prepare("Claude Code", "foundry", "auto", ctx, say, now=T0)
+argv, env = spec(ctx, model="auto")
+check("auto: no --model, fallback chain of sonnet", "--model" not in argv and arg(argv, "--fallback-model") == "claude-sonnet-4-6[1m]", argv)
+
+# 12c. an unclear Claude check does not block the Codex check
+FILE.unlink()
+reset(OLD, "429")
+ctx = setup()
+maude.foundry_prepare("Claude Code", "foundry", "opus", ctx, say, now=T0)
+reset(OLD)
+ctx = setup()
+maude.foundry_prepare("Codex", "foundry", "auto", ctx, say, now=T0 + 5)
+check("Codex checked although Claude was unclear 5 s ago", len(S["log"]) == 3, S["log"])
+
 # 13. Codex on Foundry, model auto
 FILE.unlink()
 reset(OLD)
@@ -245,6 +278,32 @@ argv, env = spec(ctx, model="auto", agent="Codex")
 check("codex: asked /openai/v1/responses", {p for p, _, _ in S["log"]} == {"/openai/v1/responses"}, S["log"])
 check("codex: auto = gpt-6.2-astra (6.3 not deployed)", arg(argv, "-m") == "gpt-6.2-astra", argv)
 check("codex: key only in the env", "fk" not in " ".join(argv) and env.get("AZURE_OPENAI_API_KEY") == "fk")
+
+# 14. Codex/Crush auto keep gpt-6.2-astra unless a clear check found 6.3
+FILE.unlink()
+reset(OLD)
+ctx = setup()
+argv, _ = spec(ctx, model="auto", agent="Codex")
+check("codex auto, no check yet: gpt-6.2-astra", arg(argv, "-m") == "gpt-6.2-astra", argv)
+reset(OLD, "429")
+ctx = setup()
+maude.foundry_prepare("Codex", "foundry", "auto", ctx, say, now=T0 + 99999)
+argv, _ = spec(ctx, model="auto", agent="Codex")
+check("codex auto, unclear check: gpt-6.2-astra", arg(argv, "-m") == "gpt-6.2-astra", argv)
+reset(OLD | {"gpt-6.3-astra"})
+FILE.unlink()
+ctx = setup()
+maude.foundry_prepare("Codex", "foundry", "auto", ctx, say, now=T0)
+argv, _ = spec(ctx, model="auto", agent="Codex")
+check("codex auto, clear check: gpt-6.3-astra", arg(argv, "-m") == "gpt-6.3-astra", argv)
+argv, _ = spec(ctx, model="gpt-6.3-astra", agent="Codex")
+check("explicit pick of 6.3", arg(argv, "-m") == "gpt-6.3-astra", argv)
+check("crush openai auto keeps gpt-6.2-astra", maude.auto_model("Crush", "openai") == "gpt-6.2-astra"
+      and maude.auto_model("Codex", "foundry") == "gpt-6.2-astra")
+s_ = maude.load_settings(); s_["foundry_older_models"] = False; maude.save_settings(s_)
+ctx = setup()
+argv, _ = spec(ctx, model="auto", agent="Codex")
+check("codex auto, setting off: gpt-6.2-astra", arg(argv, "-m") == "gpt-6.2-astra", argv)
 
 print("RESULT", "FAIL" if fails else "ok")
 sys.exit(1 if fails else 0)

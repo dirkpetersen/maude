@@ -12,7 +12,7 @@ d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 
 cat > "$d/run.py" <<'PY'
-import ast, json, os, re, shutil, subprocess, sys, tempfile, time, types
+import ast, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, types
 from pathlib import Path
 
 src_path = sys.argv[1]
@@ -30,14 +30,14 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "active_anthropic_key", "with_active_anthropic_key", "anthropic_key_file", "read_secret", "_one_line",
         "ANTHROPIC_ACTIVE_SETTING", "load_settings", "_parse_settings", "_decode_state", "SETTINGS_FILE",
         "SETTINGS_DEFAULTS", "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "KEY_AGENTS", "bedrock_parked_state",
-        "has_backend_selector", "claude_backend", "claude_env_extra", "claude_state", "claude_model_ids", "apply_env",
+        "has_backend_selector", "claude_backend", "claude_env_extra", "claude_state", "claude_model_ids", "FOUNDRY_VERSIONS", "FOUNDRY_ONE_M", "FOUNDRY_FILE", "foundry_older_on", "foundry_file_read", "foundry_bind", "foundry_ids", "foundry_id", "foundry_fallbacks", "apply_env",
         "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV", "claude_bypass_on", "seed_claude_json", "_edit_claude_json", "own_key_env",
         "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok", "effort_args", "effort_for",
         "EFFORTS", "EFFORT_AGENTS", "DEFAULT_TOOL",
         "replace_retry", "scrub_env", "PLATFORM_ENV", "ALWAYS_SCRUB_ENV"}
 
 def load(platform):
-    ns = {"os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time, "tempfile": tempfile,
+    ns = {"hashlib": hashlib, "os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time, "tempfile": tempfile,
           "Path": Path, "sys": types.SimpleNamespace(platform=platform)}
     for n in tree.body:
         names = {t.id for t in getattr(n, "targets", []) if isinstance(t, ast.Name)} | {getattr(n, "name", "")}

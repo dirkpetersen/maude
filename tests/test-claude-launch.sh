@@ -17,20 +17,20 @@ trap 'rm -rf "$d"' EXIT
 mkdir -p "$d/home"
 
 cat > "$d/run.py" <<'PY'
-import ast, json, os, re, shutil, subprocess, sys, tempfile, time, types
+import ast, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, types
 from pathlib import Path
 
 src = open(sys.argv[1], encoding="utf-8").read()
 tree = ast.parse(src, feature_version=(3, 9))
 want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform", "is_native", "STATE_DIR",
-        "maude_dir", "_BEDROCK_PROFILE_RE", "_DUMMY_API_KEY", "claude_backend", "claude_env_extra", "claude_model_ids",
+        "maude_dir", "_BEDROCK_PROFILE_RE", "_DUMMY_API_KEY", "claude_backend", "claude_env_extra", "claude_model_ids", "FOUNDRY_VERSIONS", "FOUNDRY_ONE_M", "FOUNDRY_FILE", "foundry_older_on", "foundry_file_read", "foundry_bind", "foundry_ids", "foundry_id", "foundry_fallbacks",
         "apply_env", "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV", "claude_bypass_on",
         "seed_claude_json", "_edit_claude_json", "claude_project_key", "approve_external_imports", "own_key_env", "migrate_default_mode", "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok",
         "DEFAULT_TOOL", "with_active_anthropic_key",
         "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "load_settings", "_parse_settings", "_decode_state", "SETTINGS_FILE",
         "SETTINGS_DEFAULTS", "replace_retry", "save_settings", "set_claude_default_mode", "tool_command", "AGENT_BIN", "AGENT_BINARIES", "PPLX_AGENT", "PPLX_SCRIPT",
         "MODEL_ID_RE", "model_ok", "valid_model_id"}
-ns = {"os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time, "tempfile": tempfile,
+ns = {"hashlib": hashlib, "os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time, "tempfile": tempfile,
       "Path": Path, "sys": types.SimpleNamespace(platform="linux")}
 for n in tree.body:
     names = {t.id for t in getattr(n, "targets", []) if isinstance(t, ast.Name)} | {getattr(n, "name", "")}

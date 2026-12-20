@@ -661,6 +661,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# a clear "this deployment/model does not exist or is invalid" in an error body (lower case)
+_FOUNDRY_MISSING_RE = re.compile(r"deploymentnotfound|model_not_found|invalid model|unknown model|"
+                                 r"(model|deployment)\W[^\n]{0,80}(does not exist|not found|is invalid|not available)|"
+                                 r"(does not exist|not found)[^\n]{0,40}(model|deployment)")
+
+
 def foundry_probe(fam: str, model: str, url: str, key: str, timeout: float | None = None) -> str:
     """One tiny request. "yes" (deployed), "no" (clear: deployment/model does not exist) or "unknown" (anything else).
     Claude: POST <base>/v1/messages; Codex: POST <openai v1 url>/responses. Header api-key (Foundry docs). The key is
@@ -675,8 +681,10 @@ def foundry_probe(fam: str, model: str, url: str, key: str, timeout: float | Non
             body = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
         host = urllib.parse.urlsplit(target).hostname or ""
         handlers = [_NoRedirect()] + ([urllib.request.ProxyHandler({})] if host in ("localhost", "127.0.0.1", "::1") else [])
-        req = urllib.request.Request(target, data=json.dumps(body).encode(), method="POST", headers={
-            "content-type": "application/json", "api-key": key, "anthropic-version": "2026-10-21"})
+        hdr = {"content-type": "application/json", "api-key": key, "anthropic-version": "2023-06-01"}
+        if fam == "CODEX":  # as codex_launch: the key as api-key and as Bearer
+            hdr["authorization"] = "Bearer " + key
+        req = urllib.request.Request(target, data=json.dumps(body).encode(), method="POST", headers=hdr)
         with urllib.request.build_opener(*handlers).open(req, timeout=timeout or FOUNDRY_REQ_TIMEOUT) as r:
             return "yes" if r.status == 200 else "unknown"
     except urllib.error.HTTPError as e:
@@ -685,9 +693,9 @@ def foundry_probe(fam: str, model: str, url: str, key: str, timeout: float | Non
         except OSError:
             text = ""
         low = text.lower()
-        if e.code in (400, 404) and ("deploymentnotfound" in low or (e.code == 404 and "not_found_error" in low and "model" in low)):
+        if e.code in (400, 404) and (_FOUNDRY_MISSING_RE.search(low) or ("not_found_error" in low and "model" in low)):
             return "no"
-        return "yes" if e.code == 400 else "unknown"
+        return "unknown"  # only a 200 means deployed; a 400 about something else proves nothing
     except (OSError, ValueError):  # URLError, timeout, bad URL
         return "unknown"
 
@@ -710,21 +718,23 @@ def foundry_refresh(data: dict, url: str, key: str, fams: list, probe=None, now=
     bind = foundry_bind(url, key)
     same = data.get("bind") == bind
     fam = dict(data.get("families") or {}) if same else {}
-    tried = data.get("tried", 0) if same else 0
+    tried = data.get("tried") if same and isinstance(data.get("tried"), dict) else {}  # {family: time of an unclear check}
 
     def valid(e):
         if not isinstance(e, dict) or not isinstance(e.get("t"), (int, float)):
             return False
         return t - e["t"] < (FOUNDRY_RECHECK if e.get("id") else FOUNDRY_RETRY)
-    todo = [f for f in fams if not valid(fam.get(f))]
-    if not todo or (isinstance(tried, (int, float)) and 0 <= t - tried < FOUNDRY_RETRY):
-        return data if same else {"v": 1, "bind": bind, "families": fam, "tried": 0}
+    def recent(f):
+        v = tried.get(f)
+        return isinstance(v, (int, float)) and 0 <= t - v < FOUNDRY_RETRY
+    todo = [f for f in fams if not valid(fam.get(f)) and not recent(f)]
+    if not todo:
+        return data if same else {"v": 1, "bind": bind, "families": fam, "tried": {}}
     say("Checking which Foundry models are available...")
     ex = cf.ThreadPoolExecutor(max_workers=16)
     futs = {(f, m): ex.submit(probe, f, m, url, key) for f in todo for m in FOUNDRY_VERSIONS[f]}
     cf.wait(list(futs.values()), timeout=FOUNDRY_TOTAL)
     ex.shutdown(wait=False, cancel_futures=True)
-    unclear = False
     for f in todo:
         res = []
         for m in FOUNDRY_VERSIONS[f]:
@@ -740,13 +750,14 @@ def foundry_refresh(data: dict, url: str, key: str, fams: list, probe=None, now=
                 break
             doubt = doubt or r != "no"
         if doubt:
-            unclear = True  # a newer version may exist: keep what we had
+            tried[f] = t  # a newer version may exist: keep what we had, ask again in 10 minutes
             continue
+        tried.pop(f, None)
         old = (fam.get(f) or {}).get("id")
         fam[f] = {"id": pick, "t": t}
         if pick and old in FOUNDRY_VERSIONS[f] and FOUNDRY_VERSIONS[f].index(pick) < FOUNDRY_VERSIONS[f].index(old):
             say("%s is now available on Foundry." % foundry_label(pick))
-    out = {"v": 1, "bind": bind, "families": fam, "tried": t if unclear else 0}
+    out = {"v": 1, "bind": bind, "families": fam, "tried": tried}
     if write:
         try:
             maude_dir()
@@ -847,7 +858,7 @@ def claude_launch(st: dict, model: str, resume: str = "") -> tuple[list, dict]:
     env = apply_env(st["environ"], extra)
     argv = [st["exe"]]
     cm = (st.get("custom") or {}).get("model", "")
-    primary = env.get("ANTHROPIC_DEFAULT_OPUS_MODEL", "") if backend == "foundry" else ""  # Claude's own default is opus
+    primary = env.get("ANTHROPIC_DEFAULT_SONNET_MODEL", "") if backend == "foundry" else ""  # no --model: Claude Code's default on Foundry is Sonnet 5.5 (model-config docs)
     if st.get("kiro"):
         mid = kiro_model_id(model)
         argv += ["--model", mid]
@@ -3183,8 +3194,8 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
         argv, env = claude_launch(st, model, resume)
     else:
         if agent == "Codex" and provider in CODEX_CLOUD and model == MODEL_AUTO:  # Codex's own default model is not on these platforms
-            model = next((i for _, i in provider_models("Codex", provider)), MODEL_AUTO)
-            if provider == "foundry":  # the newest gpt-*-astra that is deployed (the check ran before the launch)
+            model = auto_model("Codex", provider) or MODEL_AUTO
+            if provider == "foundry":  # the newest gpt-*-astra that a clear check found (it ran before the launch)
                 cs = ctx.get("claude") or {}
                 model = foundry_ids(cs.get("fcache"), {**ctx["environ"], **(cs.get("rc") or {})}).get("CODEX", model)
         argv = tool_command(agent, MODEL_AUTO if agent in ("OpenCode", "Crush") else model, fresh)
@@ -3669,6 +3680,12 @@ def grok_launch(provider: str, model: str) -> tuple[list, dict]:
     raise ValueError("unknown Grok provider: %r" % (provider,))
 
 
+def auto_model(agent: str, provider: str) -> str:
+    """The model for picker value auto: the first model of the provider list, except gpt-6.3-astra, which is only used
+    after a clear Foundry check or an explicit pick (auto keeps what it started before)."""
+    return next((i for _, i in provider_models(agent, provider) if i != "gpt-6.3-astra"), "")
+
+
 def provider_models(agent: str, provider: str, cfg: dict | None = None) -> list[tuple[str, str]]:
     """[(label, bare id)] of one provider for an agent, from the optional "providers" map of maude-models.json
     (embedded fallback < ~/.maude/models-default.json < ~/.maude/models.json; a later file replaces the provider's
@@ -3706,7 +3723,7 @@ def _provider_launch(agent: str, provider: str, model: str, ctx: dict, cdir: Pat
     if agent == "Crush":
         m = model
         if not m or m == MODEL_AUTO:
-            m = custom.get("model", "") if provider == "custom" else next((i for _, i in provider_models("Crush", provider)), "")
+            m = custom.get("model", "") if provider == "custom" else auto_model("Crush", provider)
         a, e, f = crush_launch(provider, m, custom, cdir)
         return a, e, f
     if agent == "Codex":
