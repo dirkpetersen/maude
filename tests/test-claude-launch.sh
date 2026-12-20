@@ -310,4 +310,16 @@ assert_eq "defaultMode merge touches no other key" \
 assert_eq "defaultMode: a missing settings.json is created" "{'permissions': {'defaultMode': 'auto'}}" "$(val dm.new)"
 assert_eq "defaultMode: a corrupt settings.json is refused and kept" "refused {nope" "$(val dm.corrupt)"
 
+# maude web: only a clear "not logged in" (claude exits 1 then) or a missing claude refuses
+hc=$(mktemp -d); mkdir -p "$hc/.local/bin"
+web_creds() { ( HOME="$hc"; unset ANTHROPIC_API_KEY ANTHROPIC_FOUNDRY_API_KEY; set -e
+    eval "$(sed -n '/^have_credentials() {/,/^}/p' "$(dirname "${BASH_SOURCE[0]}")/../light/maude")"
+    if have_credentials; then echo yes; else echo no; fi ) 2>&1; }
+assert_eq "maude web: no claude, nothing saved: refused" "no" "$(web_creds)"
+for c in 'no|echo "{\"loggedIn\": false}"; exit 1' 'yes|echo "{\"loggedIn\": true}"' 'yes|exit 1'; do
+    printf '#!/bin/sh\n%s\n' "${c#*|}" > "$hc/.local/bin/claude"; chmod +x "$hc/.local/bin/claude"
+    assert_eq "maude web: claude says (${c#*|})" "${c%%|*}" "$(web_creds)"
+done
+rm -rf "$hc"
+
 suite_summary

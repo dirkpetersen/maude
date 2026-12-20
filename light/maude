@@ -1257,9 +1257,10 @@ have_credentials() {
     [[ -s "$HOME/.aws/credentials" ]]         && return 0
     [[ -s "$HOME/.azure/clauderc" ]]          && return 0
     # A claude.ai login Maude cannot see in a file (sealed store): ask claude, only a clear "not logged in" refuses.
+    [[ -x "$HOME/.local/bin/claude" ]] || return 1
     local out
     out=$(timeout 10 env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_BASE_URL -u CLAUDE_CODE_USE_BEDROCK \
-        -u CLAUDE_CODE_USE_FOUNDRY "$HOME/.local/bin/claude" auth status --json 2>/dev/null </dev/null) || out=""
+        -u CLAUDE_CODE_USE_FOUNDRY "$HOME/.local/bin/claude" auth status --json 2>/dev/null </dev/null) || true   # it exits 1 when not logged in: keep the answer
     [[ "$out" =~ \"loggedIn\"[[:space:]]*:[[:space:]]*false ]] && return 1
     return 0
 }
