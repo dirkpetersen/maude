@@ -101,6 +101,9 @@ dev_setup_node() {
     rm -rf "$d" "$nroot/versions/node/$v.tmp"
     if [[ $rc == 0 ]]; then
         declare -F ensure_tool_symlinks >/dev/null && ensure_tool_symlinks >/dev/null 2>&1
+        # npm i -g tools live in the node bin folder; append it (never in front of ~/bin), marker keeps it once.
+        grep -Fq "# Node.js bin (maude dev-setup)" "$_DEV_RC" 2>/dev/null || \
+            printf '\n# Node.js bin (maude dev-setup)\n[ -s "$HOME/.nvm/alias/default" ] && PATH="$PATH:$HOME/.nvm/versions/node/$(cat "$HOME/.nvm/alias/default")/bin"\n' >> "$_DEV_RC"
         echo "node: installed $v"; return 0
     fi
     echo "WARNING: Node.js install failed" >&2; return 1
@@ -108,7 +111,7 @@ dev_setup_node() {
 
 # ~/bin/claude = the Maude script (light/claude.sh). Only the old dok wrapper is replaced; a user's own file is never touched.
 dev_claude_shim() {
-    local dst="$HOME/bin/claude" url="${MAUDE_RAW:-https://raw.githubusercontent.com/dirkpetersen/maude/main/light}/claude.sh" tmp tgt
+    local dst="$HOME/bin/claude" url="${MAUDE_RAW:-https://raw.githubusercontent.com/dirkpetersen/maude/main/light}/claude.sh" tmp tgt="" raw old=""
     mkdir -p "$HOME/bin"
     tmp=$(mktemp "$HOME/bin/.claude-shim.XXXXXX") || return 1
     if ! curl -fsSL --max-time 30 "$url" -o "$tmp" || ! head -n2 "$tmp" | grep -q 'maude-claude-shim'; then
@@ -116,21 +119,26 @@ dev_claude_shim() {
     fi
     chmod +x "$tmp"
     if [[ -e "$dst" || -L "$dst" ]]; then
-        tgt="$dst"; [[ -L "$dst" ]] && tgt="$(dirname "$dst")/$(readlink "$dst")"
-        if head -n2 "$tgt" 2>/dev/null | grep -q 'maude-claude-shim'; then :   # already ours: refresh below
-        elif head -n12 "$tgt" 2>/dev/null | grep -q '^SCRIPT_NAME="claude-wrapper.sh"'; then
-            # The dok wrapper (file, or link to it): keep it once as claude-wrapper.sh.dok-old.
-            [[ -e "$HOME/bin/claude-wrapper.sh.dok-old" ]] || cp -p "$tgt" "$HOME/bin/claude-wrapper.sh.dok-old"
-            [[ -L "$dst" && "$tgt" != "$dst" ]] && rm -f "$tgt"
-            rm -f "$dst"
+        if [[ -L "$dst" && ! -e "$dst" ]]; then
+            # Dangling link (also what an interrupted old repair leaves): ours to replace only when it pointed at the wrapper.
+            raw=$(readlink "$dst")
+            [[ "${raw##*/}" == claude-wrapper.sh ]] || { rm -f "$tmp"; return 0; }
         else
-            rm -f "$tmp"; return 0   # the user's own claude
+            tgt=$(readlink -f "$dst")
+            if head -n2 "$tgt" 2>/dev/null | grep -q 'maude-claude-shim'; then :   # already ours: refresh below
+            elif head -n12 "$tgt" 2>/dev/null | grep -q '^SCRIPT_NAME="claude-wrapper.sh"'; then
+                old="$tgt"   # the dok wrapper (file, relative or absolute link to it)
+            else
+                rm -f "$tmp"; return 0   # the user's own claude
+            fi
         fi
     fi
-    # A link to our own file is never written through.
-    [[ -L "$dst" ]] && rm -f "$dst"
-    cmp -s "$tmp" "$dst" 2>/dev/null && { rm -f "$tmp"; return 0; }
-    mv -f "$tmp" "$dst"
+    if [[ ! -L "$dst" ]] && cmp -s "$tmp" "$dst" 2>/dev/null; then rm -f "$tmp"; return 0; fi
+    # Keep the wrapper once, then put the new file over ~/bin/claude (atomic, replaces a link itself) BEFORE the old wrapper goes.
+    [[ -n "$old" && ! -e "$HOME/bin/claude-wrapper.sh.dok-old" ]] && cp -p "$old" "$HOME/bin/claude-wrapper.sh.dok-old"
+    mv -f "$tmp" "$dst" || { rm -f "$tmp"; return 1; }
+    [[ -n "$old" && "$old" != "$(readlink -f "$dst")" && "$(dirname "$old")" == "$(readlink -f "$HOME/bin")" && "${old##*/}" == claude-wrapper.sh ]] && rm -f "$old"
+    return 0
 }
 
 dev_setup_all() {

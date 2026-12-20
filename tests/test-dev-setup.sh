@@ -91,6 +91,10 @@ h=$(newhome); FAKE_FAIL=all run "$h" dev_setup_all >/dev/null 2>&1; rc=$?
 assert_eq "dev_setup_all continues after failures" "0" "$rc"
 assert_file_exists "dev_setup_all: shell step still ran" "$h/.bashrc"
 
+h=$(newhome); run "$h" dev_setup_node >/dev/null 2>&1; run "$h" dev_setup_node >/dev/null 2>&1
+assert_eq "node: PATH marker once in .bashrc" "1" "$(grep -Fc '# Node.js bin (maude dev-setup)' "$h/.bashrc")"
+assert_contains "node: bin appended, not in front" 'PATH="$PATH:$HOME/.nvm' "$(cat "$h/.bashrc")"
+
 # ── ~/bin/claude install ──
 h=$(newhome); mkdir -p "$h/bin"
 run "$h" dev_claude_shim >/dev/null 2>&1
@@ -121,7 +125,7 @@ assert_eq ".dok-old kept once (not overwritten)" "SENTINEL" "$(cat "$h/bin/claud
 h=$(newhome); mkdir -p "$h/bin" "$h/.local/bin"
 cat > "$h/.local/bin/claude" <<'EOS'
 #!/bin/bash
-{ printf 'ARG[%s]\n' "$@"; echo "KEY=${ANTHROPIC_API_KEY:-none}"; echo "URL=${ANTHROPIC_BASE_URL:-none}"; [[ -t 0 ]] || echo "STDIN=$(cat)"; } > "$OUTF"
+{ printf 'ARG[%s]\n' "$@"; echo "KEY=${ANTHROPIC_API_KEY:-none}"; echo "URL=${ANTHROPIC_BASE_URL:-none}"; echo "CLOUD=${CLAUDE_CODE_USE_BEDROCK:-none}${CLAUDE_CODE_USE_FOUNDRY:-}${CLAUDE_CODE_USE_VERTEX:-}"; echo "TOK=${ANTHROPIC_AUTH_TOKEN:-none}"; [[ -t 0 ]] || echo "STDIN=$(cat)"; } > "$OUTF"
 EOS
 chmod +x "$h/.local/bin/claude"; cp "$SHIM" "$h/bin/claude"; chmod +x "$h/bin/claude"
 cat > "$h/.local/bin/maude.py" <<'EOS'
@@ -157,8 +161,45 @@ mv "$h/maude.py.off" "$h/.local/bin/maude.py"
 o=$(sh_run --aws </dev/null 2>&1); rc=$?
 assert_eq "--aws exits 2" "2" "$rc"; assert_contains "--aws points to Settings" "Settings" "$o"
 o=$(sh_run default x </dev/null 2>&1); assert_contains "claude default points to Settings" "Settings" "$o"
+# claude opus (old wrapper / maude.exe style)
+XENV= sh_run opus --effort high --continue </dev/null; out=$(cat "$d/out.txt")
+assert_eq "claude opus: --model opus first" "ARG[--model]
+ARG[opus]
+ARG[--permission-mode]
+ARG[auto]
+ARG[--effort]
+ARG[high]
+ARG[--continue]" "$(grep '^ARG' <<<"$out")"
+sh_run sonnet -p hi </dev/null; out=$(cat "$d/out.txt")
+assert_contains "claude sonnet -p: model flag" "ARG[sonnet]" "$out"; assert_eq "claude sonnet -p: no permission mode" "0" "$(grep -c 'permission-mode' <<<"$out")"
+# login family: shell credentials never reach claude
+for args in "auth login" "/login" "login" "logout" "/logout" "auth status"; do
+    XENV="ANTHROPIC_API_KEY=shellkey ANTHROPIC_AUTH_TOKEN=tok ANTHROPIC_BASE_URL=https://u CLAUDE_CODE_USE_BEDROCK=1 CLAUDE_CODE_USE_FOUNDRY=1 CLAUDE_CODE_USE_VERTEX=1" sh_run $args </dev/null; out=$(cat "$d/out.txt")
+    assert_eq "no key/url/token/cloud for: $args" "KEY=none URL=none CLOUD=none TOK=none" "$(grep -E '^(KEY|URL|CLOUD|TOK)=' <<<"$out" | tr '\n' ' ' | sed 's/ $//')"
+done
+# maude.py fails: one stderr line, no key
+o=$(XENV=PYFAIL=1 sh_run -p x </dev/null 2>&1)
+assert_contains "maude.py fails: one line on stderr" "claude: Maude could not read its settings" "$o"
+assert_eq "maude.py fails: no key printed" "0" "$(grep -c 'sk-secret' <<<"$o")"
+
 cp "$SHIM" "$h/.local/bin/claude.real"; ln -sf "$h/bin/claude" "$h/.local/bin/claude"
 o=$(sh_run -p x </dev/null 2>&1); rc=$?
 assert_eq "no recursion when claude points to the shim" "127" "$rc"
+
+# ── dangling and absolute links ──
+h=$(newhome); mkdir -p "$h/bin"; ln -s claude-wrapper.sh "$h/bin/claude"
+run "$h" dev_claude_shim >/dev/null 2>&1
+assert_contains "dangling link to claude-wrapper.sh replaced" "maude-claude-shim" "$(head -2 "$h/bin/claude")"
+assert_eq "dangling link replaced by a plain file" "no" "$([[ -L "$h/bin/claude" ]] && echo yes || echo no)"
+h=$(newhome); mkdir -p "$h/bin"; ln -s /nonexistent/mine "$h/bin/claude"
+run "$h" dev_claude_shim >/dev/null 2>&1
+assert_eq "dangling link to something else stays" "/nonexistent/mine" "$(readlink "$h/bin/claude")"
+h=$(newhome); mkdir -p "$h/bin"
+printf '#!/bin/bash\n# claude-wrapper.sh\nSCRIPT_NAME="claude-wrapper.sh"\necho dok\n' > "$h/bin/claude-wrapper.sh"; ln -s "$h/bin/claude-wrapper.sh" "$h/bin/claude"
+run "$h" dev_claude_shim >/dev/null 2>&1
+assert_contains "absolute link to the wrapper replaced" "maude-claude-shim" "$(head -2 "$h/bin/claude")"
+assert_contains "absolute link: wrapper kept as .dok-old" "echo dok" "$(cat "$h/bin/claude-wrapper.sh.dok-old")"
+assert_eq "absolute link: old wrapper file removed" "no" "$([[ -e "$h/bin/claude-wrapper.sh" ]] && echo yes || echo no)"
+assert_executable "~/bin/claude exists after replacement" "$h/bin/claude"
 
 suite_summary
