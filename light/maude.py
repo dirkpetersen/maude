@@ -10317,6 +10317,8 @@ class MaudeApp(App):
         if not was_split and split_on(self._usage):  # tags for the projects that have none, now, so Open never asks
             self._migration = migrate_workhome(lambda: [p["path"] for p in list_projects(self._extra)] + [f for f in plat_outside_projects() if os.path.isdir(f)])
             self.call_after_refresh(self._maybe_notice)
+            self._settings = load_settings()  # the migration may have raised ticks: never snap against the old ones
+            self._usage = load_usage(self._settings)
         if path and was_split != split_on(self._usage):  # the Features column shows or hides Home/Untagged
             self._refresh_table()
             self._select_project(path)
