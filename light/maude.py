@@ -1078,11 +1078,18 @@ def import_check_update(path: str, timeout: int = 30) -> str:
     return ""
 
 
+def updates_off() -> bool:
+    """Update switch: MAUDE_NO_UPDATE=1 (non-empty, not 0), else the file ~/.maude-no-update; 0 overrides the file.
+    Only the automatic updates ask it; a hand-started update (`maude update`, Update Maude button) ignores it."""
+    v = os.environ.get("MAUDE_NO_UPDATE", "")
+    return v != "0" if v else (Path.home() / ".maude-no-update").exists()
+
+
 def maybe_self_update() -> None:
     """Refresh maude.py from GitHub once per day, at or after noon local time.
     The new version takes effect on the next launch."""
     now = datetime.now()
-    if now.hour < UPDATE_HOUR:
+    if now.hour < UPDATE_HOUR or updates_off():
         return
     today = now.date().isoformat()
     try:
@@ -2054,7 +2061,7 @@ def maybe_update_models(fetch=None, now=None) -> bool:
     never at UI mount. True if a new file was written."""
     try:
         now = now or datetime.now()
-        if now.hour < UPDATE_HOUR:
+        if now.hour < UPDATE_HOUR or updates_off():
             return False
         today = now.date().isoformat()
         try:
@@ -4133,7 +4140,7 @@ def agent_update_question(tool: str, now: float | None = None, installed=None) -
     console prompt without " [Y/n] ") when `tool` is an installed non-Claude agent whose check is due, else None.
     The lookup is the one the open path uses (sandbox which, macOS _mac_find, Windows mx.find_tool + installer
     entry). Unsure or any error: None, and the console prompt in offer_agent_update decides later."""
-    if tool in (DEFAULT_TOOL, PPLX_AGENT):  # Perplexity CLI is part of Maude: `maude update` refreshes it
+    if tool in (DEFAULT_TOOL, PPLX_AGENT) or updates_off():  # Perplexity CLI is part of Maude: `maude update` refreshes it
         return None
     try:
         binary = AGENT_BIN[tool]
@@ -4164,6 +4171,8 @@ def offer_agent_update(tool: str, upgrade, ask=input, say=print, now: float | No
         return
     now = time.time() if now is None else now
     if answer is None:
+        if updates_off():
+            return
         stamp = read_agent_updates().get(tool)
         if not agent_update_due(stamp, now):
             return

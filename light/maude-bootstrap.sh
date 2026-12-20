@@ -190,5 +190,9 @@ if [[ ! -f "$_ver_stamp" ]]; then
     printf 'dev\n' > "$_ver_stamp"
 fi
 unset _ver_stamp
+# Everything was just installed: the first weekly 'maude update' is due in 7 days, not at the first start.
+_upd_stamp="$HOME/.local/share/maude/.last-maude-update"
+[[ -f "$_upd_stamp" ]] || date +%s > "$_upd_stamp"
+unset _upd_stamp
 
 echo "=== User bootstrap complete ==="

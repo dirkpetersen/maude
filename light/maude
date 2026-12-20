@@ -22,6 +22,13 @@ RED='\033[0;31m'
 BOLD='\033[1m'
 NC='\033[0m'
 
+# Update switch: MAUDE_NO_UPDATE=1 (any non-empty value except 0), or the file ~/.maude-no-update.
+# MAUDE_NO_UPDATE=0 overrides the file. The file works at login, before ~/.bashrc runs.
+# Skips only the automatic updates; a typed `maude update` still runs.
+maude_no_update() {
+    if [[ -n "${MAUDE_NO_UPDATE-}" ]]; then [[ "$MAUDE_NO_UPDATE" != 0 ]]; else [[ -e "$HOME/.maude-no-update" ]]; fi
+}
+
 # ── Help ──────────────────────────────────────────────────────────────
 show_help() {
     echo ""
@@ -36,6 +43,9 @@ show_help() {
     echo -e "  ${CYAN}maude backup${NC} <cmd>        Save and restore settings and history: save | restore | status | migrate"
     echo -e "  ${CYAN}maude update${NC}              Update Claude Code, Bun, the maude TUI, and kanna"
     echo -e "  ${CYAN}maude help${NC}                Show this help message"
+    if maude_no_update; then
+        echo -e "  ${YELLOW}Automatic updates are off${NC} (MAUDE_NO_UPDATE or ~/.maude-no-update); 'maude update' still works"
+    fi
     echo ""
     echo "Examples:"
     echo "  maude banana       Open or create the 'banana' project"
@@ -354,6 +364,7 @@ pause_if_update_failed() {
 }
 
 maude_maybe_update() {
+    maude_no_update && return 0
     local stamp="$HOME/.local/share/maude/.last-maude-update"
     local now
     now=$(date +%s)
@@ -777,18 +788,25 @@ update_all() {
 
     mkdir -p "$MAUDE_LIB_DIR"
     _alloc_job libs
-    ( lib_rc=0
-      for lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh pplx.sh kiro-gateway.sh; do
-          lib_tmp=$(mktemp)
-          if curl -fsSL --max-time 10 "$GH_RAW/lib/$lib?cache=${ts}" -o "$lib_tmp" \
-             && [[ -s "$lib_tmp" ]] && grep -q '^[a-z_]*()' "$lib_tmp"; then
-              mv "$lib_tmp" "$MAUDE_LIB_DIR/$lib"
+    ( libs="ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh pplx.sh kiro-gateway.sh"
+      ltmp=$(mktemp -d)
+      # One background curl per file (8>&- keeps the update lock out of them); a download that broke off keeps the name .part and is never used.
+      for lib in $libs; do
+          ( curl -fsSL --max-time 30 "$GH_RAW/lib/$lib?cache=${ts}" -o "$ltmp/$lib.part" 2>/dev/null && mv "$ltmp/$lib.part" "$ltmp/$lib" ) 8>&- &
+      done
+      wait
+      lib_rc=0
+      for lib in $libs; do
+          if [[ -s "$ltmp/$lib" ]] && grep -q '^[a-z_]*()' "$ltmp/$lib" && cp "$ltmp/$lib" "$MAUDE_LIB_DIR/.$lib.new" \
+             && mv "$MAUDE_LIB_DIR/.$lib.new" "$MAUDE_LIB_DIR/$lib"; then
+              :
           else
-              rm -f "$lib_tmp"
+              rm -f "$MAUDE_LIB_DIR/.$lib.new"
               echo "could not fetch $lib (kept cached copy)"
               lib_rc=1
           fi
       done
+      rm -rf "$ltmp"
       exit $lib_rc
     ) > "${JOUT[libs]}" 2>&1 8>&- &
     JPID[libs]=$!
@@ -1413,12 +1431,15 @@ if ! declare -F refresh_claude_md >/dev/null; then
     # Fallback if lib/refresh-md.sh isn't available — best-effort, no caching.
     refresh_claude_md() {
         mkdir -p "$HOME/.claude"
-        local tmp; tmp=$(mktemp)
-        if curl -fsSL --max-time 10 "$GH_RAW/MAUDE.md" -o "$tmp" 2>/dev/null \
-           && [[ -s "$tmp" ]] && head -1 "$tmp" | grep -q '^# Maude Sandbox'; then
-            mv "$tmp" "$HOME/.claude/MAUDE.md"
-        else
-            rm -f "$tmp"
+        local tmp
+        if ! { maude_no_update && [[ -f "$HOME/.claude/MAUDE.md" ]]; }; then
+            tmp=$(mktemp)
+            if curl -fsSL --max-time 10 "$GH_RAW/MAUDE.md" -o "$tmp" 2>/dev/null \
+               && [[ -s "$tmp" ]] && head -1 "$tmp" | grep -q '^# Maude Sandbox'; then
+                mv "$tmp" "$HOME/.claude/MAUDE.md"
+            else
+                rm -f "$tmp"
+            fi
         fi
         if [[ ! -f "$HOME/.claude/CLAUDE.md" ]]; then
             curl -fsSL --max-time 10 "$GH_RAW/CLAUDE.template.md" \
@@ -1429,6 +1450,7 @@ fi
 
 # ── Auto-update Claude Code once a week ──────────────────────────────
 claude_maybe_update() {
+    maude_no_update && return 0
     local stamp="$HOME/.claude/.last-update-check"
     local now
     now=$(date +%s)
