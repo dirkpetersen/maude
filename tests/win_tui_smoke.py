@@ -197,7 +197,7 @@ try:
             plabels = lambda: labels("#provider-select")
             pon = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.value]
             pdis = lambda: [str(b.label) for b in app.query_one("#provider-select").query(RadioButton) if b.display and b.disabled]
-            assert plabels() == ["Anthropic", "Bedrock", "AWS Kiro", "Foundry", "Custom", "Own login"] and pon() == ["Foundry"], (plabels(), pon())
+            assert plabels() == ["Anthropic", "Bedrock", "AWS Kiro", "Foundry", "Custom"] and pon() == ["Foundry"], (plabels(), pon())
             assert pdis() == ["Custom"], pdis()   # Claude Code is ticked for Work too, so Bedrock/Foundry are allowed; Custom needs an Anthropic type endpoint
             assert labels("#model-select") == ["auto", "fable", "opus", "sonnet", "haiku"], labels("#model-select")
             await pilot.click(rb("#agent-select", 6)); await pilot.pause()    # Kiro: only its own login
@@ -223,8 +223,8 @@ try:
             await wait_until(pilot, lambda: app._provider == "xai")
             assert pon() == ["xAI"], pon()
             await pilot.click(rb("#agent-select", 1)); await pilot.pause()    # Claude Code again: xAI is not its provider, so the first one
-            await wait_until(pilot, lambda: app._tool == "Claude Code" and app._provider == "login")
-            assert pon() == ["Own login"] and get_on()["#agent-select"] == ["Claude Code"], (pon(), get_on())
+            await wait_until(pilot, lambda: app._tool == "Claude Code" and app._provider == "anthropic")
+            assert pon() == ["Anthropic"] and get_on()["#agent-select"] == ["Claude Code"], (pon(), get_on())
             # PowerShell button (Windows): suspends, runs powershell.exe -NoLogo in the selected
             # project's folder (else home) and comes back to the TUI; it must NOT exit the app.
             import contextlib
@@ -1852,9 +1852,9 @@ try:
             await wait_until(pilot, lambda: isinstance(app.screen, maude.HomeWorkScreen))
             (await wait_query(pilot, lambda: app.screen, "#btn-home")).press()
             await wait_until(pilot, lambda: maude.project_tag(proj) == "home")
-            await wait_until(pilot, lambda: maude.load_projects()[maude._project_key(proj)].get("provider") == "login")
+            await wait_until(pilot, lambda: maude.load_projects()[maude._project_key(proj)].get("provider") == "anthropic")
             rec = maude.load_projects()[maude._project_key(proj)]
-            assert rec["provider"] == "login" and rec["agent"] == "Claude Code", rec          # the snapped choice is stored
+            assert rec["provider"] == "anthropic" and rec["agent"] == "Claude Code", rec          # the snapped choice is stored
             app._launch_project(proj)
             await wait_until(pilot, lambda: opened)
             assert opened == [proj] and len(app.screen_stack) == 1, (opened, app.screen_stack)   # Open launches
@@ -1863,9 +1863,9 @@ try:
                                                                       "platforms": {"anthropic": {"home": False, "work": True}}}})
             opened.clear()
             app.apply_policy()
-            await wait_until(pilot, lambda: not maude.valid_choice("home", "Claude Code", "login", maude.load_usage(), maude.load_custom())[1] == "login")
+            await wait_until(pilot, lambda: not maude.valid_choice("home", "Claude Code", "anthropic", maude.load_usage(), maude.load_custom())[1] == "anthropic")
             rec = maude.load_projects()[maude._project_key(proj)]
-            assert (rec["agent"], rec["provider"]) == (app._tool, app._provider) and (app._tool, app._provider) != ("Claude Code", "login"), (rec, app._tool, app._provider)
+            assert (rec["agent"], rec["provider"]) == (app._tool, app._provider) and (app._tool, app._provider) != ("Claude Code", "anthropic"), (rec, app._tool, app._provider)
             app._launch_project(proj)
             await pilot.pause()
             assert not [n for n in app._notifications if "not allowed for Home any more" in n.message], list(app._notifications)
@@ -1986,8 +1986,8 @@ try:
                 maude.save_project(pn1, tag="home", agent=ag, provider=pv, model="auto")
                 app._select_project(pn2); await wait_until(pilot, lambda: app._selected_project() == pn2)
                 app._select_project(pn1)
-                await wait_until(pilot, lambda: app._selected_project() == pn1 and app._tag == "home" and app._tool == ag and app._provider == "login")
-                assert (app._tool, app._provider) == (ag, "login"), ("blocked Home record", ag, app._tool, app._provider)
+                await wait_until(pilot, lambda: app._selected_project() == pn1 and app._tag == "home" and app._tool == ag and app._provider == ("anthropic" if ag == "Claude Code" else "openai"))
+                assert (app._tool, app._provider) == (ag, "anthropic" if ag == "Claude Code" else "openai"), ("blocked Home record", ag, app._tool, app._provider)
     try:
         asyncio.run(check_default_backend({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
                                            "ANTHROPIC_FOUNDRY_API_KEY": "kk"}, "foundry"))
@@ -2192,14 +2192,14 @@ try:
             maude.launch_block = real_lb3
             del maude.creds_gate_precheck
     async def pick_t1(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):
-        await go(P); await pick("Grok CLI", "xai")                     # no xAI key saved
+        await go(P); await pick("OpenCode", "xai")                     # no xAI key saved
         await click_row(P); await close_settings()                     # refused: Settings opens on the key page, Escape
-        assert (app._tool, app._provider) == ("Grok CLI", "xai"), ("t1 after Escape", app._tool, app._provider)
+        assert (app._tool, app._provider) == ("OpenCode", "xai"), ("t1 after Escape", app._tool, app._provider)
         assert not launched, launched
         kf = maude.platform_key_file("xai"); kf.parent.mkdir(parents=True, exist_ok=True); kf.write_text("k-fake\n"); kf.chmod(0o600)
         await click_row(P, times=2)
         await wait_until(pilot, lambda: launched, 3.0)
-        assert launched and launched[-1] == ("Grok CLI", "xai"), ("t1 launched", launched, app._tool)
+        assert launched and launched[-1] == ("OpenCode", "xai"), ("t1 launched", launched, app._tool)
     async def pick_t2(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):
         await go(P); await pick("Codex")
         app.query_one("#btn-creds").press(); await close_settings()
@@ -2212,14 +2212,14 @@ try:
         real_op = maude.open_project
         maude.open_project = lambda *a, **k: "xai"                      # refused: nothing saved, Settings page
         try:
-            await go(P); await pick("Grok CLI", "xai")
+            await go(P); await pick("OpenCode", "xai")
             await click_row(P); await close_settings()
         finally:
             maude.open_project = real_op
-        assert (app._tool, app._provider) == ("Grok CLI", "xai"), ("t3 shown", app._tool, app._provider)
+        assert (app._tool, app._provider) == ("OpenCode", "xai"), ("t3 shown", app._tool, app._provider)
         assert maude.load_projects()[maude._project_key(P)]["agent"] == "Claude Code", "an unlaunched pick must not be saved"
     async def pick_t4(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):
-        await go(P); await pick("Grok CLI", "xai")
+        await go(P); await pick("OpenCode", "xai")
         await go(Q)
         assert app._tool == maude.load_projects()[maude._project_key(Q)]["agent"], ("t4 other project", app._tool)
         await go(P)
@@ -2234,7 +2234,7 @@ try:
         app._launch_project(P); await wait_until(pilot, lambda: launched, 3.0)
         assert launched and launched[-1][0] != "Codex", ("t5 launched", launched)
     async def pick_t6(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):  # delete + re-create: the old pick is gone
-        await go(P); await pick("Grok CLI", "xai")
+        await go(P); await pick("OpenCode", "xai")
         shutil.rmtree(P)  # in the mkdtemp share; the first round left a .git
         maude.forget_project(P)
         app._refresh_table(); await pilot.pause(0.3)
@@ -2243,10 +2243,10 @@ try:
         want = maude.default_choice("home", maude.load_usage(), maude.load_custom())
         assert (app._tool, app._provider) == want and launched and launched[-1] == want, ("t6", want, app._tool, app._provider, launched)
     async def pick_t7(pilot, app, table, P, Q, launched, go, pick, click_row, close_settings):  # rename keeps the pick
-        await go(P); await pick("Grok CLI", "xai")
+        await go(P); await pick("OpenCode", "xai")
         app._on_rename(P, "pick renamed"); await pilot.pause(0.5)
         N = P.parent / "pick-renamed"
-        assert app._selected_project() == N and (app._tool, app._provider) == ("Grok CLI", "xai"), ("t7", app._selected_project(), app._tool, app._provider)
+        assert app._selected_project() == N and (app._tool, app._provider) == ("OpenCode", "xai"), ("t7", app._selected_project(), app._tool, app._provider)
         assert getattr(app, "_picked", None) == N
         N.rename(P); maude.forget_project(N)
     try:
@@ -2282,7 +2282,7 @@ try:
         finally:
             maude.subprocess.run, maude.plat_real_claude, maude.claude_login_status = real_run, real_prc, real_cls
     asyncio.run(check_login_cwd())
-    async def check_login_default():  # a claude.ai login and no key: a project with no stored agent shows Own login
+    async def check_login_default():  # a claude.ai login and no key: a project with no stored agent shows Anthropic, login or not
         cred, kf = home / ".claude" / ".credentials.json", maude.anthropic_key_file()
         cred.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -2295,7 +2295,7 @@ try:
                 assert (app._tool, app._provider) == ("Claude Code", "anthropic"), ("no login", app._tool, app._provider)
                 cred.write_text('{"claudeAiOauth": {"accessToken": "t", "expiresAt": %d}}' % ((time.time() + 3600) * 1000))
                 app.apply_policy(); await pilot.pause(0.2)  # what closing Settings after a login does
-                assert (app._tool, app._provider) == ("Claude Code", "login"), ("login only", app._tool, app._provider)
+                assert (app._tool, app._provider) == ("Claude Code", "anthropic"), ("login only: still Anthropic", app._tool, app._provider)
         finally:
             cred.unlink(missing_ok=True); maude.forget_project(proj)
     asyncio.run(check_login_default())

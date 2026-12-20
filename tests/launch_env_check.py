@@ -223,10 +223,17 @@ for agent, provs in (("OpenCode", ("anthropic", "openai", "openrouter", "firewor
         c = cm()
         c["keys"] = dict(c["keys"], **{prov: ""})
         msg, page = maude.launch_block(agent, prov, "home", c)
-        check("%s/%s: no saved key is refused, Settings page %s" % (agent, prov, prov), "no saved key" in msg and page == prov, (msg, page))
+        if agent in ("Codex", "Grok CLI"):  # the platform entry without a key = the agent's own login, no Settings page
+            la, le = maude.launch_spec(agent, "login", "auto", "home", False, c)
+            check("%s/%s: no saved key starts the own login, not refused" % (agent, prov), (msg, page) == ("", ""), (msg, page))
+            check("%s/%s: no key = same argv and env as the old login launch" % (agent, prov),
+                  maude.launch_spec(agent, prov, "auto", "home", False, c) == (la, le))
+        else:
+            check("%s/%s: no saved key is refused, Settings page %s" % (agent, prov, prov), "no saved key" in msg and page == prov, (msg, page))
 # login: scrubbed, no key of anyone, no provider config
 for agent in ("Codex", "Grok CLI"):
-    a, e = maude.launch_spec(agent, "login", "auto", "home", False, cm())
+    _c = cm(); _c["keys"] = dict(_c["keys"], openai="", xai="")
+    a, e = maude.launch_spec(agent, "login", "auto", "home", False, _c)
     check(agent + " login: scrubbed env, no -c provider", not [k for k in ALLKEYS if k in e] and "model_provider" not in " ".join(a), a)
 # Work: perplexity only when ticked
 _, e = maude.launch_spec("Grok CLI", "xai", "auto", "work", False, cm())
@@ -342,6 +349,8 @@ maude._spawn = lambda argv, env, cwd: spawned.append(argv) or 0
 maude.subprocess.run = lambda *a, **k: type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 try:
     os.environ["MAUDE_STEP_TIMING"] = "1"
+    _cr = home / ".claude" / ".credentials.json"; _cr.parent.mkdir(parents=True, exist_ok=True)
+    _cr.write_text('{"claudeAiOauth": {"accessToken": "t", "expiresAt": %d}}' % ((__import__("time").time() + 3600) * 1000))  # a login, no key
     page = maude.open_project(proj, "opus", tool="Claude Code", provider="login", tag="home")
     check("open_project runs in the sandbox (Claude Code, login, step timing on)", page == "" and len(spawned) == 1, (page, spawned))
 except Exception as e:
@@ -353,7 +362,7 @@ finally:
 # F2: the record holds what was last launched: saved when the launch starts, not when it is refused.
 rec_of = lambda p: maude.load_projects().get(maude._project_key(p), {})
 check("open_project stored agent, provider and model of the launch",
-      (rec_of(proj).get("agent"), rec_of(proj).get("provider"), rec_of(proj).get("model")) == ("Claude Code", "login", "opus"), rec_of(proj))
+      (rec_of(proj).get("agent"), rec_of(proj).get("provider"), rec_of(proj).get("model")) == ("Claude Code", "anthropic", "opus"), rec_of(proj))
 maude._spawn = lambda argv, env, cwd: spawned.append(argv) or 0
 try:
     maude.open_project(proj, "", tool="Claude Code", provider="login", tag="home")
@@ -371,6 +380,7 @@ finally:
     maude._spawn = real_spawn
 
 
+_cr.unlink(missing_ok=True)
 # F3: a project without a stored agent gets the first agent of the Agent column that the ticks of the tag allow and the first
 # allowed provider of the Provider column: no detected backend, no saved key test, never the global last agent.
 maude.save_tool("Kiro CLI")  # the global last agent must not leak
@@ -432,31 +442,19 @@ try:
             maude.MaudeApp = _oapp
 finally:
     maude.open_project, maude.launch_block, maude.MaudeApp = _oo, _olb, _oapp
-# Login only (a claude.ai login, no Anthropic key): Home defaults to Own login; the rest stays.
+# Own login is gone for Claude Code: the platform entry means "saved key first, else the own login".
 import time
 _cred = home / ".claude" / ".credentials.json"; _kf = maude.anthropic_key_file()
 _cred.parent.mkdir(parents=True, exist_ok=True); _kf.parent.mkdir(parents=True, exist_ok=True)
-def _lo(login, key):
-    _cred.write_text('{"claudeAiOauth": {"accessToken": "t", "expiresAt": %d}}' % ((time.time() + 3600) * 1000)) if login else _cred.unlink(missing_ok=True)
-    _kf.write_text("sk-ant-x\n") if key else _kf.unlink(missing_ok=True)
-    return maude.new_choice("home", us, cu)
-check("login only: Home = Claude Code + Own login", _lo(True, False) == ("Claude Code", "login"))
-check("key only: Home = Claude Code + Anthropic", _lo(False, True) == ("Claude Code", "anthropic"))
-check("login and key: Home = Claude Code + Anthropic", _lo(True, True) == ("Claude Code", "anthropic"))
-check("neither: Home = Claude Code + Anthropic", _lo(False, False) == ("Claude Code", "anthropic"))
-_lo(True, False)
-check("login only, default ticks, Work: Foundry unchanged", maude.new_choice("work", us, cu) == ("Claude Code", "foundry"))
-_oap = maude.allowed_providers
-maude.allowed_providers = lambda *a: tuple(p for p in _oap(*a) if p != "login")
-check("login only, Own login not allowed: Anthropic", maude.default_choice("home", us, cu, login_only=True) == ("Claude Code", "anthropic"))
-maude.allowed_providers = _oap
+check("default_choice never gives login", all(maude.default_choice(t, us, cu)[1] != "login" for t in ("home", "work", None)))
 _oo2, _l2 = maude.open_project, []
 maude.open_project = lambda path, model, **k: _l2.append((k.get("tool"), k.get("provider"), k.get("tag"))) or ""
 try:
     _lp = home / "Maude" / "Projects" / "open-login"; _lp.mkdir(parents=True, exist_ok=True)
     maude.save_project(_lp, tag="home")
+    _cred.write_text('{"claudeAiOauth": {"accessToken": "t", "expiresAt": %d}}' % ((time.time() + 3600) * 1000))
     _rc2 = maude.headless_open([str(_lp)])
-    check("--open, tag home only, login only: launches directly with Own login", _rc2 == 0 and _l2 == [("Claude Code", "login", "home")], (_rc2, _l2))
+    check("--open, tag home, login only: launches directly with Anthropic (the login)", _rc2 == 0 and _l2 == [("Claude Code", "anthropic", "home")], (_rc2, _l2))
 finally:
     maude.open_project = _oo2; _cred.unlink(missing_ok=True); _kf.unlink(missing_ok=True)
 
@@ -498,7 +496,7 @@ check("H: result has no forced count and the notice names Foundry", res_h["count
 stl = dict(maude.claude_state(), logged_in=True, rc={}, key="", parked=False)
 res_h, recs_h, uh = run_h(stl, ["l1", "l2"])
 check("H: global Kiro + login: all Home, Claude Code, provider login",
-      all(r.get("tag") == "home" and r.get("agent") == "Claude Code" and r.get("provider") == "login" for r in recs_h), recs_h)
+      all(r.get("tag") == "home" and r.get("agent") == "Claude Code" and r.get("provider") == "anthropic" for r in recs_h), recs_h)
 check("H: Kiro / Copilot Home ticks stay off", not uh["agents"]["Kiro CLI"]["home"] and not uh["agents"]["GitHub Copilot CLI"]["home"])
 old_forced = maude.workhome_notice_text({"count": 3, "forced": 1, "tag": "home", "backend": "login", "raised": []})
 check("H: an old stored record with forced still gives a notice", "Your 3 existing projects got the tag Home" in old_forced, old_forced)
@@ -632,6 +630,8 @@ for bad in ("..", ".", ".git", "foo.", "nul", "CON", "com1.txt", "LPT9", "a/b"):
     check("K7: bad name %r refused" % bad, maude.valid_project_name(bad, vp)[1] != "", maude.valid_project_name(bad, vp))
 check("K7: ordinary names stay valid", all(maude.valid_project_name(n, vp)[0] == n for n in ("console", "my-app", "a.b", "com10")))
 # K8/Kf: Ctrl+C is a quit, a failure is shown and not repainted
+_cr.parent.mkdir(parents=True, exist_ok=True)
+_cr.write_text('{"claudeAiOauth": {"accessToken": "t", "expiresAt": %d}}' % ((__import__("time").time() + 3600) * 1000))
 spawned2, pauses = [], []
 real_spawn, real_pause = maude._spawn, maude._pause
 maude._pause = lambda m="": pauses.append(m)
@@ -643,6 +643,7 @@ try:
         check("K8/Kf: exit code %d -> %d run(s), %d pause(s)" % (code, n_spawn, n_pause), len(spawned2) == n_spawn and len(pauses) == n_pause, (len(spawned2), pauses))
 finally:
     maude._spawn, maude._pause = real_spawn, real_pause
+    _cr.unlink(missing_ok=True)
 
 
 # M: a fresh sandbox (no ~/.maude settings or records) on a share that already holds .maude/usage.json and tags.json
@@ -688,12 +689,83 @@ a2, e2 = maude.launch_spec("Claude Code", "login", "opus", "home", False, cl, "c
 check("N2: argv and env equal provider login", a1 == a2 and e1 == e2 and "ANTHROPIC_API_KEY" not in e1)
 ck = anth_ctx(True, key="sk-test")
 _, e3 = maude.launch_spec("Claude Code", "anthropic", "opus", "home", False, ck)
+ck["claude_key"] = "sk-test"
+_, e3 = maude.launch_spec("Claude Code", "anthropic", "opus", "home", False, ck)
 check("N3: a usable key still wins", e3.get("ANTHROPIC_API_KEY") == "sk-test")
-check("N4: no key, no login: anthropic page", maude.provider_missing("Claude Code", "anthropic", anth_ctx(False)) == "anthropic")
+check("N4: no key, no visible login: starts with the login, no Settings page", maude.provider_missing("Claude Code", "anthropic", anth_ctx(False)) == "")
 check("N5: OpenCode + anthropic needs the key even with a login",
       maude.provider_missing("OpenCode", "anthropic", anth_ctx(True)) == "anthropic")
 check("N6: key helper", maude.anthropic_key_ok({"anthropic": "k"}, {}) and not maude.anthropic_key_ok({}, {})
       and maude.anthropic_key_ok({}, {"ANTHROPIC_BASE_URL": "u"}))
 
+
+# O: no Own login for the three agents with several backends; the platform entry = saved key, else the own login
+for _ag, _pv in (("Claude Code", "anthropic"), ("Codex", "openai"), ("Grok CLI", "xai")):
+    check("O1: %s has no Own login entry" % _ag, "login" not in maude.AGENT_PROVIDERS[_ag])
+for _ag in ("Antigravity", "Kiro CLI", "GitHub Copilot CLI"):
+    check("O1: %s keeps Own login" % _ag, "login" in maude.AGENT_PROVIDERS[_ag])
+for _ag, _pv in (("Codex", "openai"), ("Grok CLI", "xai")):
+    _k = anth_ctx(False); _k["keys"] = dict(_k["keys"], **{_pv: "key-1"})
+    _n = anth_ctx(False); _n["keys"] = dict(_n["keys"], **{_pv: ""})
+    _, ek = maude.launch_spec(_ag, _pv, "auto", "home", False, _k)
+    ak, _ = maude.launch_spec(_ag, _pv, "auto", "home", False, _k)
+    check("O2: %s with a saved key uses it" % _ag, "key-1" in ek.values())
+    check("O3: %s old record login = platform, no key: same argv and env as the login launch" % _ag,
+          maude.launch_spec(_ag, _pv, "auto", "home", False, _n) == maude.launch_spec(_ag, "login", "auto", "home", False, _n)
+          and "key-1" not in maude.launch_spec(_ag, "login", "auto", "home", False, _n)[1].values())
+    check("O4: %s no key, no Settings page" % _ag, maude.provider_missing(_ag, _pv, _n) == "")
+    check("O5: %s Home/Work ticks still apply to the platform" % _ag,
+          maude.provider_block(_ag, "login", "home", maude.load_usage(), {}) == maude.provider_block(_ag, _pv, "home", maude.load_usage(), {}))
+check("O6: old record login is read as the platform", maude.norm_provider("Codex", "login") == "openai" and maude.norm_provider("Kiro CLI", "login") == "login"
+      and maude._project_record({"agent": "Grok CLI", "provider": "login", "tag": "home"})["provider"] == "xai")
+check("O7: valid_choice maps login to the platform", maude.valid_choice("home", "Codex", "login", maude.load_usage(), {}) == ("Codex", "openai"))
+# Claude Code: sandbox without key and login = Settings; native without a visible login starts; unticked key = login
+_s = anth_ctx(False)
+check("O8: sandbox, no key, no visible login: starts (Claude asks for /login itself)", maude.provider_missing("Claude Code", "anthropic", _s) == "")
+_nat = anth_ctx(False); _nat["platform"] = "macos"; _nat["claude"] = dict(_nat["claude"], platform="macos")
+check("O9: native, no visible login: starts", maude.provider_missing("Claude Code", "anthropic", _nat) == "")
+_u = anth_ctx(True); _u["keys"] = dict(_u["keys"], anthropic="sk-unticked"); _u["claude_key"] = ""
+_ua, _ue = maude.launch_spec("Claude Code", "anthropic", "opus", "home", False, _u)
+check("O10: an unticked saved key gives the login, no key in the env", "sk-unticked" not in _ue.values() and "ANTHROPIC_API_KEY" not in _ue
+      and (_ua, _ue) == maude.launch_spec("Claude Code", "login", "opus", "home", False, _u))
+_e = anth_ctx(True)
+for _v in ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+    _e["environ"][_v] = "shell-" + _v; _e["claude"]["environ"][_v] = "shell-" + _v
+_ea, _ee = maude.launch_spec("Claude Code", "anthropic", "opus", "home", False, _e)
+check("O11: shell variables never reach a login launch, no dummy key", not any(v.startswith("shell-") or v == maude._DUMMY_API_KEY for v in _ee.values()), _ee)
+check("O12: a shell key alone does not count as a key (login mode)", maude.effective_provider("Claude Code", "anthropic", _e) == "login")
+_t = anth_ctx(True); _t["claude_key"] = "sk-ticked"; _t["keys"] = dict(_t["keys"], anthropic="sk-ticked")
+check("O13: ticked key and login: the key wins", maude.launch_spec("Claude Code", "anthropic", "opus", "home", False, _t)[1].get("ANTHROPIC_API_KEY") == "sk-ticked")
+check("O14: OpenCode + anthropic still uses the saved key without a tick",
+      maude.provider_missing("OpenCode", "anthropic", dict(anth_ctx(False), keys=dict(anth_ctx(False)["keys"], anthropic="k"))) == "")
+maude.platform_key_file("openai").unlink(missing_ok=True)
+check("O15: a Codex keyless model list is the agent's own", [i for _, i in maude.agent_models("Codex", None, "openai")] == [i for _, i in maude.agent_models("Codex")])
+
+
+# P: the sandbox gate asks `claude auth status` (scrubbed env) when no login file shows one
+_cl = home / ".claude"; _cl.mkdir(parents=True, exist_ok=True)
+maude.clauderc_path().unlink(missing_ok=True); (home / ".aws" / "credentials").unlink(missing_ok=True)  # nothing configured
+for _v in ("ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_API_KEY"):
+    os.environ.pop(_v, None)
+maude.anthropic_key_file().unlink(missing_ok=True)
+for _f in (_cl / ".credentials.json",):
+    _f.unlink(missing_ok=True)
+(_cl / ".credentials.json.sealed").write_text("sealed")  # a store Maude cannot read
+_fc = home / ".local" / "bin" / "claude"; _fc.parent.mkdir(parents=True, exist_ok=True)
+def _fake(body):
+    _fc.write_text("#!/bin/sh\n" + body + "\n"); _fc.chmod(0o755); maude._LOGIN_OK[0] = False
+_fake('if [ -n "$ANTHROPIC_API_KEY" ] || [ -n "$ANTHROPIC_BASE_URL" ] || [ -n "$CLAUDE_CODE_USE_BEDROCK" ]; then echo \'{"loggedIn": false}\'; else echo \'{"loggedIn": true}\'; fi')
+check("P1: sealed file only: have_claude_login is false, the gate asks claude", not maude.have_claude_login() and maude.creds_gate_precheck() is None)
+os.environ["ANTHROPIC_API_KEY"] = "shell-key"
+_st = maude.claude_login_status(); os.environ.pop("ANTHROPIC_API_KEY"); maude._LOGIN_OK[0] = False
+check("P2: status true (asked with a scrubbed env, a shell key does not decide): no gate", _st is True and maude.creds_gate_blocks() is False)
+_fake("echo '{\"loggedIn\": false}'")
+check("P3: status false: gate shows", maude.claude_login_status() is False and maude.creds_gate_blocks() is True)
+_fake("echo not-json")
+check("P4: status unknown: no gate", maude.claude_login_status() is None and maude.creds_gate_blocks() is False)
+_fake("echo '{\"loggedIn\": true}'")
+maude.claude_login_status()
+check("P5: a true answer is cached for the session", maude._LOGIN_OK[0] and maude.creds_gate_precheck() is False)
+maude._LOGIN_OK[0] = False; os.environ.pop("ANTHROPIC_API_KEY", None); (_cl / ".credentials.json.sealed").unlink()
 
 sys.exit(1 if fails else 0)

@@ -1242,11 +1242,14 @@ _LOGIN_OK = [False]  # a True answer of `claude auth status` is remembered for t
 
 
 def claude_login_status(timeout: float = 10.0) -> bool | None:
-    """Windows/macOS fallback when ~/.claude/.credentials.json does not show a login (macOS keeps the
-    token in the Keychain): `claude auth status` (JSON, verified in `claude auth --help`). True/False
+    """Fallback when ~/.claude/.credentials.json does not show a login (macOS keeps the token in the Keychain, newer
+    Claude Code has sealed stores; the sandbox runs ~/.local/bin/claude): `claude auth status` (JSON, verified in `claude auth --help`). True/False
     when claude answered, None when it could not be asked (missing, timeout, unparseable)."""
     try:
-        r = subprocess.run([plat_real_claude(), "auth", "status", "--json"], capture_output=True, text=True,
+        env = scrub_env(os.environ, set())  # the answer is about the claude.ai login, not a key or a cloud backend
+        if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):  # a token login is a login
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = os.environ["CLAUDE_CODE_OAUTH_TOKEN"]
+        r = subprocess.run([plat_real_claude(), "auth", "status", "--json"], capture_output=True, text=True, env=env,
                            timeout=timeout, stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
         data = json.loads(r.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -1259,21 +1262,20 @@ def claude_login_status(timeout: float = 10.0) -> bool | None:
 
 def creds_gate_decision(native: bool, login_file: bool, configured: bool, status) -> bool:
     """True = the credential gate (CredsEntryScreen) shows before a project opens.
-    Sandbox: whenever nothing is configured. Windows/macOS: never on a login file, configured
-    credentials or a status that says logged in; and not when the status could not be determined
-    (None): only when claude itself answered "not logged in". Even then the screen can be
-    cancelled and the project still opens (see _on_creds_for_project)."""
+    Every platform: never on a login file, configured credentials or a status that says logged in; and
+    not when the status could not be determined (None): only when claude itself answered "not logged in".
+    Even then the screen can be cancelled and the project still opens (see _on_creds_for_project)."""
     if login_file or configured or status is True:
         return False
-    return True if not native else status is False
+    return status is False
 
 
 def creds_gate_precheck():
     """The cheap part of the gate (no process spawned): False = no gate, True = show the gate,
-    None = Windows/macOS and only `claude auth status` can tell (ask it off the UI thread)."""
-    if have_claude_login() or credentials_configured() or (is_native() and _LOGIN_OK[0]):
+    None = only `claude auth status` can tell (ask it off the UI thread)."""
+    if have_claude_login() or credentials_configured() or _LOGIN_OK[0]:
         return False
-    return None if is_native() else True
+    return None
 
 
 def creds_gate_blocks() -> bool:
@@ -2022,7 +2024,8 @@ def agent_models(agent: str, cfg: dict | None = None, provider: str = "", custom
     Codex and Grok with a provider, the models of that provider (custom: the custom endpoint's model) when there
     are any, else the agent's own list."""
     cfg = load_models_config() if cfg is None else cfg
-    if agent in PROVIDER_MODEL_AGENTS and provider and provider != "login":
+    keyless = (agent, provider) in (("Codex", "openai"), ("Grok CLI", "xai")) and not read_secret(platform_key_file(provider))
+    if agent in PROVIDER_MODEL_AGENTS and provider and provider != "login" and not keyless:  # no key = own login = the agent's own list
         if provider == "custom":
             m = custom_model
             extra = [(_clean_label(m), m)] if m and valid_model_id(m) and m != MODEL_AUTO else []
@@ -2299,14 +2302,23 @@ WORK_ONLY_AGENTS = ("Kiro CLI", "GitHub Copilot CLI")  # the migration never tic
 # Provider ids per agent. "login" = the agent's own sign-in. "custom" only fits the endpoint type in CUSTOM_FIT.
 AGENT_PROVIDERS = {
     # Alphabetical by long name (Anthropic, AWS Bedrock, AWS Kiro, Azure Foundry, ...), Custom, then Own login last.
-    "Claude Code": ("anthropic", "bedrock", "kiro", "foundry", "custom", "login"),
-    "Codex": ("bedrock", "foundry", "openai", "custom", "login"),
+    "Claude Code": ("anthropic", "bedrock", "kiro", "foundry", "custom"),
+    "Codex": ("bedrock", "foundry", "openai", "custom"),
     "Antigravity": ("login",), "Kiro CLI": ("login",), "GitHub Copilot CLI": ("login",),
-    "Grok CLI": ("xai", "login"),
+    "Grok CLI": ("xai",),
     "OpenCode": ("anthropic", "fireworks", "google", "openai", "openrouter", "xai", "custom"),
     "Crush": ("anthropic", "fireworks", "google", "openai", "openrouter", "xai", "custom"),
     "Perplexity CLI": ("perplexity",)}
 LOGIN_PLATFORM = {"Claude Code": "anthropic", "Codex": "openai", "Antigravity": "google", "Grok CLI": "xai"}  # the others: agent tick only
+# Agents with more than one backend have no Own login entry: their platform entry means "saved key first, else the
+# agent's own login". An old record with provider "login" is read as the platform (norm_provider).
+PLATFORM_LOGIN = {"Claude Code": "anthropic", "Codex": "openai", "Grok CLI": "xai"}
+
+
+def norm_provider(agent: str, provider: str) -> str:
+    return PLATFORM_LOGIN.get(agent, provider) if provider == "login" else provider
+
+
 CUSTOM_FIT = {"Claude Code": "anthropic", "Codex": "openai"}  # the endpoint type these two need
 # Variables of each platform: (exact names, name prefixes).
 PLATFORM_ENV = {
@@ -2336,6 +2348,8 @@ def _project_record(raw) -> dict:
         v = raw.get(k) if isinstance(raw, dict) else None
         if isinstance(v, str) and len(v) <= 200 and "\n" not in v and (k != "tag" or v in USAGE_MODES):
             rec[k] = v
+    if rec.get("provider") == "login" and rec.get("agent") in PLATFORM_LOGIN:  # the one place old records are read as the platform
+        rec["provider"] = PLATFORM_LOGIN[rec["agent"]]
     return rec
 
 
@@ -2685,6 +2699,7 @@ def rename_project(path, raw_name: str, projects_dir=None) -> tuple:
 def provider_block(agent: str, provider: str, tag: str | None, usage: dict, custom: dict | None) -> str:
     """"" if the agent may use the provider in the tag, else a short reason. tag None (untagged): allowed when it is
     allowed in Home or in Work. `custom` = load_custom()."""
+    provider = norm_provider(agent, provider)
     if provider not in AGENT_PROVIDERS.get(agent, ()):
         return "%s cannot use %s." % (agent, provider)
     need = CUSTOM_FIT.get(agent)
@@ -2738,12 +2753,14 @@ def valid_choice(tag: str | None, agent: str, provider: str, usage: dict, custom
     """(agent, provider) unchanged when allowed, else the agent with its first allowed provider, else the first
     allowed agent with its first provider. Nothing allowed: unchanged. `prefer` (the detected Claude backend) is taken
     instead of the first provider when the snapped agent allows it, else Own login when it is allowed (no key needed), so a Foundry or Bedrock user never lands on AWS Kiro."""
+    provider = norm_provider(agent, provider)
+    prefer = "anthropic" if prefer == "login" else prefer
     if not provider_block(agent, provider, tag, usage, custom):
         return agent, provider
     for a in (agent,) + tuple(x for x in AGENTS if x != agent):
         provs = allowed_providers(a, tag, usage, custom)
         if provs:
-            return a, (prefer if prefer in provs else "login" if "login" in provs else provs[0])
+            return a, (prefer if prefer in provs else PLATFORM_LOGIN.get(a) if PLATFORM_LOGIN.get(a) in provs else "login" if "login" in provs else provs[0])
     return agent, provider
 
 
@@ -2817,15 +2834,36 @@ def launch_keys() -> dict:
     return keys
 
 
-def anthropic_key_ok(keys: dict, rc: dict) -> bool:
-    """A usable Anthropic key: saved key, or a key, token or base URL (custom endpoint, may need no key) in clauderc."""
-    return bool(keys.get("anthropic") or rc.get("ANTHROPIC_API_KEY") or rc.get("ANTHROPIC_AUTH_TOKEN")
+def claude_key(ctx: dict) -> str:
+    """The Anthropic key Claude Code may use: the saved key only when "Use this API key" is ticked (ctx["claude_key"];
+    a pure ctx without it takes the saved key). OpenCode and Crush read ctx["keys"] and need no tick."""
+    return ctx["claude_key"] if "claude_key" in ctx else ctx["keys"].get("anthropic", "")
+
+
+def anthropic_key_ok(key: str, rc: dict) -> bool:
+    """A usable Anthropic key: the ticked saved key, or a key, token or base URL (custom endpoint, may need no key) in
+    clauderc. A key only in the user's shell does not count."""
+    return bool(key or rc.get("ANTHROPIC_API_KEY") or rc.get("ANTHROPIC_AUTH_TOKEN")
                 or rc.get("ANTHROPIC_BASE_URL"))
+
+
+def effective_provider(agent: str, provider: str, ctx: dict) -> str:
+    """The provider a launch really uses: "login" (the agent's own sign-in) when the platform entry of Claude Code,
+    Codex or Grok has no key to use. Claude Code: no usable key (a login Maude cannot see, such as a Keychain or sealed
+    store, must never block). Codex openai and Grok xai: no saved key, the agent asks for the sign-in itself."""
+    provider = norm_provider(agent, provider)
+    if agent == DEFAULT_TOOL and provider == "anthropic":
+        if not anthropic_key_ok(claude_key(ctx), (ctx.get("claude") or {}).get("rc", {})):
+            return "login"  # every platform: Claude Code asks for /login itself when it is really signed out
+    elif (agent, provider) in (("Codex", "openai"), ("Grok CLI", "xai")) and not ctx["keys"].get(provider):
+        return "login"
+    return provider
 
 
 def provider_missing(agent: str, provider: str, ctx: dict, model: str = MODEL_AUTO) -> str:
     """"" when the provider has what it needs, else the Settings page to open (a platform id or "custom")."""
     keys, custom = ctx["keys"], ctx["custom"]
+    provider = effective_provider(agent, provider, ctx)
     if agent in PROVIDER_LAUNCH_AGENTS and provider != "login":
         # OpenCode, Crush, Codex, Grok: a saved key, and a config the builder accepts (it is built here to check it)
         pid = "custom" if provider == "custom" else provider
@@ -2857,8 +2895,7 @@ def provider_missing(agent: str, provider: str, ctx: dict, model: str = MODEL_AU
                 ok = merged.get("CLAUDE_CODE_USE_BEDROCK") == "1" or (cl.get("parked") and _BEDROCK_PROFILE_RE.search(cl.get("aws", "")))
             return "" if ok else "bedrock"
         if provider == "anthropic":
-            # no key but a claude.ai login: launch_spec starts with the login
-            ok = anthropic_key_ok(keys, rc) or ctx.get("claude_login")
+            ok = anthropic_key_ok(claude_key(ctx), rc)  # no key and no login: the Anthropic page
             return "" if ok else "anthropic"
     if provider in KEY_VAR:
         return "" if keys.get(provider) else provider
@@ -2881,16 +2918,14 @@ def launch_block(agent: str, provider: str, tag: str | None, ctx: dict, model: s
     return "", ""
 
 
-def default_choice(tag: str | None, usage: dict, custom: dict | None, platform: str = "", login_only: bool = False) -> tuple:
+def default_choice(tag: str | None, usage: dict, custom: dict | None, platform: str = "") -> tuple:
     """(agent, provider) for a project that has no stored agent. No detected backend, no saved key test.
     1. The Home/Work ticks are the built-in defaults (effective values) and the tag allows Claude Code with Azure
        Foundry (Work, untagged): Claude Code + Foundry.
     2. Otherwise the first agent of the Agent column (AGENTS order) that the ticks of the tag allow with at least one
        provider, with its first allowed provider of the Provider column (PROVIDER_IDS order).
-    AWS Kiro is skipped outside the sandbox (it cannot run there). Nothing allowed at all: Claude Code with Own login,
-    as valid_choice leaves it. Never the global last agent.
-    One exception: when step 2 gives Claude Code + Anthropic, `login_only` (a claude.ai login and no usable Anthropic
-    key, see claude_login_only) is set and Own login is allowed for the tag: Claude Code + Own login."""
+    AWS Kiro is skipped outside the sandbox (it cannot run there). Nothing allowed at all: Claude Code with Anthropic,
+    as valid_choice leaves it. Never the global last agent. (Anthropic without a key starts with the claude.ai login.)"""
     if usage == usage_defaults() and "foundry" in allowed_providers(DEFAULT_TOOL, tag, usage, custom):
         return DEFAULT_TOOL, "foundry"
     sandbox = (platform or current_platform()) == "linux-sandbox"
@@ -2898,23 +2933,8 @@ def default_choice(tag: str | None, usage: dict, custom: dict | None, platform: 
         allowed = allowed_providers(a, tag, usage, custom)
         for p in PROVIDER_IDS:
             if p in allowed and (sandbox or p != "kiro"):
-                return (a, "login") if (a, p) == (DEFAULT_TOOL, "anthropic") and login_only and "login" in allowed else (a, p)
-    return valid_choice(tag, DEFAULT_TOOL, "login", usage, custom)
-
-
-def claude_login_only() -> bool:
-    """True when a claude.ai login exists and no Anthropic key is usable (the provider_missing test). Reads files only,
-    never runs `claude auth status` (natively the cached _LOGIN_OK counts, like the gate). A macOS Keychain login that
-    Maude cannot see is not found: that user stays on Anthropic."""
-    cs = claude_state()
-    if anthropic_key_ok(launch_keys(), cs.get("rc", {})):
-        return False
-    return bool(cs["logged_in"] or (is_native() and _LOGIN_OK[0]))
-
-
-def new_choice(tag: str | None, usage: dict, custom: dict | None) -> tuple:
-    """default_choice for this machine: the one place the login-only rule is fed (every caller uses it)."""
-    return default_choice(tag, usage, custom, login_only=claude_login_only())
+                return a, p
+    return valid_choice(tag, DEFAULT_TOOL, "anthropic", usage, custom)
 
 
 def claude_provider_state(provider: str, base: dict, keep: set, keys: dict, custom: dict, kiro: dict | None = None) -> dict:
@@ -2949,10 +2969,8 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
     ctx["environ"] (only the provider's platform and, if the tag allows it, perplexity are kept), then the
     provider's own variables are added after the scrub. Claude Code: claude_launch (resume = "continue", "resume" or
     ""); the other agents: tool_command plus the provider's key variable. Never an effort flag."""
-    keys = ctx["keys"]
-    if (agent == DEFAULT_TOOL and provider == "anthropic" and ctx.get("claude_login")
-            and not anthropic_key_ok(keys, ctx["claude"].get("rc", {}))):
-        provider = "login"  # no usable key but a claude.ai login: start with the login (the stored choice stays)
+    provider = effective_provider(agent, provider, ctx)  # the stored choice stays; a keyless platform entry starts the own login
+    keys = dict(ctx["keys"], anthropic=claude_key(ctx)) if agent == DEFAULT_TOOL else ctx["keys"]
     keep = launch_keep(provider, tag, ctx["usage"], agent)
     if agent == DEFAULT_TOOL:
         if provider == "kiro" and not ctx.get("kiro"):
@@ -3528,7 +3546,8 @@ def launch_context() -> dict:
     cs = claude_state()
     return {"environ": dict(os.environ), "usage": load_usage(), "custom": load_custom(), "keys": launch_keys(),
             "bypass": claude_bypass_on(), "platform": current_platform(), "claude": cs,
-            "claude_login": bool(cs["logged_in"] or (is_native() and _LOGIN_OK[0])),
+            "claude_login": bool(cs["logged_in"] or cs["environ"].get("CLAUDE_CODE_OAUTH_TOKEN")),
+            "claude_key": cs["key"],
             "kiro_allow_all": load_settings().get("kiro_allow_all") is True}
 
 
@@ -3562,7 +3581,7 @@ def migrate_workhome(folders, state: dict | None = None) -> dict | None:
         new = {}
         for k, r in tagged.items():
             a = r.get("agent") if r.get("agent") in AGENTS else DEFAULT_TOOL
-            prov = backend if (a == DEFAULT_TOOL and backend in AGENT_PROVIDERS[a]) else ("login" if "login" in AGENT_PROVIDERS[a] else AGENT_PROVIDERS[a][0])
+            prov = backend if (a == DEFAULT_TOOL and backend in AGENT_PROVIDERS[a]) else (PLATFORM_LOGIN.get(a) or ("login" if "login" in AGENT_PROVIDERS[a] else AGENT_PROVIDERS[a][0]))
             new[k] = {**r, "agent": a, "provider": r.get("provider") or prov}
             if a == DEFAULT_TOOL and model and not r.get("model"):
                 new[k]["model"] = model
@@ -3764,8 +3783,11 @@ def _open_claude(path: Path, model: str, fresh: bool, provider: str, tag: str | 
 
     def run(mode: str) -> int:
         argv, env = launch_spec(DEFAULT_TOOL, provider, model, tag, fresh, ctx, mode)
+        if effective_provider(DEFAULT_TOOL, provider, ctx) == "anthropic" and ctx.get("claude_login"):  # Claude Code warns too
+            print("Using the Anthropic API key from %s, not your Claude login." % (
+                "Maude's Settings" if claude_key(ctx) else "clauderc"))
         own = env.get("ANTHROPIC_API_KEY")  # pre-approve only keys Maude itself supplies, never one from the shell
-        if own and (own == _DUMMY_API_KEY or (provider == "anthropic" and own == ctx["keys"].get("anthropic"))):
+        if own and (own == _DUMMY_API_KEY or (provider == "anthropic" and own == claude_key(ctx))):
             seed_claude_json({"ANTHROPIC_API_KEY": own})
         if os.environ.get("MAUDE_STEP_TIMING") == "1":
             print(f"Maude timing: starting {argv[0]} at {time.strftime('%H:%M:%S')}", file=sys.stderr)
@@ -3877,6 +3899,7 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: s
     looked for: a missing binary or a declined install still leaves it saved. macOS: `--continue` only when
     `_mac_has_claude_sessions()` says there may be sessions. Windows: `mx.has_claude_sessions()`, and a failed
     `--continue` is retried once without it."""
+    provider = norm_provider(tool, provider)
     ctx = launch_context()
     if tag not in USAGE_MODES:
         msg, page = "This project is not Home or Work yet. Choose one first.", ""
@@ -9608,10 +9631,22 @@ class MaudeApp(App):
             self.query_one("#kanna-url", Static).update("")
             return
         # Refuse to launch without credentials — pop the entry modal first.
-        if not check_credentials():
-            self.push_screen(CredsEntryScreen("anthropic"), self._on_creds_for_web)
+        if not check_credentials():  # a login Maude cannot see in a file: ask claude (off the UI thread), only "not logged in" refuses
+            def ask() -> None:
+                try:
+                    status = claude_login_status()
+                except Exception:
+                    status = None
+                self.call_from_thread(self._web_login_checked, status)
+            self.run_worker(ask, thread=True)
             return
         self._start_kanna()
+
+    def _web_login_checked(self, status) -> None:
+        if status is False:
+            self.push_screen(CredsEntryScreen("anthropic"), self._on_creds_for_web)
+        else:
+            self._start_kanna()
 
     def _on_creds_for_web(self, saved: bool) -> None:
         if saved:
@@ -9923,11 +9958,11 @@ class MaudeApp(App):
                 self._notify_snap(was, (a, p))
             return (a, p) != was
         if rec.get("agent") not in AGENTS:  # no stored agent: the first viable one, never the global last agent
-            a, p = new_choice(self._tag, self._usage, self._custom)
+            a, p = default_choice(self._tag, self._usage, self._custom)
             self._show_selection(a, p, recall_model(a))
             return False
         agent = rec["agent"]
-        provider = rec.get("provider") or (self._hint if agent == DEFAULT_TOOL else "login")  # never the previous row's
+        provider = norm_provider(agent, rec.get("provider") or (self._hint if agent == DEFAULT_TOOL else "login"))  # never the previous row's
         model = rec.get("model") or (self._model if agent == self._tool else recall_model(agent))
         a, p = valid_choice(self._tag, agent, provider, self._usage, self._custom, prefer=self._hint)
         snapped = (a, p) != (agent, provider) and bool(rec.get("agent") or rec.get("provider"))
@@ -10044,8 +10079,8 @@ class MaudeApp(App):
             self.push_screen(CredsEntryScreen(page, path), lambda _s: self.apply_policy())
             return
         pre = creds_gate_precheck()
-        if self._tool != DEFAULT_TOOL:
-            pre = False  # the claude login says nothing about the other agents; launch_block checked their keys
+        if self._tool != DEFAULT_TOOL or self._provider not in ("anthropic", "login"):
+            pre = False  # the claude login says nothing about the other agents or backends; launch_block checked their keys
         if pre is None:  # Windows/macOS: `claude auth status` can take seconds, so ask it off the UI thread
             if getattr(self, "_checking_login", False):
                 return
@@ -10071,7 +10106,7 @@ class MaudeApp(App):
         if load_projects().get(_project_key(path), {}).get("agent") in AGENTS or getattr(self, "_picked", None) == path:
             a, p = valid_choice(tag, cur[0], cur[1], self._usage, self._custom, prefer=self._hint)  # the shown (or stored) choice
         else:
-            a, p = new_choice(tag, self._usage, self._custom)
+            a, p = default_choice(tag, self._usage, self._custom)
             cur = (a, p)
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
@@ -10101,8 +10136,8 @@ class MaudeApp(App):
         fresh = getattr(self, "_pending_fresh", None)
         self._pending_project = None
         self._pending_fresh = None
-        # Sandbox: no credentials, no launch. Windows/macOS: Cancel still opens (claude can sign in itself).
-        if path is not None and (saved or is_native()):
+        # Cancel still opens (claude can sign in itself).
+        if path is not None:
             self._launch_project_now(path, fresh=fresh)
 
     def _launch_project_now(self, path: Path, *, fresh: bool | None = None) -> None:
@@ -10200,7 +10235,7 @@ class MaudeApp(App):
             self.notify("Could not create '%s': %s" % (name, err), severity="error")
             return
         self._picked = None  # a new project never inherits a pick (a deleted folder of the same name)
-        a, p = new_choice(tag, self._usage, self._custom)  # a new project has no choice yet
+        a, p = default_choice(tag, self._usage, self._custom)  # a new project has no choice yet
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
         self._refresh_table()
@@ -10280,9 +10315,9 @@ def headless_open(args: list[str]) -> int:
     usage, custom = load_usage(), load_custom()
     tool = rec.get("agent") if rec.get("agent") in AGENTS else DEFAULT_TOOL
     tool = tool if tool in AGENTS else DEFAULT_TOOL
-    provider = rec.get("provider") or "login"
+    provider = norm_provider(tool, rec.get("provider") or "login")
     if rec.get("agent") not in AGENTS and tag in USAGE_MODES:  # tagged, no stored choice: the first viable one
-        tool, provider = new_choice(tag, usage, custom)
+        tool, provider = default_choice(tag, usage, custom)
     saved = rec.get("model") or recall_model(tool) or default_model(tool)
     model = model if (model and tool == DEFAULT_TOOL and model_ok(tool, model)) else saved
     if tag not in USAGE_MODES or valid_choice(tag, tool, provider, usage, custom) != (tool, provider) \

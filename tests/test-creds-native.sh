@@ -34,7 +34,7 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV", "claude_bypass_on", "seed_claude_json", "_edit_claude_json", "own_key_env",
         "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok", "effort_args", "effort_for",
         "EFFORTS", "EFFORT_AGENTS", "DEFAULT_TOOL",
-        "replace_retry"}
+        "replace_retry", "scrub_env", "PLATFORM_ENV", "ALWAYS_SCRUB_ENV"}
 
 def load(platform):
     ns = {"os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time, "tempfile": tempfile,
@@ -458,20 +458,17 @@ assert_eq "pure: no clauderc -> nothing, whatever the login/aws config say" "{}"
 assert_eq "pure: [bedrock] in a comment is not a profile" "{'CLAUDE_CODE_USE_BEDROCK': '1'}" "$(val pure.bedrock.comment)"
 
 # gate matrix: <native><login_file><configured><status n/f/t>=<shows gate>
-want="000n=1 000f=1 000t=0 001n=0 001f=0 001t=0 010n=0 010f=0 010t=0 011n=0 011f=0 011t=0"
+want="000n=0 000f=1 000t=0 001n=0 001f=0 001t=0 010n=0 010f=0 010t=0 011n=0 011f=0 011t=0"
 want="$want 100n=0 100f=1 100t=0 101n=0 101f=0 101t=0 110n=0 110f=0 110t=0 111n=0 111f=0 111t=0"
-assert_eq "gate matrix (sandbox rows 0xxx, native rows 1xxx)" "$want" "$(val gate)"
+assert_eq "gate matrix (sandbox rows 0xxx, native rows 1xxx: the same)" "$want" "$(val gate)"
 for t in lin mac win; do
     assert_eq "$t: login file passes the gate without asking claude" "False asked=0" "$(val $t.blocks.login_file)"
     assert_eq "$t: configured creds pass the gate without asking claude" "False asked=0" "$(val $t.blocks.configured)"
 done
-for t in mac win; do
+for t in lin mac win; do
     assert_eq "$t: status true passes" "False" "$(val $t.blocks.status_true)"
 done
-assert_eq "linux: a status is never consulted" "True" "$(val lin.blocks.status_true)"
-assert_eq "linux: nothing configured -> gate, claude never asked" "True asked=0" "$(val lin.blocks.nothing)"
-assert_eq "linux: stays gated whatever a status would say" "True" "$(val lin.blocks.explicit_false)"
-for t in mac win; do
+for t in lin mac win; do
     assert_eq "$t: status unknown (None) never blocks" "False asked=1" "$(val $t.blocks.nothing)"
     assert_eq "$t: only an explicit 'not logged in' shows the gate" "True" "$(val $t.blocks.explicit_false)"
 done
@@ -544,5 +541,5 @@ done
 assert_eq "cache: native, nothing known -> ask claude (None)" "None" "$(val cache.before)"
 assert_eq "cache: status true" "True" "$(val cache.status)"
 assert_eq "cache: remembered for the session (claude no longer asked)" "False" "$(val cache.after)"
-assert_eq "cache: sandbox ignores it" "True" "$(val cache.linux.ignored)"
+assert_eq "cache: the sandbox uses it too" "False" "$(val cache.linux.ignored)"
 suite_summary

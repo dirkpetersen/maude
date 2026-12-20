@@ -23,11 +23,11 @@ def prov(agent, tag, c=CA, u=None):
 
 # ── matrix: every agent, default ticks ──
 for row in \
-  "Claude Code|home|anthropic,custom,login" "Claude Code|work|bedrock,kiro,foundry" "Claude Code|None|anthropic,bedrock,kiro,foundry,custom,login" \
-  "Codex|home|openai,login" "Antigravity|home|" "Kiro CLI|home|" "GitHub Copilot CLI|home|" \
-  "Grok CLI|home|xai,login" "OpenCode|home|anthropic,fireworks,openai,openrouter,xai,custom" \
+  "Claude Code|home|anthropic,custom" "Claude Code|work|bedrock,kiro,foundry" "Claude Code|None|anthropic,bedrock,kiro,foundry,custom" \
+  "Codex|home|openai" "Antigravity|home|" "Kiro CLI|home|" "GitHub Copilot CLI|home|" \
+  "Grok CLI|home|xai" "OpenCode|home|anthropic,fireworks,openai,openrouter,xai,custom" \
   "Crush|home|anthropic,fireworks,openai,openrouter,xai,custom" \
-  "Kiro CLI|work|login" "GitHub Copilot CLI|work|login" "Kiro CLI|None|login" "Codex|work|bedrock,foundry" "Crush|work|" "Grok CLI|None|xai,login"; do
+  "Kiro CLI|work|login" "GitHub Copilot CLI|work|login" "Kiro CLI|None|login" "Codex|work|bedrock,foundry" "Crush|work|" "Grok CLI|None|xai"; do
   IFS='|' read -r a t want <<< "$row"
   [[ $t == None ]] && tag=None || tag="'$t'"
   assert_eq "providers of $a ($t), Anthropic type Custom" "$want" "$(py "$PRE
@@ -39,9 +39,9 @@ U2 = usage_defaults(); U2['agents']['Codex']['work'] = True
 prov('Codex', 'work', CA, U2)")"
 assert_eq "Codex Bedrock/Foundry need their platform tick" "AWS Bedrock is not allowed for Home.|Azure Foundry is not allowed for Home." "$(py "$PRE
 '|'.join(provider_block('Codex', p, 'home', U, CA).replace('bedrock', 'AWS Bedrock').replace('foundry', 'Azure Foundry') for p in ('bedrock', 'foundry'))")"
-assert_eq "Codex Custom with OpenAI type (home)" "openai,custom,login" "$(py "$PRE
+assert_eq "Codex Custom with OpenAI type (home)" "openai,custom" "$(py "$PRE
 prov('Codex', 'home', CO)")"
-assert_eq "Claude Code Custom with OpenAI type is blocked" "anthropic,login" "$(py "$PRE
+assert_eq "Claude Code Custom with OpenAI type is blocked" "anthropic" "$(py "$PRE
 prov('Claude Code', 'home', CO)")"
 assert_contains "reason names the needed type (Claude Code)" "Anthropic type" "$(py "$PRE
 provider_block('Claude Code', 'custom', 'home', U, CO)")"
@@ -49,7 +49,7 @@ assert_contains "reason names the needed type (Codex)" "OpenAI type" "$(py "$PRE
 provider_block('Codex', 'custom', 'home', U, CA)")"
 assert_eq "OpenCode Custom fits either type" "|" "$(py "$PRE
 provider_block('OpenCode', 'custom', 'home', U, CA) + '|' + provider_block('OpenCode', 'custom', 'home', U, CO)")"
-assert_eq "no custom dict: Custom blocked for Claude Code" "anthropic,login" "$(py "$PRE
+assert_eq "no custom dict: Custom blocked for Claude Code" "anthropic" "$(py "$PRE
 prov('Claude Code', 'home', None)")"
 assert_contains "perplexity is never a provider" "cannot use" "$(py "$PRE
 provider_block('Claude Code', 'perplexity', 'home', U, CA)")"
@@ -69,7 +69,7 @@ provider_block('Grok CLI', 'login', 'work', U, CA)")"
 assert_eq "Claude Code in Work with Foundry+Bedrock ticked" "bedrock,kiro,foundry" "$(py "$PRE
 U['agents']['Claude Code']['work'] = True
 prov('Claude Code', 'work', CA, U)")"
-assert_eq "untagged is the union of both modes" "anthropic,bedrock,kiro,foundry,custom,login" "$(py "$PRE
+assert_eq "untagged is the union of both modes" "anthropic,bedrock,kiro,foundry,custom" "$(py "$PRE
 U['agents']['Claude Code']['work'] = True
 prov('Claude Code', None, CA, U)")"
 assert_eq "Foundry is Home-blocked by default" "foundry is not allowed for Home." "$(py "$PRE
@@ -95,21 +95,21 @@ assert_eq "a Work choice that is not allowed snaps to the first allowed provider
 valid_choice('work', 'Claude Code', 'anthropic', U, CA)")"
 assert_eq "kiro: not allowed in Home by default" "kiro is not allowed for Home." "$(py "$PRE
 provider_block('Claude Code', 'kiro', 'home', U, CA)")"
-assert_eq "kiro: a Home choice of kiro snaps to Own login" "('Claude Code', 'login')" "$(py "$PRE
+assert_eq "kiro: a Home choice of kiro snaps to Own login" "('Claude Code', 'anthropic')" "$(py "$PRE
 valid_choice('home', 'Claude Code', 'kiro', U, CA)")"
 assert_eq "kiro: only Claude Code can use it" "Kiro CLI cannot use kiro." "$(py "$PRE
 provider_block('Kiro CLI', 'kiro', 'work', U, CA)")"
 assert_eq "valid pair stays" "('Claude Code', 'anthropic')" "$(py "$PRE
 valid_choice('home', 'Claude Code', 'anthropic', U, CA)")"
-assert_eq "snaps to Own login when allowed" "('Claude Code', 'login')" "$(py "$PRE
+assert_eq "snaps to Own login when allowed" "('Claude Code', 'anthropic')" "$(py "$PRE
 valid_choice('home', 'Claude Code', 'foundry', U, CA)")"
-assert_eq "Codex in Home snaps to Own login" "('Codex', 'login')" "$(py "$PRE
+assert_eq "Codex in Home snaps to Own login" "('Codex', 'openai')" "$(py "$PRE
 valid_choice('home', 'Codex', 'custom', U, CA)")"
 assert_eq "snaps to the first allowed agent" "('Claude Code', 'bedrock')" "$(py "$PRE
 valid_choice('work', 'Crush', 'login', U, CA)")"
-assert_eq "Home from Kiro goes to Claude Code" "('Claude Code', 'login')" "$(py "$PRE
+assert_eq "Home from Kiro goes to Claude Code" "('Claude Code', 'anthropic')" "$(py "$PRE
 valid_choice('home', 'Kiro CLI', 'login', U, CA)")"
-assert_eq "nothing allowed: unchanged" "('Codex', 'login')" "$(py "$PRE
+assert_eq "nothing allowed: unchanged" "('Codex', 'openai')" "$(py "$PRE
 U['agents'] = {k: {'home': False, 'work': False} for k in U['agents']}
 valid_choice('home', 'Codex', 'login', U, CA)")"
 
