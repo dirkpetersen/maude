@@ -100,7 +100,7 @@ assert_exit_nonzero "_kg_download: wrong hash fails" env PATH="$d/bin:$PATH" FAK
 assert_eq "_kg_download: bad file removed" "no" "$([[ -e "$d/f" ]] && echo yes || echo no)"
 assert_eq "uv pin has two 64-hex checksums" "2" "$(grep -cE '^KG_UV_SHA256_[A-Z0-9_]+=[0-9a-f]{64}$' "$LIB")"
 assert_eq "commit pin is 40 hex" "1" "$(grep -cE '^KG_COMMIT=[0-9a-f]{40}$' "$LIB")"
-assert_eq "bootstrap fetches the lib" "1" "$(grep -c 'pplx.sh kiro-gateway.sh; do' "$REPO_ROOT/light/maude-bootstrap.sh")"
+assert_eq "bootstrap fetches the lib" "1" "$(grep -c 'pplx.sh kiro-gateway.sh dev-setup.sh; do' "$REPO_ROOT/light/maude-bootstrap.sh")"
 
 assert_eq "maude update refreshes an installed gateway (background job)" "1" "$(grep -c '( update_kiro_gateway ) > ' "$REPO_ROOT/light/maude")"
 assert_eq "maude update: only when already installed" "1" "$(grep -c 'kiro-gateway/.maude-ok" \]\] && declare -F update_kiro_gateway' "$REPO_ROOT/light/maude")"

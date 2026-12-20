@@ -77,7 +77,7 @@ chmod +x "$d/bin/curl"
 mkdir -p "$d/lib"; echo 'old_codex() { :; }' > "$d/lib/codex.sh"
 s=$SECONDS; libs_job none; el=$((SECONDS - s))
 n=$(ls "$d/lib" | grep -c 'sh$')
-assert_eq "all 11 libs installed" "11" "$n"
+assert_eq "all 12 libs installed" "12" "$n"
 assert_contains "success exit code" "rc=0" "$(cat "$d/libs.out")"
 [[ $el -le 2 ]] && r=parallel || r="serial($el s)"
 assert_eq "libs fetched in parallel" "parallel" "$r"

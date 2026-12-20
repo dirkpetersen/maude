@@ -1,6 +1,6 @@
 #!/bin/bash
 # maude-bootstrap.sh — Runs as the maude user inside the Maude WSL distro.
-# Installs dev-station, the maude launcher, and user-level configuration.
+# Installs shell settings, AWS CLI, Node.js (lib/dev-setup.sh), the maude launcher, and user-level configuration.
 #
 # Usage:  maude-bootstrap.sh
 set -e
@@ -12,14 +12,6 @@ echo "=== Maude user bootstrap ==="
 # ── Ensure directories and PATH ──────────────────────────────────────
 mkdir -p "$HOME/bin" "$HOME/.local/bin" "$HOME/Maude/Projects"
 export PATH="$HOME/bin:$HOME/.local/bin:$PATH"
-
-# ── Install dev-station (shell-setup, claude-wrapper, nodejs, AWS CLI) ─
-# Always pulled fresh from GitHub to pick up latest changes.
-# Run without set -e so partial failures don't abort the rest of bootstrap.
-echo "Running dev-station installer..."
-set +e
-curl -fsSL 'https://raw.githubusercontent.com/dirkpetersen/dok/main/scripts/dev-station-install.sh' | bash
-set -e
 
 # ── Install textual (Maude TUI dependency) ───────────────────────────
 echo "Installing textual..."
@@ -36,7 +28,7 @@ pip install --quiet --break-system-packages 'textual>=8.2.4,<9'
 # corporate proxy returning HTML) must not abort the whole bootstrap under
 # set -e. Content-validate before sourcing; keep a cached copy if present.
 mkdir -p "$HOME/.local/lib/maude"
-for _lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh pplx.sh kiro-gateway.sh; do
+for _lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh pplx.sh kiro-gateway.sh dev-setup.sh; do
     _lib_dst="$HOME/.local/lib/maude/$_lib"
     if curl -fsSL "$GH_RAW/lib/$_lib" -o "$_lib_dst.tmp" 2>/dev/null \
        && grep -q '^[a-z_]*()' "$_lib_dst.tmp"; then
@@ -51,6 +43,9 @@ for _lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh 
     fi
 done
 unset _lib _lib_dst
+
+# ── Shell settings, AWS CLI, Node.js, ~/bin/claude (each step warns and continues) ──
+if declare -F dev_setup_all >/dev/null; then dev_setup_all || true; else echo "WARNING: dev-setup.sh not available, skipped"; fi
 
 # ── Install Bun + kanna-code ──────────────────────────────────────────
 if ! command -v bun >/dev/null 2>&1; then
@@ -117,11 +112,6 @@ jq --arg cmd "$HOME/.claude/statusline.sh" '
 ' "$SETTINGS" > "$SETTINGS.tmp" && mv "$SETTINGS.tmp" "$SETTINGS"
 echo "Claude Code: settings.json updated (defaultMode auto + statusLine)."
 
-# ── YOLO marker: read only by the dok claude wrapper (hand-run `claude`), not by Maude's own launches ───────────────────────
-if [[ ! -f "$HOME/.claude/yolo-mode" ]]; then
-    echo "Remove this file to disable YOLO mode for Maude" > "$HOME/.claude/yolo-mode"
-    echo "Claude Code: yolo-mode marker created."
-fi
 
 # ── Copy Anthropic skills into ~/.claude/skills (via update_skills lib) ─
 echo "Cloning Anthropic skills repo..."

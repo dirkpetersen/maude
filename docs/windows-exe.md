@@ -212,7 +212,7 @@ From the first Python line on, `maude.exe` prints `Starting Maude, please wait .
 
 ## Credentials (Windows and macOS)
 
-There is no `~/bin/claude` wrapper outside the sandbox, so Maude does what the wrapper does. One helper, `clauderc_path()`, names the file: `~/.azure/clauderc` in the sandbox, `~/.maude/clauderc` on Windows and macOS (created through `maude_dir()`). `CredsEntryScreen`, `merge_clauderc`, `check_credentials` and the Bedrock/Foundry default toggle all go through it.
+Maude gives Claude Code its backend environment itself (in the sandbox, `~/bin/claude` does the same for a hand-run `claude`). One helper, `clauderc_path()`, names the file: `~/.azure/clauderc` in the sandbox, `~/.maude/clauderc` on Windows and macOS (created through `maude_dir()`). `CredsEntryScreen`, `merge_clauderc`, `check_credentials` and the Bedrock/Foundry default toggle all go through it.
 
 The file is written as `export K='V'` lines (single quotes, a quote in a value as `'\''`), so bash can `source` it (the sandbox wrapper and the reviewer skills do) without running anything in a value; the reader also accepts the old `"V"` form. The file is created with mode 0600 from the start. An existing file that is not UTF-8/UTF-16 text is never overwritten (the save shows an error); UTF-16 and BOM files are read and rewritten as UTF-8.
 

@@ -306,15 +306,8 @@ done
 echo "Installing Claude Code..."
 su - "$USERNAME" -c '
     mkdir -p "$HOME/.local/bin" "$HOME/bin"
-    # Install the wrapper where its own self-update expects it
-    # ($HOME/bin/claude-wrapper.sh); installing under ~/.local/bin instead
-    # breaks the wrapper self-update (it writes to ~/bin/claude-wrapper.sh, a
-    # path the ~/bin/claude symlink would not point to).
-    curl -fsSL https://raw.githubusercontent.com/dirkpetersen/dok/main/scripts/claude-wrapper.sh \
-        -o "$HOME/bin/claude-wrapper.sh" && chmod +x "$HOME/bin/claude-wrapper.sh" \
-        && ln -sfn claude-wrapper.sh "$HOME/bin/claude" \
-        && echo "claude-wrapper installed" || \
-    { curl -fsSL https://claude.ai/install.sh | bash -s latest; }
+    # Official installer (~/.local/bin/claude); ~/bin/claude (Maude script) is installed by maude-bootstrap.sh
+    curl -fsSL https://claude.ai/install.sh | bash -s latest || echo "WARNING: Claude Code install failed"
 '
 
 # ── Install maude launcher (if copied to /tmp by setup script) ────────
