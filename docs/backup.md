@@ -60,11 +60,13 @@ maude backup forget-old        # 14 days later: delete the old copy on the share
 
 The migration only copies. It never changes, moves or deletes anything in `~/Maude/.claude`. If something goes wrong, you still have the link and the old folder. Close all agents and the web UI first. The command stops and names any program that runs or that has a file open there.
 
-A local `~/.claude` is saved as a whole. Only a short list of caches is left out (`cache`, `downloads`, `debug`, `paste-cache`, `shell-snapshots`, `session-env`, `statsig`, `telemetry`, `statusline.sh`, `MAUDE.md`). Commands, agents, rules, hooks, todos and every file that a future Claude version adds are in the backup.
+A local `~/.claude` is saved as a whole. Only a short list of caches is left out (`cache`, `downloads`, `debug`, `shell-snapshots`, `session-env`, `statsig`, `telemetry`, `MAUDE.md`). Commands, agents, rules, hooks, todos and every file that a future Claude version adds are in the backup.
 
 The migration checks the share again right after the swap. If a file there changed in that moment, the link comes back and nothing is lost. It also stores a list of the share files (size, time, hash). `maude backup status` and the daily save tell you when the old copy changed after the migration, for example because a second sandbox or a OneDrive PC writes there. `forget-old` refuses when a share file is new or changed and is not in the local folder or in the backup. It lists files that you deleted on purpose and asks.
 
 If you migrate again after `--undo`, chats of the earlier local period come back from the backup and from the kept `~/.claude.local-<number>` folders. Files that exist are never overwritten.
+
+Saved file times come back with a restore, so `claude --continue` picks the right chat. If a chat is longer in the backup than in the new folder and starts with the same text, the longer one wins. If two versions differ otherwise, both are kept and the paths are printed. A file that the migration cannot read stops it before the swap. Files that you deleted are not brought back.
 
 After `--undo`, the local folder stays next to the link as `~/.claude.local-<number>`. Chats that exist only there are listed with their paths.
 
@@ -77,3 +79,7 @@ A sandbox that was moved is created again as a local folder. Setup restores logi
 - An agent in the sandbox can read, change and delete the backup. Old copies of the archive help, but an agent that deletes everything wins. Keep the backup in mind when you give an agent full permissions.
 - A chat file that an agent writes at the moment of a save can be copied as half a line. The next save fixes it.
 - Windows does not tell apart names that differ only by case, and it refuses some characters. Such a file is reported by `maude backup status` and is not saved.
+
+## Teardown
+
+Teardown saves first and repeats the save until it is complete. If the save fails, nothing is removed. `-SkipBackup` removes the sandbox anyway. With a local `~/.claude` and no working backup, teardown says that the Claude chats will be lost and asks.

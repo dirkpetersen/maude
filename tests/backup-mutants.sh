@@ -41,6 +41,12 @@ mutant "the old link is left after a migration" $'    if os.path.islink(old):\n 
 mutant "a link out of the folder is copied as written" $'    if os.path.isabs(tg):\n        return tg\n    t = os.path.normpath|||    return tg\n    t = os.path.normpath'
 mutant "any folder named like an agent is an agent" $'                if n in AGENTS or (is_pkg and n.split("-")[0] in AGENTS):|||                if n in AGENTS or any(x.split("-")[0] in AGENTS for x in parts):'
 mutant "undo does not check the mount"       $'    if not is_mount(HOME / "Maude"):\n        print(|||    if False:\n        print('
+mutant "bring_back ignores unreadable files"   $'                    failed.append(str(fp))|||                    pass'
+mutant "a longer chat does not win"           $'                            if continues(dst, fp):  |||                            if False:  '
+mutant "restore keeps no file times"          $'    if isinstance(mt, int) and 0 < mt < 1 << 62:|||    if False:'
+mutant "forget-old does not compare the hash" $'        if e and e[:2] == [size, mt] and e[2] == sha:|||        if e and e[:2] == [size, mt]:'
+mutant "a damaged manifest is accepted"       $'    return man if ok else None|||    return man'
+mutant "a pending restore is a good save"     $'    if st.get("history") == "pending":\n        st["warning"]|||    if False:\n        st["warning"]'
 if [[ ${1:-} == kill ]]; then
     mutant "first save keeps no restore decision (kill test)" $'        save_state(st)                    # a kill during this first save|||        pass                              # a kill during this first save' kill
     mutant "swap before the copy is marked complete (kill test)" $'            (new / LOCAL_MARK).touch(mode=0o600)         # the copy is complete and compared|||            pass' kill

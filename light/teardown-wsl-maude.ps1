@@ -26,7 +26,7 @@
     is needed.
 
     Backup: before the distro is unregistered, the sandbox saves its logins, keys, settings and history to
-    %LOCALAPPDATA%\Maude\Home\<distro> (maude-backup.py save, 2 minutes at most). The backup folder is never
+    %LOCALAPPDATA%\Maude\Home\<distro> (maude-backup.py save, repeated until it is complete; a hang is stopped after 10 minutes per run). If the save fails, nothing is removed; -SkipBackup removes the sandbox anyway. The backup folder is never
     removed unless -DeleteBackup is given AND you answer yes (default no). Without a terminal nothing is asked and
     nothing is deleted. -BackupHandled is used internally when the script elevates itself: the save and the
     questions are done by the normal user first (the elevated process may have another %LOCALAPPDATA%).
@@ -49,7 +49,8 @@ param(
     [switch]$IncludeTemplate,
     [switch]$Admin,
     [switch]$DeleteBackup,
-    [switch]$BackupHandled
+    [switch]$BackupHandled,
+    [switch]$SkipBackup
 )
 
 # Hard rule: the user's project data lives at %LOCALAPPDATA%\Maude\Data
@@ -87,9 +88,15 @@ function Invoke-BackupStep {
         Write-Host "`nSaving the sandbox settings and history (backup)..." -ForegroundColor Green
         $sh = @'
 t="$HOME/.local/bin/maude-backup.py"
+[ -d "$HOME/.claude" ] && [ ! -L "$HOME/.claude" ] && echo MAUDE_LOCAL_CLAUDE
 [ -f "$t" ] || exit 10
 [ -f /mnt/maude-backup/.maude-backup-root ] || exit 11
-timeout -k 5 100 python3 "$t" save --budget 60
+# a save that is not complete (a history restore still pending, a time limit) is run again, up to 12 times; a hang is killed after 10 minutes
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  timeout -k 5 600 python3 "$t" save --budget 300 && exit 0
+  [ $? -eq 124 ] && exit 124
+done
+exit 1
 '@
         $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sh.Replace("`r", "")))
         $out = Join-Path $env:TEMP ("maude-save-" + [guid]::NewGuid().ToString('N') + ".txt")
@@ -97,11 +104,14 @@ timeout -k 5 100 python3 "$t" save --budget 60
         try {
             $p = Start-Process -FilePath wsl.exe -ArgumentList "-d $DistroName -- bash -c `"echo $b64 | base64 -d | bash`"" -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
             $null = $p.Handle
-            if ($p.WaitForExit(120000)) { $rc = $p.ExitCode } else { try { $p.Kill() } catch { } }
+            Write-Host "  This can take several minutes for a large history. It stops by itself if it hangs." -ForegroundColor Gray
+            if ($p.WaitForExit(7500000)) { $rc = $p.ExitCode } else { try { $p.Kill() } catch { } }
         } catch { $rc = 124 }
+        $localClaude = $false
         foreach ($f in @($out, "$out.err")) {
             if (Test-Path -LiteralPath $f) {
-                Get-Content -LiteralPath $f -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.Trim() } | Select-Object -First 6 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+                if (Select-String -LiteralPath $f -Pattern 'MAUDE_LOCAL_CLAUDE' -Quiet -ErrorAction SilentlyContinue) { $localClaude = $true }
+                Get-Content -LiteralPath $f -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.Trim() -and $_ -notmatch 'MAUDE_LOCAL_CLAUDE' } | Select-Object -First 6 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
                 Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
             }
         }
@@ -109,15 +119,24 @@ timeout -k 5 100 python3 "$t" save --budget 60
             Write-Host "Backup saved to $BackupFolder" -ForegroundColor Gray
         } elseif ($rc -eq 10 -or $rc -eq 11) {
             Write-Host "The backup is not switched on for this sandbox, so nothing was saved." -ForegroundColor Yellow
+            if ($localClaude) {
+                Write-Host "~/.claude is a local folder in this sandbox: ALL your Claude chats and settings will be LOST for good." -ForegroundColor Red
+                if (-not $SkipBackup -and -not (Read-YesNo "Remove the sandbox and lose the Claude chats?")) {
+                    Write-Host "Teardown stopped. Nothing was removed. (-SkipBackup removes it without a backup.)" -ForegroundColor Cyan
+                    return $false
+                }
+            }
             Write-Host "If you go on, these are lost for good: the logins of the agents (Codex, Kiro, GitHub CLI and so on; Claude stays on the shared folder while ~/.claude is a link), your SSH and GPG keys, and your settings and API keys." -ForegroundColor Yellow
             Write-Host "To switch the backup on first (and stop this teardown with Ctrl+C), run in PowerShell:" -ForegroundColor Yellow
             Write-Host "  curl.exe --ssl-no-revoke -fSLo `$env:TEMP\enable-backup.ps1 https://raw.githubusercontent.com/dirkpetersen/maude/main/light/enable-backup.ps1; powershell -ExecutionPolicy Bypass -File `$env:TEMP\enable-backup.ps1" -ForegroundColor Yellow
         } else {
-            Write-Host "WARNING: the backup did not finish (code $rc). Changes since the last good save are lost if you go on." -ForegroundColor Yellow
-            if ($interactive -and -not (Read-YesNo "Remove the sandbox anyway?")) {
-                Write-Host "Teardown stopped. Nothing was removed." -ForegroundColor Cyan
+            Write-Host "ERROR: the backup did not finish (code $rc). Changes since the last good save would be lost." -ForegroundColor Red
+            if ($localClaude) { Write-Host "~/.claude is a local folder: the Claude chats since the last good save would be LOST." -ForegroundColor Red }
+            if (-not $SkipBackup) {
+                Write-Host "Teardown stopped. Nothing was removed. Fix the problem (maude backup status in the sandbox) and run it again, or use -SkipBackup to remove the sandbox without a backup." -ForegroundColor Cyan
                 return $false
             }
+            Write-Host "-SkipBackup: going on without a complete backup." -ForegroundColor Yellow
         }
     }
     if ($DeleteBackup) {

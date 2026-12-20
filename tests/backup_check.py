@@ -1468,14 +1468,14 @@ check("1: migrate with unlisted files works", rc == 0 and "Done." in out)
 w(".claude/" + CH + "new.jsonl", "n\n")
 run("save", "--quiet")
 want = tree(m.HOME / ".claude")
-for k in ("cache/zz", "statusline.sh", "MAUDE.md"):
+for k in ("cache/zz", "MAUDE.md"):
     want.pop(k)
 new_home_same_dest(root, "fresh-all")
 (m.HOME / "Maude").mkdir()
 run("restore", "--part", "all", "--new-home")
 got = tree(m.HOME / ".claude")
 check("1: a re-created sandbox gets the COMPLETE ~/.claude back (commands, agents, hooks, tmp/logs/agent folders, *.log, unknown files)", got == want)
-check("1: ... and the real caches are not in the backup", not (m.DEST / "mirror/.claude/cache").exists() and not (m.DEST / "mirror/.claude/statusline.sh").exists())
+check("1: ... and the real caches are not in the backup", not (m.DEST / "mirror/.claude/cache").exists() and (m.DEST / "mirror/.claude/statusline.sh").exists())
 check("1: ... a login file is in the archive only, not in the mirror", not (m.DEST / "mirror/.claude/.credentials.json").exists())
 
 # 2. a file written to the share while the swap happens: the link goes back, nothing is lost
@@ -1706,6 +1706,165 @@ for cs, rec, share, bk in itertools.product(("link", "local", "missing"), ("yes"
 for b in table_bad[:40]:
     print("  FAIL table: " + b)
 check("state table: no chat lost and no live file overwritten in %d states x %d operations" % (36, 6), not table_bad)
+
+# ---- round 4: second review of round 2 ----
+P9 = CH + "r4.jsonl"
+# 1. a file of an earlier period that cannot be read stops the migration before the swap
+if os.geteuid() != 0:
+    root, s = share_env(False)
+    mig()
+    w(".claude/" + P9, "first period\n")
+    run("save", "--quiet")
+    mig("--undo")
+    for p_ in list(m.HOME.glob(".claude.local-*/" + P9)) + [m.DEST / "mirror/.claude" / P9]:
+        p_.chmod(0)
+    rc, out, err = mig()
+    check("r4-1: a file that cannot be brought back stops the migration, named, the link stays", rc == 1 and "r4.jsonl" in out and "cannot be brought back" in out
+          and (m.HOME / ".claude").is_symlink() and not (m.DEST / "claude-local.json").exists())
+    for p_ in list(m.HOME.glob(".claude.local-*/" + P9)) + [m.DEST / "mirror/.claude" / P9]:
+        p_.chmod(0o600)
+
+# 2. a pending history restore is not a good save; with time left the same run finishes it
+root, s = share_env(False)
+mig()
+run("save", "--quiet")
+st_ = m.state()
+st_["history"] = "pending"
+m.save_state(st_)
+rc, out, err = run("save", "--budget", "0")
+check("r4-2: a save with the history restore not finished says so and returns 1", rc == 1 and "not finished" in err + out and "Backup saved" not in out)
+w(".claude/" + P9, "new chat\n")
+rc, out, err = run("save")
+check("r4-2: ... with time left the same run finishes the restore and saves the new chat", rc == 0 and (m.DEST / "mirror/.claude" / P9).exists() and m.state().get("history") == "done")
+
+# 3. a continued chat is not replaced by the older version
+root, s = share_env(False)
+w("Maude/.claude/" + CH + "cont.jsonl", "line1\n")
+w("Maude/.claude/" + CH + "clash.jsonl", "share version\n")
+mig()
+w(".claude/" + CH + "cont.jsonl", "line1\nline2\n")
+w(".claude/" + CH + "clash.jsonl", "local version\n")
+w(".claude/" + CH + "only.jsonl", "only local\n")
+run("save", "--quiet")
+rc, out, err = mig("--undo")
+check("r4-3: undo lists chats that are longer locally and chats that exist only there", "cont.jsonl" in out and "only.jsonl" in out and "clash.jsonl" not in out)
+rc, out, err = mig()
+c = m.HOME / ".claude"
+check("r4-3: migrate again: the longer (continued) chat wins over the older share version", (c / (CH + "cont.jsonl")).read_text() == "line1\nline2\n")
+check("r4-3: a differing version is kept, both paths are printed", (c / (CH + "clash.jsonl")).read_text() == "share version\n" and "both kept" in out and "clash.jsonl" in out
+      and any(p_.read_text() == "local version\n" for p_ in m.DEST.glob("archive/kept-*/mirror/.claude/" + CH + "clash.jsonl")))
+(c / (CH + "cont.jsonl")).write_text("line1\n")
+os.utime(c / (CH + "cont.jsonl"), ns=(1_800_000_000 * 10**9,) * 2)
+run("restore", "--part", "mirror")
+check("r4-3: a restore also lets the longer saved chat win", (c / (CH + "cont.jsonl")).read_text() == "line1\nline2\n")
+
+# 4. times come back with a restore (mirror and archive)
+root, s = share_env(False)
+w("Maude/.claude/commands/c.md", "c")
+T1, T2 = 1_700_111_000_123_456_789, 1_700_222_000_987_654_321
+os.utime(s / "commands/c.md", ns=(T1, T1))
+os.utime(s / "settings.json", ns=(T2, T2))
+os.utime(s / (CH.rstrip("/") and "projects/-home-u-Maude-Projects-p0/s0.jsonl"), ns=(T1, T1))
+mig()
+run("save", "--quiet")
+new_home_same_dest(root, "fresh-times")
+(m.HOME / "Maude").mkdir()
+run("restore", "--part", "all", "--new-home")
+c = m.HOME / ".claude"
+check("r4-4: the saved times of mirror files and archive files come back", (c / "commands/c.md").stat().st_mtime_ns == T1 and (c / "projects/-home-u-Maude-Projects-p0/s0.jsonl").stat().st_mtime_ns == T1
+      and (c / "settings.json").stat().st_mtime_ns == T2)
+
+# 5. forget-old compares the stored sha256, not only size and time
+root, s = share_env(False)
+mig()
+f_ = s / "history.jsonl"
+st0 = f_.stat()
+f_.write_bytes(b"X" * st0.st_size)
+os.utime(f_, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+tick(days=15)
+m.ask = lambda q: "yes"
+rc, out, err = run("forget-old")
+check("r4-5: a share file changed with the same size and time is found by its hash", rc == 1 and "history.jsonl" in out and s.is_dir())
+
+# 6. what the user deleted does not come back while a kept folder exists
+root, s = share_env(False)
+mig()
+w(".claude/" + CH + "g.jsonl", "to be deleted\n")
+run("save", "--quiet")
+mig("--undo")
+mig()
+(m.HOME / ".claude" / (CH + "g.jsonl")).unlink()
+tick(minutes=5)
+run("save", "--quiet")
+mig("--undo")
+mig()
+check("r4-6: a chat the user deleted does not come back at the next migrate", not (m.HOME / ".claude" / (CH + "g.jsonl")).exists())
+
+# 7. a damaged share manifest does not stop save and status; forget-old refuses
+root, s = share_env(False)
+mig()
+(m.DEST / "claude-share.json").write_text(json.dumps({"history.jsonl": "x", "a": [1, 2], "b": [1, 2, 3]}))
+tick(days=1)
+rc1, o1, e1 = run("save")
+rc2, o2, e2 = run("status")
+tick(days=15)
+rc3, o3, e3 = run("forget-old")
+check("r4-7: save and status work with a damaged manifest, forget-old refuses", rc1 == 0 and rc2 == 0 and rc3 == 1 and "no usable record" in o3 and s.is_dir())
+
+# 8. nothing silent from a local ~/.claude
+root, s = share_env(False)
+mig()
+c = m.HOME / ".claude"
+w(".claude/statusline.sh", "#!/bin/sh\necho mine\n", 0o755)
+w(".claude/paste-cache/p.txt", "pasted")
+w(".claude/data-journal", "not sqlite")
+w(".claude/weird-wal", "not sqlite")
+db = sqlite3.connect(c / "app.sqlite")
+db.execute("create table t(x)")
+db.commit()
+db.close()
+w(".claude/app.sqlite-wal", "side")
+os.symlink("/etc/hostname", c / "abs-out")
+os.symlink("../../Maude/Projects/x", c / "rel-out")
+run("save", "--quiet")
+mf = m.jload(m.DEST / "mirror.json", {})["files"]
+check("r4-8: statusline.sh, paste-cache and -journal/-wal files that are no SQLite side files are saved; a real side file is not",
+      all(".claude/" + n in mf for n in ("statusline.sh", "paste-cache/p.txt", "data-journal", "weird-wal", "app.sqlite")) and ".claude/app.sqlite-wal" not in mf)
+mem = m.archives()[0][1]["members"]
+check("r4-8: links that point outside are saved as links", mem.get(".claude/abs-out", {}).get("link") == "/etc/hostname" and ".claude/rel-out" in mem)
+new_home_same_dest(root, "fresh-links")
+(m.HOME / "Maude").mkdir()
+rc, out, err = run("restore", "--part", "all", "--new-home")
+check("r4-8: ... and come back as links", rc == 0 and os.readlink(m.HOME / ".claude/abs-out") == "/etc/hostname" and os.path.islink(m.HOME / ".claude/rel-out"))
+# a file the backup never saw is not "deleted by you"
+root, s = share_env(False)
+mig()
+tick(days=15)
+rel_ = "skills/x/plain.txt"
+mj_ = m.jload(m.DEST / "mirror.json", {})
+mj_["files"].pop(".claude/" + rel_)
+m.jsave(m.DEST / "mirror.json", mj_)
+(m.DEST / "mirror/.claude" / rel_).unlink()
+(m.HOME / ".claude" / rel_).unlink()
+m.ask = lambda q: "yes"
+rc, out, err = run("forget-old")
+check("r4-8: a share file that was never saved and is missing locally makes forget-old refuse", rc == 1 and "never saved it" in out and s.is_dir())
+
+# 9. restore with a link and a record: nothing is written through the link
+root, s = share_env(False)
+mig()
+run("save", "--quiet")
+new_home_same_dest(root, "fresh-nolink")
+(m.HOME / "Maude").mkdir()
+shutil.copytree(s, m.HOME / "Maude/.claude", symlinks=True)
+bootstrap_dir()
+sh2 = m.HOME / "Maude/.claude"
+(sh2 / ".credentials.json").unlink()
+before9 = {k: v for k, v in files_of(sh2).items()}
+rc, out, err = run("restore", "--part", "all")
+c = m.HOME / ".claude"
+check("r4-9: the folder is local first, then the logins are restored into it; the share did not get them",
+      rc == 0 and c.is_dir() and not c.is_symlink() and (c / ".credentials.json").exists() and files_of(sh2) == before9 and not (sh2 / ".credentials.json").exists())
 
 
 for r in ROOTS:
