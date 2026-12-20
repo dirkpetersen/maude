@@ -108,7 +108,7 @@ When `-Release` is anything other than `main`, the script downloads `light/check
 2. `wsl --export` the template, `wsl --import` it as `Maude`
 3. Run root-level setup (user creation, sandbox isolation, mom, PATH, welcome screen)
 4. Create the `Maude` shared folder and pin it to Quick Access
-5. Run user-level setup (dev-station, Bun, kanna-code, Claude Code skills, maude launcher)
+5. Run user-level setup (shell settings, AWS CLI, Node.js (`lib/dev-setup.sh`), `~/bin/claude` (`claude.sh`), Bun, kanna-code, Claude Code skills, maude launcher)
 6. Configure the Windows Terminal profile and desktop shortcut
 
 ### Disk space
@@ -404,7 +404,7 @@ Maude Light could be ported to macOS using [Lima](https://github.com/lima-vm/lim
 | `curl.exe` (not `curl`) | `curl` works natively |
 | `%LOCALAPPDATA%` folder detection | `~/Documents` or iCloud Drive detection |
 
-**What stays the same:** `root-bootstrap.sh`, `maude-bootstrap.sh`, the `maude` launcher, the `~/.claude` symlink strategy, `ubuntu-packages.yaml`, and all tooling (Claude Code, mom, dev-station, skills) run identically inside the Linux VM. The main work is replacing the ~500-line PowerShell orchestrator with a ~200-line bash script that drives Lima instead of WSL.
+**What stays the same:** `root-bootstrap.sh`, `maude-bootstrap.sh`, the `maude` launcher, the `~/.claude` symlink strategy, `ubuntu-packages.yaml`, and all tooling (Claude Code, mom, skills) run identically inside the Linux VM. The main work is replacing the ~500-line PowerShell orchestrator with a ~200-line bash script that drives Lima instead of WSL.
 
 ## Files
 
@@ -414,6 +414,6 @@ Maude Light could be ported to macOS using [Lima](https://github.com/lima-vm/lim
 | `teardown-wsl-maude.ps1` | Admin (PowerShell) | Unregister distro, remove WT profile + shortcut, optionally remove template |
 | `root-bootstrap.sh` | root (inside WSL) | User creation, wsl.conf, fstab mount, mom, PATH, welcome screen |
 | `dev-mode.sh` | root (inside WSL) | Opt-in dev mode: standard WSL behavior + sudo with password; removes sandbox isolation |
-| `maude-bootstrap.sh` | maude user (inside WSL) | dev-station, Bun, kanna-code, skills, reviewer CLIs (Codex, Grok, OpenCode), Kiro CLI, Crush, Antigravity (`agy`), GitHub Copilot CLI (`copilot`); these agents are updated weekly when you open them in the TUI, not by `maude update`, Claude Code config |
+| `maude-bootstrap.sh` | maude user (inside WSL) | shell settings, AWS CLI, Node.js (`lib/dev-setup.sh`), `~/bin/claude` (`claude.sh`), Bun, kanna-code, skills, reviewer CLIs (Codex, Grok, OpenCode), Kiro CLI, Crush, Antigravity (`agy`), GitHub Copilot CLI (`copilot`); these agents are updated weekly when you open them in the TUI, not by `maude update`, Claude Code config |
 | `maude` | maude user (inside WSL) | CLI launcher: creates projects, inits git, launches Claude Code; warns on suspicious repos |
 | `maude.py` | maude user (inside WSL) | Textual TUI: project launcher, model picker, Web UI toggle; self-updates daily at noon |

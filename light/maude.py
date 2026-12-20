@@ -265,7 +265,7 @@ def plat_tool(name: str) -> str | None:
 
 
 def plat_real_claude() -> str:
-    """The real claude binary, never the ~/bin/claude dok wrapper. Sandbox: always ~/.local/bin/claude (the
+    """The real claude binary, never the ~/bin/claude script. Sandbox: always ~/.local/bin/claude (the
     path even when it is missing: callers check os.access and offer the install, so a bare "claude" can never
     find the wrapper). macOS: plat_tool or "claude" when not found. Windows: mx.find_claude or "claude"."""
     if IS_WIN:
