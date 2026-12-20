@@ -167,12 +167,28 @@ function Remove-BackupFolder {
     if (Test-Path -LiteralPath $BackupFolder) { Write-Host "WARNING: could not remove all of $BackupFolder." -ForegroundColor Yellow } else { Write-Host "Removed the backup folder $BackupFolder" -ForegroundColor Gray }
 }
 
+# Names of the registered distros (of this Windows user) whose disk is in $dir or below it.
+function Get-DistrosIn([string]$dir) {
+    $d = $dir.TrimEnd('\').TrimEnd('/') + '\'
+    Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue | Get-ItemProperty |
+        Where-Object { $_.BasePath -and (($_.BasePath -replace '^\\\\\?\\', '').TrimEnd('\') + '\').StartsWith($d, [StringComparison]::OrdinalIgnoreCase) } |
+        ForEach-Object { $_.DistributionName }
+}
+
 # ── Elevation gating (mirrors setup-wsl-maude.ps1) ──
 # -Admin runs the Defender-exclusion cleanup; everything else runs as user.
 # Default flow (no -Admin) MUST be unelevated so WT/shortcut/distro state
 # lands in the actual end user's profile.
 $isElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
+
+# Before anything is changed: the install folder must not hold the disk of ANOTHER sandbox (-DistroName without -InstallDir).
+$others = @(Get-DistrosIn $InstallDir | Where-Object { $_ -ne $DistroName })
+if ($others) {
+    Write-Host "STOP: $InstallDir holds the disk of another WSL distro: '$($others -join "', '")'. Nothing was changed." -ForegroundColor Red
+    Write-Host "Pass the folder of '$DistroName' with -InstallDir." -ForegroundColor Yellow
+    exit 1
+}
 
 # The save and the questions belong to the normal user (own %LOCALAPPDATA%, own distro); an elevated child skips them.
 if (-not $BackupHandled -and -not ($isElevated -and -not $Admin)) {
@@ -312,6 +328,8 @@ Write-Host "`n[3/4] Removing install directory..." -ForegroundColor Green
 # (parent of Data\) or that contains the Data\ subtree. The Data\ folder
 # holds user project work and must survive any teardown operation.
 $resolvedInstall = $InstallDir.TrimEnd('\').TrimEnd('/')
+# A distro that is still registered in this folder (or below it) is another sandbox, or an unregister that failed: never delete its disk.
+$usedBy = @(Get-DistrosIn $resolvedInstall)
 $resolvedLocalRoot = (Join-Path $env:LOCALAPPDATA "Maude").TrimEnd('\').TrimEnd('/')
 $dataParent = $DataFolder.TrimEnd('\').TrimEnd('/')
 if ($resolvedInstall -ieq $resolvedLocalRoot) {
@@ -319,6 +337,9 @@ if ($resolvedInstall -ieq $resolvedLocalRoot) {
     Write-Host "  (the safe install dir is $env:LOCALAPPDATA\Maude\OS)" -ForegroundColor Yellow
 } elseif ((Test-Path -LiteralPath $dataParent) -and ($dataParent -like "$resolvedInstall*")) {
     Write-Host "REFUSING to remove $InstallDir — it contains the Data\ folder with user files." -ForegroundColor Red
+} elseif ($usedBy) {
+    Write-Host "REFUSING to remove ${InstallDir}: the WSL distro '$($usedBy -join "', '")' is installed there." -ForegroundColor Red
+    Write-Host "  (for a second sandbox pass its own folder with -InstallDir)" -ForegroundColor Yellow
 } elseif (Test-Path -LiteralPath $InstallDir) {
     Remove-Item -LiteralPath $InstallDir -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $InstallDir) {
