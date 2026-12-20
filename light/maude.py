@@ -2606,6 +2606,27 @@ def valid_project_name(raw: str, parent, current: str = "") -> tuple:
     return name, ""
 
 
+WSL_MOVE_TIMEOUT = 20
+# Fixed program, no shell: the names come as separate arguments (only A-Z, a-z, 0-9 and "-", checked before). Exit 0 = moved or nothing
+# there, 2 = a folder for the new name exists (both kept).
+WSL_MOVE_CODE = ("import glob,os,sys;b=os.path.expanduser('~/.claude/projects');o,n=sys.argv[1:3];"
+                 "s=[(x,x[:len(x)-len(o)]+n) for x in glob.glob(os.path.join(b,'-home-*-Maude-Projects-'+o))];"
+                 "c=[x for x in s if os.path.lexists(x[1])];[os.rename(*x) for x in s if x not in c];sys.exit(2 if c else 0)")
+
+
+def wsl_move_history(old_enc: str, new_enc: str, run=subprocess.run) -> str:
+    """Windows: move the Claude Code history folder of a renamed project inside the sandbox (~/.claude/projects, link or local).
+    "moved", "clash" or "failed" (wsl.exe missing, no answer in WSL_MOVE_TIMEOUT s, error)."""
+    if not (re.fullmatch(r"[A-Za-z0-9-]+", old_enc) and re.fullmatch(r"[A-Za-z0-9-]+", new_enc)):
+        return "failed"
+    try:
+        r = run(["wsl.exe", "-d", "Maude", "-e", "python3", "-I", "-c", WSL_MOVE_CODE, old_enc, new_enc], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=WSL_MOVE_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return "failed"
+    return "moved" if r.returncode == 0 else "clash" if r.returncode == 2 else "failed"
+
+
 def rename_project(path, raw_name: str, projects_dir=None) -> tuple:
     """Rename a share project folder and move its path-keyed state. Returns (new Path, message) or (None, reason).
     Refused: a folder outside the Projects folder, a git worktree (its .git is a file). A running agent is not
@@ -2630,13 +2651,14 @@ def rename_project(path, raw_name: str, projects_dir=None) -> tuple:
     except OSError as e:
         return None, "Could not rename: %s" % e
     notes = []
-    extra = []
-    if IS_WIN:  # sandbox-side history of the same folder: WSL's ~/.claude is <share>/.claude (Explorer route)
-        old_enc, new_enc = re.sub(r"[^A-Za-z0-9]", "-", path.name), re.sub(r"[^A-Za-z0-9]", "-", name)
-        wsl = base.parent / ".claude" / "projects"
-        for src in wsl.glob("-home-*-Maude-Projects-" + old_enc):
-            extra.append((src, src.with_name(src.name[:len(src.name) - len(old_enc)] + new_enc)))
-    st = move_claude_history(old_names, claude_history_names(new), extra=tuple(extra))
+    if IS_WIN and HAS_SANDBOX:  # sandbox-side history of the same folder: inside the sandbox, whether ~/.claude is a link or local
+        w = wsl_move_history(re.sub(r"[^A-Za-z0-9]", "-", path.name), re.sub(r"[^A-Za-z0-9]", "-", name))
+        if w == "clash":
+            notes.append("Claude Code history in the sandbox was not moved: a history folder for the new name exists already (both kept).")
+        elif w == "failed":
+            notes.append("Claude Code history in the sandbox was not moved (the sandbox did not answer in %d seconds or refused). The project is renamed; "
+                         "rename its folder in ~/.claude/projects in the sandbox by hand." % WSL_MOVE_TIMEOUT)
+    st = move_claude_history(old_names, claude_history_names(new))
     if st == "clash":
         notes.append("Claude Code history was not moved: a history folder for the new name exists already (both kept).")
     elif st == "partial":
@@ -3779,6 +3801,18 @@ def _open_other(path: Path, tool: str, model: str, fresh: bool, provider: str, t
 
 BACKUP_TOOL = Path.home() / ".local" / "bin" / "maude-backup.py"
 BACKUP_MARKER = Path("/mnt/maude-backup/.maude-backup-root")
+
+
+def finish_claude_swap(run=subprocess.run) -> None:
+    """Sandbox only. A move of ~/.claude that was killed between its two renames (only where renameat2 is missing)
+    leaves ~/.claude missing and a link in ~/.claude.link-old; the tool finishes it. Normal case: two lstat calls."""
+    h = Path.home()
+    if current_platform() != "linux-sandbox" or os.path.lexists(h / ".claude") or not (h / ".claude.link-old").is_symlink() or not BACKUP_TOOL.is_file():
+        return
+    try:
+        run([sys.executable, str(BACKUP_TOOL), "finish-swap"], stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def backup_after_agent(popen=subprocess.Popen) -> None:
@@ -9256,6 +9290,7 @@ class MaudeApp(App):
 
     def on_mount(self) -> None:
         self._kanna_proc: subprocess.Popen | None = None
+        finish_claude_swap()
         migrate_default_mode()  # sandbox only, once
         for i in hidden_widgets():  # per-platform feature map (FEATURES)
             self.query_one(i).display = False
@@ -10216,6 +10251,7 @@ def headless_open(args: list[str]) -> int:
     if not path or not os.path.isdir(path):
         print(f"maude: not a folder: {path or ''}", file=sys.stderr)
         return 2
+    finish_claude_swap()
     migrate_default_mode()
     folder = Path(os.path.realpath(path))
     seed_share(load_settings())

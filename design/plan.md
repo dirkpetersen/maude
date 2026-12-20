@@ -44,10 +44,10 @@ so there is no local branch with that name. GitHub `main` does not have this wor
 
 DECIDED: built before the tray app. Folders are plain dotfolders. `~/.claude` stops being a link. Backup holds `~/.ssh` and `~/.gnupg`.
 DECIDED (owner, build approval): the tool is Python standard library only (`light/maude-backup.py`); mount model, the sandbox writes the backup itself
-(second drvfs line, no pull model for now); `maude update` offers the `.claude` migration with one question (A6); the old copy on the share stays until the user deletes it (A6).
+(second drvfs line, no pull model for now); the `.claude` migration is started by hand (`maude backup migrate`) and is offered by `maude update` only after the rollout steps 1 to 3 (A6, not in round 2); the old copy on the share stays until the user deletes it (A6).
 Everything else below is PROPOSAL.
 Built state of A1 to A5: see the "Built" notes at each step. Deviations: no `save --final` (teardown uses `save --budget 120`), no `enable-hint` command
-(a function: `save --hint` and `status` print it once a day), no `status --verify`, no `migrate` (A6), the vanish warning is shown by `status` and by the one stderr line of a save, not at TUI start.
+(a function: `save --hint` and `status` print it once a day), no `status --verify`, `migrate` is built in round 2 (A6), the vanish warning is shown by `status` and by the one stderr line of a save, not at TUI start.
 
 ### 3.1 Design
 
@@ -232,7 +232,7 @@ Done when: `make test` passes; on a real sandbox `maude backup save` makes an ar
 - existing file is kept without `--force`.
 Done when: Owner PC: remove the sandbox (teardown keeps the backup, A7), run setup, and the new sandbox has the old GitHub SSH key (no new key on GitHub), `~/.gitconfig`, Claude login and history.
 
-**A5. Hooks and timer.** Built: `backup_after_agent()` in `maude.py`; unit files in `maude-bootstrap.sh` (new sandboxes only; an old sandbox gets the timer when A6 or a later step writes it); `maude update` runs one `save --hint`. Hook in `maude.py` `open_project` finally block; unit files in `maude-bootstrap.sh`; `maude update` calls `save`. Tests: extend `tests/test-claude-launch.sh` style
+**A5. Hooks and timer.** Built: `backup_after_agent()` in `maude.py`; unit files in `maude-bootstrap.sh` (new sandboxes only; an old sandbox gets the same units from `maude update` through `maude-backup.py timer`, round 2: the unit text lives only in the tool); `maude update` runs one `save --hint`. Hook in `maude.py` `open_project` finally block; unit files in `maude-bootstrap.sh`; `maude update` calls `save`. Tests: extend `tests/test-claude-launch.sh` style
 or a small python check that the hook is called only on `linux-sandbox` and never raises (`tests/maude-extract.py` pattern).
 Done when: Owner PC: close an agent, then `maude backup status` shows a new save within a minute; leave a terminal open 25 minutes with a changed file, then the file is in the mirror; the linger test result is written into this plan.
 
@@ -256,23 +256,25 @@ local folder and restores it from the backup. It must not link to the old copy.
 Rollout (DECIDED): 1. automatic tests with a kill at every step; 2. `--check`; 3. a spare sandbox, the owner's sandbox, some volunteers, started by hand only;
 4. then `maude update` offers it with one question; 5. new sandboxes get a local folder only after that. Steps 4 and 5 are NOT switched on in this round.
 Other code that reads or writes `<share>/.claude`, to change:
-- `light/maude-bootstrap.sh:68-83` (A1); `light/setup-wsl-maude.ps1:974,977` (stop creating `<share>/.claude`; else an old sandbox bootstrap could link an empty folder);
-- `light/maude.py:2634-2638` Rename from Windows: sandbox history is now inside the distro. Use `wsl.exe -d Maude -e` with a fixed `mv` of the encoded name
+- `light/maude-bootstrap.sh:68-83` (A1); `light/setup-wsl-maude.ps1:974,977` (stop creating `<share>/.claude`: NOT in round 2, new sandboxes still get the link; do it with rollout step 5);
+- `light/maude.py` `rename_project` (Windows): the sandbox history is inside the distro (link or local, `~/.claude/projects` in both). Round 2: `wsl_move_history` runs one fixed `wsl.exe -d Maude -e python3 -I -c <fixed code> <old> <new>`, 20 s limit; on a failure the project is still renamed and one line says so. No shell string, no `mv`
   (starts the distro; if it is not registered, skip with the existing note). Same code path in `tests/test-project-menu.sh:125-130` (update the test);
 - `light/lib/llm-mode.sh:71-96`, `lib/refresh-md.sh:19-25`, `lib/update-skills.sh:6`, `lib/cli-tools.sh:106`: use `~/.claude`, work with a real folder; the comment in `llm-mode.sh:91-92` about a dangling link is updated;
 - docs and rules the agent reads: `light/MAUDE.md:24`, `light/README.md:27,371,379,407`, `light/CLAUDE.md:24,29,173,289`, `CLAUDE.md:64,69,183`, `docs/security.md:8`.
   `light/MAUDE.md` is refreshed to every sandbox daily, so it must be accurate on the day the release lands.
 Tests: `tests/test-backup.sh` migration cases: stop after each of steps 2 to 6 (inject failure), then run again and check that `~/.claude` is complete and the link or folder exists;
-agent running = refuse; credentials removed from the share copy only after step 4; `--undo` restores the link.
-Done when: Owner PC: an existing sandbox migrates, Claude Code opens the project with `--continue` and the history, the login still works, `<share>/.claude.migrated` has no `.credentials.json`.
+agent running = refuse; nothing below `<share>/.claude` is changed in any step (the login file stays on the share too, DECIDED: the migration only copies); `--undo` restores the link.
+Done when: Owner PC: an existing sandbox migrates, Claude Code opens the project with `--continue` and the history, the login still works, `<share>/.claude` is unchanged (the old copy stays until `forget-old`), a re-created sandbox comes back with a local `~/.claude`.
 
 **A7. Teardown.** `teardown-wsl-maude.ps1`, before the unregister (`:177-190`): if the distro is registered, run `maude-backup.py save --final` as the Maude user through `wsl.exe`
-(starts the distro). Failure or no tool: warn, ask to continue. Then ask (new `Read-Host`, default yes): "Keep the saved settings and history?" and separately
-"Delete saved logins and keys too?" (default no; removes `archive/` only). Switches for no-prompt use: `-KeepBackup` (default when not interactive), `-DeleteBackup`.
+(starts the distro), `save --budget 60` under a 2 minute limit (no `--final`). Round 2 rules: backup enabled and the save fails: ask "Remove the sandbox anyway?" (default no; not interactive: go on);
+backup not enabled or no tool (old sandbox): say what is lost and print the enable command, go on. The backup folder is NEVER removed by default; `-DeleteBackup` asks (default no) and deletes only
+`%LOCALAPPDATA%\Maude\Home\<distro>` with its marker. The save and the questions run in the normal user's process before the self-elevation (`-BackupHandled` for the child). No `-KeepBackup`.
 `-IncludeTemplate` never touches `Home\`. Done when: Owner PC: teardown with "keep" leaves `Home\Maude`; with "delete" removes it; a sandbox without mount does not fail the teardown.
 Tests: `tests/test-scripts-syntax.sh` covers `bash -n` only; add a text check that the teardown never mentions removal of `Home` without the switch. PowerShell is not tested by CI (no Pester today).
 
 **A8. Docs and rollout.** New page `docs/backup.md` (add to `zensical.toml` nav), `docs/security.md` update (the rule "credentials never leave the sandbox" is replaced), CLAUDE.md files.
+**Built in round 2 (A6, A7, A8).** A6: `maude backup migrate --check | migrate | migrate --undo | forget-old`, `finish-swap`, `timer` in `light/maude-backup.py`; record file `claude-local.json` in the backup folder (kept equal to the real state by every save); marker `.maude-local` is also in the archive list; restore makes a local `~/.claude` when the record exists (unreadable backup or `-NoRestore`: one line and the link); `maude`, `maude.py --open` and the TUI finish a half swap. A7: the teardown saves (2 minute limit) before the unregister, asks only when an enabled backup fails, tells what is lost when the backup is off, never deletes the backup folder without `-DeleteBackup` and a yes, and does the save and the questions before it elevates. A8: `docs/backup.md` and the corrected docs. Tests: `tests/backup_check.py`, `tests/backup_kill.py` (kills at every step and at random moments), `tests/test-backup.sh`.
 Roll out order: A1 first (new bootstrap), then A2 to A5, then A6 offered by `maude update`. Known limits stated in the docs: up to 10 minutes of history lost on a hard kill;
 programs of the same Windows user can read the backup; the agent can damage it.
 Done when: docs build (`docs.yml`), `make test` passes, Fable review has no open finding.
@@ -426,3 +428,7 @@ First step: a separate platform value for "remote host" in `maude.py` (today eve
 6. Tray update: ask first or silent weekly (same as ROADMAP open question 4)?
 7. May the tray window use egui (MIT or Apache-2.0)? Slint terms are not checked yet.
 8. May `loginctl enable-linger` be tested for the timer, if the plain timer does not run without a login?
+
+**Round 3 (review of round 2).** A local `~/.claude` is mirrored as a whole (`CLAUDE_SKIP` list of caches only). The record `claude-local.json` is removed only by `--undo`. While the record says local and `~/.claude` is a link (or missing), saves never mark or delete the saved `.claude` history; `maude backup restore` makes it local again. `bring_back` merges the mirror and the `~/.claude.local-*` folders into a new migration. The migration rescans the share after the swap, stores `claude-share.json` and `forget-old` checks it. Relative links that leave the folder are rewritten. `~/.claude.link-old` is removed after a good migration. Teardown deletes the backup folder only after the distro is gone and passes `-DistroName` and `-InstallDir` to the elevated child. `agent_name` matches the program or the package, not any folder name. The state table test (link/local/missing x record x share x backup x operation) checks that no chat leaves every place.
+
+**Round 4.** `bring_back` stops the migration on a file it cannot read, respects gone marks and lets a longer continuation of a chat win (restore does the same). Restore keeps the saved file times (`mt`). A save with a pending history restore returns 1. `forget-old` checks the stored sha256, refuses a never saved missing file and a damaged manifest. A local `~/.claude` is saved with statusline.sh, paste-cache and links that point out. `restore` with a link and a record makes the folder local first, then restores the logins. Teardown repeats the save, stops when it fails (`-SkipBackup` overrides) and names the loss of local Claude chats.

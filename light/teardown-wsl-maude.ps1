@@ -25,6 +25,12 @@
     don't care about lingering Defender exclusion entries), no admin
     is needed.
 
+    Backup: before the distro is unregistered, the sandbox saves its logins, keys, settings and history to
+    %LOCALAPPDATA%\Maude\Home\<distro> (maude-backup.py save, repeated until it is complete; a hang is stopped after 10 minutes per run). If the save fails, nothing is removed; -SkipBackup removes the sandbox anyway. The backup folder is never
+    removed unless -DeleteBackup is given AND you answer yes (default no). Without a terminal nothing is asked and
+    nothing is deleted. -BackupHandled is used internally when the script elevates itself: the save and the
+    questions are done by the normal user first (the elevated process may have another %LOCALAPPDATA%).
+
 .NOTES
     Typical uninstall (user-mode, no admin needed):
         Set-ExecutionPolicy Bypass -Scope Process -Force
@@ -41,7 +47,10 @@ param(
     [string]$DistroName      = "Maude",
     [string]$InstallDir      = "$env:LOCALAPPDATA\Maude\OS",
     [switch]$IncludeTemplate,
-    [switch]$Admin
+    [switch]$Admin,
+    [switch]$DeleteBackup,
+    [switch]$BackupHandled,
+    [switch]$SkipBackup
 )
 
 # Hard rule: the user's project data lives at %LOCALAPPDATA%\Maude\Data
@@ -62,6 +71,102 @@ function Test-WslDistro([string]$name) {
     return $false
 }
 
+# ── Backup step (normal user, before anything is removed) ──
+$interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
+$BackupFolder = Join-Path $env:LOCALAPPDATA "Maude\Home\$DistroName"
+$script:DeleteBackupOk = $false
+
+function Read-YesNo([string]$question) {
+    # Default no. Without a terminal the answer is no (nothing hangs).
+    if (-not $interactive) { return $false }
+    return ((Read-Host "$question [y/N]") -match '^(y|yes)$')
+}
+
+function Invoke-BackupStep {
+    # Returns $false when the user chose to stop. Works with an old sandbox that has no backup tool.
+    if (Test-WslDistro $DistroName) {
+        Write-Host "`nSaving the sandbox settings and history (backup)..." -ForegroundColor Green
+        $sh = @'
+t="$HOME/.local/bin/maude-backup.py"
+[ -d "$HOME/.claude" ] && [ ! -L "$HOME/.claude" ] && echo MAUDE_LOCAL_CLAUDE
+[ -f "$t" ] || exit 10
+[ -f /mnt/maude-backup/.maude-backup-root ] || exit 11
+# a save that is not complete (a history restore still pending, a time limit) is run again, up to 12 times; a hang is killed after 10 minutes
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  timeout -k 5 600 python3 "$t" save --budget 86400 && exit 0
+  [ $? -eq 124 ] && exit 124
+done
+exit 1
+'@
+        $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sh.Replace("`r", "")))
+        $out = Join-Path $env:TEMP ("maude-save-" + [guid]::NewGuid().ToString('N') + ".txt")
+        $rc = 124
+        try {
+            $p = Start-Process -FilePath wsl.exe -ArgumentList "-d $DistroName -- bash -c `"echo $b64 | base64 -d | bash`"" -NoNewWindow -PassThru -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+            $null = $p.Handle
+            Write-Host "  This can take several minutes for a large history. It stops by itself if it hangs." -ForegroundColor Gray
+            if ($p.WaitForExit(7500000)) { $rc = $p.ExitCode } else { try { $p.Kill() } catch { } }
+        } catch { $rc = 124 }
+        $localClaude = $false
+        foreach ($f in @($out, "$out.err")) {
+            if (Test-Path -LiteralPath $f) {
+                if (Select-String -LiteralPath $f -Pattern 'MAUDE_LOCAL_CLAUDE' -Quiet -ErrorAction SilentlyContinue) { $localClaude = $true }
+                Get-Content -LiteralPath $f -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.Trim() -and $_ -notmatch 'MAUDE_LOCAL_CLAUDE' } | Select-Object -First 6 | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
+                Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if ($rc -eq 0) {
+            Write-Host "Backup saved to $BackupFolder" -ForegroundColor Gray
+        } elseif ($rc -eq 10 -or $rc -eq 11) {
+            Write-Host "The backup is not switched on for this sandbox, so nothing was saved." -ForegroundColor Yellow
+            if ($localClaude) {
+                Write-Host "~/.claude is a local folder in this sandbox: ALL your Claude chats and settings will be LOST for good." -ForegroundColor Red
+                if (-not $SkipBackup -and -not (Read-YesNo "Remove the sandbox and lose the Claude chats?")) {
+                    Write-Host "Teardown stopped. Nothing was removed. (-SkipBackup removes it without a backup.)" -ForegroundColor Cyan
+                    return $false
+                }
+            }
+            Write-Host "If you go on, these are lost for good: the logins of the agents (Codex, Kiro, GitHub CLI and so on; Claude stays on the shared folder while ~/.claude is a link), your SSH and GPG keys, and your settings and API keys." -ForegroundColor Yellow
+            Write-Host "To switch the backup on first (and stop this teardown with Ctrl+C), run in PowerShell:" -ForegroundColor Yellow
+            Write-Host "  curl.exe --ssl-no-revoke -fSLo `$env:TEMP\enable-backup.ps1 https://raw.githubusercontent.com/dirkpetersen/maude/main/light/enable-backup.ps1; powershell -ExecutionPolicy Bypass -File `$env:TEMP\enable-backup.ps1" -ForegroundColor Yellow
+        } else {
+            Write-Host "ERROR: the backup did not finish (code $rc). Changes since the last good save would be lost." -ForegroundColor Red
+            if ($localClaude) { Write-Host "~/.claude is a local folder: the Claude chats since the last good save would be LOST." -ForegroundColor Red }
+            if (-not $SkipBackup) {
+                Write-Host "Teardown stopped. Nothing was removed. Fix the problem (maude backup status in the sandbox) and run it again, or use -SkipBackup to remove the sandbox without a backup." -ForegroundColor Cyan
+                return $false
+            }
+            Write-Host "-SkipBackup: going on without a complete backup." -ForegroundColor Yellow
+        }
+    }
+    if ($DeleteBackup) {
+        if (-not (Test-Path -LiteralPath $BackupFolder)) {
+            Write-Host "No backup folder at $BackupFolder." -ForegroundColor Gray
+        } elseif (Read-YesNo "Delete the backup folder $BackupFolder for good (logins, keys, history)?") {
+            $script:DeleteBackupOk = $true
+        } else {
+            Write-Host "The backup folder is kept." -ForegroundColor Gray
+        }
+    }
+    return $true
+}
+
+function Remove-BackupFolder {
+    # Only the exact folder %LOCALAPPDATA%\Maude\Home\<distro>, only with the marker, never a link.
+    if (-not $script:DeleteBackupOk) { return }
+    if (Test-WslDistro $DistroName) {
+        Write-Host "$DistroName is still registered, so the backup folder is kept: $BackupFolder" -ForegroundColor Yellow
+        return
+    }
+    $item = Get-Item -LiteralPath $BackupFolder -Force -ErrorAction SilentlyContinue
+    if (-not $item -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not (Test-Path -LiteralPath (Join-Path $BackupFolder '.maude-backup-root'))) {
+        Write-Host "REFUSING to delete $BackupFolder (not the Maude backup folder)." -ForegroundColor Red
+        return
+    }
+    Remove-Item -LiteralPath $BackupFolder -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $BackupFolder) { Write-Host "WARNING: could not remove all of $BackupFolder." -ForegroundColor Yellow } else { Write-Host "Removed the backup folder $BackupFolder" -ForegroundColor Gray }
+}
+
 # ── Elevation gating (mirrors setup-wsl-maude.ps1) ──
 # -Admin runs the Defender-exclusion cleanup; everything else runs as user.
 # Default flow (no -Admin) MUST be unelevated so WT/shortcut/distro state
@@ -69,20 +174,30 @@ function Test-WslDistro([string]$name) {
 $isElevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
 
+# The save and the questions belong to the normal user (own %LOCALAPPDATA%, own distro); an elevated child skips them.
+if (-not $BackupHandled -and -not ($isElevated -and -not $Admin)) {
+    if (-not (Invoke-BackupStep)) { exit 1 }
+}
+
 if ($Admin -and -not $isElevated) {
     Write-Host "-Admin specified but PowerShell is not elevated. Self-elevating..." -ForegroundColor Yellow
     try {
-        $extraArgs = " -Admin"
-        if ($IncludeTemplate) { $extraArgs += " -IncludeTemplate" }
+        # The elevated child may have another %LOCALAPPDATA%: give it the distro name and the install folder of this user.
+        $flags = " -Admin -BackupHandled"
+        if ($IncludeTemplate) { $flags += " -IncludeTemplate" }
+        $dn = $DistroName.Replace("'", "''")
+        $id = $InstallDir.TrimEnd('\').Replace("'", "''")
         if ($PSCommandPath) {
-            Start-Process powershell.exe -Verb RunAs -ArgumentList "-ExecutionPolicy Bypass -File `"$PSCommandPath`"$extraArgs" -Wait
+            Start-Process powershell.exe -Verb RunAs -ArgumentList "-ExecutionPolicy Bypass -File `"$PSCommandPath`" -DistroName `"$DistroName`" -InstallDir `"$($InstallDir.TrimEnd('\'))`"$flags" -Wait
         } else {
+            $extraArgs = " -DistroName '$dn' -InstallDir '$id'$flags"
             $cmd = "Set-ExecutionPolicy Bypass -Scope Process -Force; & { `$f = `$env:TEMP + '\teardown-wsl-maude.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/dirkpetersen/maude/main/light/teardown-wsl-maude.ps1', `$f); & `$f$extraArgs }"
             Start-Process powershell.exe -Verb RunAs -ArgumentList "-ExecutionPolicy Bypass -Command `"$cmd`"" -Wait
         }
     } catch {
         Write-Host "ERROR: Self-elevation failed." -ForegroundColor Red
     }
+    Remove-BackupFolder
     exit
 }
 
@@ -313,6 +428,11 @@ if ($Admin) {
         Write-Host "`nNote: a Windows Defender exclusion for the Maude install path is still in place." -ForegroundColor Gray
         Write-Host "      Re-run with -Admin -IncludeTemplate to remove it as part of full cleanup." -ForegroundColor Gray
     }
+}
+
+Remove-BackupFolder
+if (-not $script:DeleteBackupOk -and (Test-Path -LiteralPath $BackupFolder)) {
+    Write-Host "`nYour backup is kept at $BackupFolder (a new sandbox restores from it; -DeleteBackup removes it)." -ForegroundColor Gray
 }
 
 Write-Host "`nMaude teardown complete." -ForegroundColor Cyan

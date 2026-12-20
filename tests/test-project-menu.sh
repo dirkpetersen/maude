@@ -122,12 +122,34 @@ mkdir -p "$C/-p-a" "$C/-p-b" "$C/-q-b"
 assert_eq "partial: one moved, one clashed" "partial" "$(py "move_claude_history(['-p-a', '-p-b'], ['-p-a2', '-q-b'], {})")"
 mkdir -p "$d/cc/projects/x"; ln -s x "$d/cc/projects/X"
 assert_eq "same directory under another name is no clash" "none" "$(py "move_claude_history(['x'], ['X'], {'CLAUDE_CONFIG_DIR': '$d/cc'})")"
-W="$d/win"; mkdir -p "$W/share/Projects/old-w" "$W/share/.claude/projects/-home-u-Maude-Projects-old-w"
-out=$(py "IS_WIN = True
+# Windows: the sandbox-side history is moved inside the sandbox by one fixed wsl.exe command (names as separate arguments).
+# Here the command is run with local python3 and a fake home instead of wsl.exe. The fake runner removes the wsl.exe words.
+SBH="$d/sbhome"; mkdir -p "$SBH/.claude/projects/-home-u-Maude-Projects-old-w" "$d/win/share/Projects/old-w"
+mkdir -p "$d/win/share/Projects/old-t" "$d/win/share/Projects/old-c" "$SBH/.claude/projects/-home-u-Maude-Projects-old-c" "$SBH/.claude/projects/-home-u-Maude-Projects-new-c"
+mkdir -p "$d/win/share/Projects/old-f"
+out=$(py "IS_WIN = True; HAS_SANDBOX = True
+import subprocess as sp
 class mx: project_key = staticmethod(os.path.normpath)
+calls = []
+def fake(argv, **kw):
+    calls.append(argv)
+    assert argv[:5] == ['wsl.exe', '-d', 'Maude', '-e', 'python3'] and kw['timeout'] == 20 and 'shell' not in kw
+    return sp.run(argv[4:], env={'HOME': '$SBH', 'PATH': os.environ['PATH']}, timeout=kw['timeout'])
+_orig = wsl_move_history
+wsl_move_history = lambda o, n, run=None: _orig(o, n, fake)
 P = '$d/win/share/Projects'
 r = rename_project(P + '/old-w', 'new-w', P)
-(r[0] is not None, os.path.isdir('$d/win/share/.claude/projects/-home-u-Maude-Projects-new-w'), os.path.isdir('$d/win/share/.claude/projects/-home-u-Maude-Projects-old-w'), 'trust' in r[1])")
-assert_eq "Windows: sandbox-side history moves too, trust note shown" "(True, True, False, True)" "$out"
+moved = (r[0] is not None, os.path.isdir('$SBH/.claude/projects/-home-u-Maude-Projects-new-w'), os.path.isdir('$SBH/.claude/projects/-home-u-Maude-Projects-old-w'), 'trust' in r[1], len(calls), calls[0][5:7] == ['-I', '-c'] and calls[0][-2:] == ['old-w', 'new-w'])
+r = rename_project(P + '/old-c', 'new-c', P)
+clash = (r[0] is not None, os.path.isdir('$SBH/.claude/projects/-home-u-Maude-Projects-old-c'), 'sandbox was not moved' in r[1])
+def slow(argv, **kw): raise sp.TimeoutExpired(argv, kw['timeout'])
+wsl_move_history = lambda o, n, run=None: _orig(o, n, slow)
+r = rename_project(P + '/old-t', 'new-t', P)
+slowres = (r[0] is not None, os.path.isdir(P + '/new-t'), 'did not answer in 20 seconds' in r[1])
+def nowsl(argv, **kw): raise FileNotFoundError('wsl.exe')
+wsl_move_history = lambda o, n, run=None: _orig(o, n, nowsl)
+r = rename_project(P + '/old-f', 'new-f', P)
+(moved, clash, slowres, (r[0] is not None, 'by hand' in r[1]), _orig('a b', 'x', fake), _orig('a', 'x;y', fake))")
+assert_eq "Windows: history moved inside the sandbox by a fixed wsl.exe command, trust note shown" "((True, True, False, True, 1, True), (True, True, True), (True, True, True), (True, True), 'failed', 'failed')" "$out"
 
 suite_summary
