@@ -69,8 +69,8 @@ cat > "$d/bin/curl" <<'FAKE'
 #!/bin/sh
 out=""; url=""
 while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; url=$1; shift; done
-case "$url" in *"$FAILING"*) exit 22;; esac
-sleep 0.3; n=${url##*/}; n=${n%%\?*}; n=$(echo "$n" | tr '.-' '__')
+case "$url" in *"$FAILING"*) [ -z "${PARTIAL:-}" ] || printf 'half() {\n:\n}\n' > "$out"; exit 28;; esac
+sleep 0.3; n=${url##*/}; n=${n%%\?*}; n=${n%.part}; n=$(echo "$n" | tr '.-' '__')
 printf '%s() {\n:\n}\n' "$n" > "$out"
 FAKE
 chmod +x "$d/bin/curl"
@@ -90,6 +90,18 @@ ls "$d/lib" | grep -q '^\.' && r=partial || r=clean
 assert_eq "no temp or partial file left" "clean" "$r"
 echo 'keep() { :; }' > "$d/lib/grok.sh"; libs_job grok.sh
 assert_eq "failing lib keeps cached copy" "keep() { :; }" "$(head -1 "$d/lib/grok.sh")"
+
+export PARTIAL=1; libs_job grok.sh; unset PARTIAL
+assert_eq "a download that breaks off is never installed" "keep() { :; }" "$(head -1 "$d/lib/grok.sh")"
+assert_contains "a download that breaks off gives nonzero exit" "rc=1" "$(cat "$d/libs.out")"
+
+# a new sandbox: the bootstrap writes the weekly stamp, so the first start runs no update; an old stamp stays
+stamp="$d/h/.local/share/maude/.last-maude-update"
+boot() { ( HOME="$d/h"; eval "$(sed -n '/^_upd_stamp=/,/^unset _upd_stamp/p' "$R/light/maude-bootstrap.sh")" ); }
+rm -f "$stamp"; boot
+assert_eq "new sandbox: no update at the first start" "" "$( HOME="$d/h"; unset MAUDE_NO_UPDATE; rm -f "$d/h/.maude-no-update"; maude_maybe_update )"
+echo 5 > "$stamp"; boot
+assert_eq "bootstrap keeps an existing stamp" "5" "$(cat "$stamp")"
 
 # ── Python side ───────────────────────────────────────────────────
 cat > "$d/py.py" <<'PY'

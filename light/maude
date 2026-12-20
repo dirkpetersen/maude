@@ -790,9 +790,9 @@ update_all() {
     _alloc_job libs
     ( libs="ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh opencode.sh grok.sh kanna.sh cli-tools.sh pplx.sh kiro-gateway.sh"
       ltmp=$(mktemp -d)
-      # One background curl per file (8>&- keeps the update lock out of them); each writes only its own temp file.
+      # One background curl per file (8>&- keeps the update lock out of them); a download that broke off keeps the name .part and is never used.
       for lib in $libs; do
-          ( curl -fsSL --max-time 30 "$GH_RAW/lib/$lib?cache=${ts}" -o "$ltmp/$lib" 2>/dev/null ) 8>&- &
+          ( curl -fsSL --max-time 30 "$GH_RAW/lib/$lib?cache=${ts}" -o "$ltmp/$lib.part" 2>/dev/null && mv "$ltmp/$lib.part" "$ltmp/$lib" ) 8>&- &
       done
       wait
       lib_rc=0
