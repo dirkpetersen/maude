@@ -2377,6 +2377,48 @@ try:
         assert u["split"] is False and u["agents"]["Codex"] == {"home": False, "work": False}, u["agents"]["Codex"]
         assert u["agents"]["Kiro CLI"] == {"home": False, "work": True}, u["agents"]["Kiro CLI"]
     asyncio.run(check_split_off_save())
+    async def check_split_toggle_boxes():
+        """Switching inside Settings resets the boxes to the stored ticks of the new mode."""
+        maude.save_settings({**MARK, "usage": {"split": False}})
+        async with maude.MaudeApp().run_test(size=(120, 40)) as pilot:
+            scr = await open_settings(pilot)
+            box = lambda m: scr.query_one("#" + scr._usage_box("platforms", "bedrock", m), Checkbox)
+            assert box("home").value is True  # Bedrock is Work only: the Allowed column shows the union
+            scr.query_one("#use-split", Checkbox).value = True
+            await wait_until(pilot, lambda: box("home").value is False)
+            assert (box("home").value, box("work").value) == (False, True)
+            box("work").value = False  # an edit of the Work box, then back to one column: dropped, not applied to both
+            scr.query_one("#use-split", Checkbox).value = False
+            await wait_until(pilot, lambda: box("work").value is True)
+            assert box("home").value is True
+            scr.query_one("#use-split", Checkbox).value = True
+            await wait_until(pilot, lambda: box("home").value is False)
+            scr.query_one("#btn-creds-save").press()
+            await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
+        u = maude.load_usage()
+        assert u["split"] is True and u["platforms"]["bedrock"] == {"home": False, "work": True}, u["platforms"]["bedrock"]
+    asyncio.run(check_split_toggle_boxes())
+    async def check_split_on_migrates():
+        """Turning the switch on tags the untagged projects at once."""
+        maude.save_settings({"workhome_notice": 1, "usage": {"split": False}})
+        pu = Path(maude.PROJECTS_DIR) / "splitmig"; pu.mkdir(exist_ok=True); maude.forget_project(pu)
+        maude.write_clauderc({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
+                              "ANTHROPIC_FOUNDRY_API_KEY": "kk"})
+        real_detect = maude.detect_claude_backend
+        maude.detect_claude_backend = lambda *a, **k: "foundry"  # what this check tests is the trigger, not the detection
+        try:
+            async with maude.MaudeApp().run_test(size=(120, 40)) as pilot:
+                scr = await open_settings(pilot)
+                assert maude.project_tag(pu) is None
+                scr.query_one("#use-split", Checkbox).value = True
+                await wait_until(pilot, lambda: scr._box_split)
+                scr.query_one("#btn-creds-save").press()
+                await wait_until(pilot, lambda: maude.project_tag(pu) is not None)
+                assert maude.project_tag(pu) == "work", maude.project_tag(pu)
+        finally:
+            maude.detect_claude_backend = real_detect
+            rc_file.unlink(missing_ok=True); maude.forget_project(pu)
+    asyncio.run(check_split_on_migrates())
     maude.save_settings(dict(MARK))
     maude.forget_project(Path(maude.PROJECTS_DIR) / "splitoff")
     print("win_tui_smoke ok")

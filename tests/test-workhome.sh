@@ -403,5 +403,11 @@ assert_eq "feature_cell: split off shows no Home or Untagged" "GitHub|GitHub|Git
 assert_eq "tick_warnings off: no 'for Home' text" "True" "$(py "$PRE
 UO = dict(U, split=False); UO['platforms']['xai'] = {'home': False, 'work': False}; UO['agents']['Grok CLI'] = {'home': True, 'work': False}; w = tick_warnings(UO, CA); str(len(w) > 0 and not any('Home' in x or 'Work' in x for x in w))")"
 assert_eq "toggling split never touches the tags" "work|home" "$(py "save_project('$P/p1', tag='work'); save_project('$P/p2', tag='home'); u = usage_defaults(); u['split'] = True; write_usage_share(u); u['split'] = False; write_usage_share(u); u['split'] = True; write_usage_share(u); project_tag('$P/p1') + '|' + project_tag('$P/p2')")"
+assert_eq "off: agent only in Work, platform only in Home is allowed (same union in pickers and launch)" "" "$(py "$PRE
+UO = dict(U, split=False); UO['agents']['Grok CLI'] = {'home': False, 'work': True}; UO['platforms']['xai'] = {'home': True, 'work': False}; provider_block('Grok CLI', 'xai', 'home', UO, CA) + provider_block('Grok CLI', 'xai', None, UO, CA)")"
+assert_eq "on: the same mixed pair stays blocked" "True" "$(py "$PRE
+UM = dict(U); UM['agents']['Grok CLI'] = {'home': False, 'work': True}; UM['platforms']['xai'] = {'home': True, 'work': False}; str(bool(provider_block('Grok CLI', 'xai', None, UM, CA)))")"
+assert_eq "share file without split: the local settings value stands" "True" "$(py "save_settings({'usage': {'split': True}}); write_usage_share({'agents': {'Codex': {'home': True, 'work': True}}}); load_usage()['split']")"
+assert_eq "share file with split wins over the local value" "False" "$(py "save_settings({'usage': {'split': True}}); write_usage_share({'split': False}); load_usage()['split']")"
 
 suite_summary

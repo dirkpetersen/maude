@@ -2487,8 +2487,12 @@ def load_usage(settings: dict | None = None) -> dict:
     usage_defaults(). Anything unknown or not a bool gives the default. Never raises."""
     usage = usage_defaults()
     saved = _read_share_json(USAGE_SHARE)
+    local = None
     if not isinstance(saved, dict):
         saved = (load_settings() if settings is None else settings).get("usage")
+    elif not isinstance(saved.get("split"), bool):  # an older maude rewrote the shared file without it: the local value stands
+        local = (load_settings() if settings is None else settings).get("usage")
+        saved = {**saved, "split": local.get("split") if isinstance(local, dict) else None}
     for section in ("agents", "platforms"):
         rows = usage[section]
         got = saved.get(section) if isinstance(saved, dict) else None
@@ -2936,6 +2940,12 @@ def provider_block(agent: str, provider: str, tag: str | None, usage: dict, cust
     if provider == "custom" and need and (custom or {}).get("type") != need:
         return "%s needs an %s type Custom endpoint." % (agent, "Anthropic" if need == "anthropic" else "OpenAI")
     platform = LOGIN_PLATFORM.get(agent) if provider == "login" else provider
+    if not split_on(usage):  # one column: agent and platform each only need a tick in Home or Work
+        if not any(agent_allowed_in(m, agent, usage) for m in USAGE_MODES):
+            return "%s is not allowed." % agent
+        if platform and not any(platform_allowed_in(m, platform, usage) for m in USAGE_MODES):
+            return "%s is not allowed." % platform
+        return ""
     reasons = []
     for mode in ((tag,) if tag in USAGE_MODES else USAGE_MODES):
         name = mode.capitalize()
@@ -6552,13 +6562,15 @@ class CredsEntryScreen(ModalScreen[bool]):
     def _usage_box(section: str, key: str, mode: str) -> str:
         return f"use-{section}-{key.lower().replace(' ', '-')}-{mode}"
 
-    def _shown_usage(self, section: str, key: str, mode: str) -> bool:
-        """What the box shows at open. Split off: one column (the Home box) with the union of Home and Work."""
+    def _shown_usage(self, section: str, key: str, mode: str, split: bool | None = None) -> bool:
+        """What a box shows for the mode of the switch (default: the one it was opened with). Split off: one column
+        (the Home box) with the union of Home and Work."""
         row = self._usage_at_open[section][key]
-        return row[mode] or (not self._usage_at_open["split"] and mode == "home" and row["work"])
+        split = self._box_split if split is None else split
+        return row[mode] or (not split and mode == "home" and row["work"])
 
     def _compose_usage(self, section: str, title: str, rows: tuple) -> ComposeResult:
-        split = self._usage_at_open["split"]
+        split = self._box_split
         with Horizontal(classes="use-row"):
             yield Label(title, classes="use-name")
             yield Label("Home" if split else "Allowed", classes="use-col use-head-home")
@@ -6578,6 +6590,11 @@ class CredsEntryScreen(ModalScreen[bool]):
     @on(Checkbox.Changed, "#use-split")
     def split_toggled(self, event: Checkbox.Changed) -> None:
         on = event.value
+        self._box_split = on  # the boxes start again from the stored ticks of the new mode (edits in the old mode are dropped)
+        for section in ("agents", "platforms"):
+            for key in self._usage_at_open[section]:
+                for m in USAGE_MODES:
+                    self.query_one("#" + self._usage_box(section, key, m), Checkbox).value = self._shown_usage(section, key, m)
         for w in self.query(".use-work"):
             w.display = on
         for w in self.query(".use-head-home"):
@@ -6585,6 +6602,7 @@ class CredsEntryScreen(ModalScreen[bool]):
 
     def _compose_body(self) -> ComposeResult:
         self._usage_at_open = load_usage()
+        self._box_split = self._usage_at_open["split"]  # the mode the boxes show now
         with Vertical(id="creds-pane-workhome", classes="creds-pane"):
             yield Checkbox("Allow different settings for work and home projects", id="use-split",
                            value=self._usage_at_open["split"])
@@ -6779,7 +6797,7 @@ class CredsEntryScreen(ModalScreen[bool]):
         user did not change keeps its stored value (so split off never rewrites Home or Work). Split off: one box per
         row sets Home and Work to the same value."""
         old = self._usage_at_open
-        split = self.query_one("#use-split", Checkbox).value
+        split = self._box_split
         shown = {"split": split}
         for section in ("agents", "platforms"):
             shown[section] = {}
@@ -10296,6 +10314,9 @@ class MaudeApp(App):
         self._usage = load_usage(self._settings)
         self._custom = load_custom(self._settings)
         path = self._selected_project()
+        if not was_split and split_on(self._usage):  # tags for the projects that have none, now, so Open never asks
+            self._migration = migrate_workhome(lambda: [p["path"] for p in list_projects(self._extra)] + [f for f in plat_outside_projects() if os.path.isdir(f)])
+            self.call_after_refresh(self._maybe_notice)
         if path and was_split != split_on(self._usage):  # the Features column shows or hides Home/Untagged
             self._refresh_table()
             self._select_project(path)
