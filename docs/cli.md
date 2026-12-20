@@ -22,6 +22,15 @@ A project name can use letters, digits, dots, dashes and underscores. Projects a
 
 Maude updates Claude Code about once a week.
 
+## Stop automatic updates
+
+To test a branch, you can stop all automatic updates (the weekly `maude update`, the daily refresh of `maude.py`, the model lists and `MAUDE.md`, and the weekly agent question). Do one of these:
+
+- Create the file `~/.maude-no-update` (`touch ~/.maude-no-update`). Use this one for the sandbox: the TUI starts at login, before `~/.bashrc` runs, so an `export` in `~/.bashrc` does not reach it.
+- Or set `MAUDE_NO_UPDATE=1` in the environment. `MAUDE_NO_UPDATE=0` overrides the file.
+
+No stamp is written while the switch is on, so updates start again when you remove it. Files that are missing are still downloaded. `maude update` and the Update Maude button still run when you start them by hand. `maude help` shows a line when the switch is on.
+
 ## Other commands
 
 | Command | What it does |

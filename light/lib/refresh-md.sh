@@ -28,7 +28,8 @@ refresh_claude_md() {
     local today; today=$(date +%Y-%m-%d)
     local last=""
     [[ -f "$stamp" ]] && last=$(cat "$stamp" 2>/dev/null)
-    if [[ "$last" != "$today" ]]; then
+    # MAUDE_NO_UPDATE / ~/.maude-no-update: keep the cached copy, no download, no stamp.
+    if [[ "$last" != "$today" ]] && ! { declare -F maude_no_update >/dev/null && maude_no_update; }; then
         local tmp; tmp=$(mktemp)
         if curl -fsSL --max-time 10 "$MAUDE_RAW/MAUDE.md" -o "$tmp" 2>/dev/null \
            && _maude_md_looks_valid "$tmp"; then
