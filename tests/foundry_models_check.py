@@ -77,6 +77,15 @@ URL = "http://127.0.0.1:%d/anthropic" % srv.server_port
 maude.FOUNDRY_REQ_TIMEOUT = 3  # a loaded machine must not turn a slow answer into a timeout; the timeout mode sleeps 6 s
 
 
+for body, want in (
+        ('{"error":{"code":"DeploymentNotFound","message":"x"}}', True), ("Model not found", True),
+        ("Deployment not found", True), ("Invalid model parameter", True),
+        ("The model x requires a value; the parameter input is invalid", False),
+        ('{"model":"claude-opus-5-5","error":"policy not found for resource"}', False),
+        ("model x is temporarily not available", False)):
+    check("missing only when clear: " + body[:40], bool(maude._FOUNDRY_MISSING_RE.search(body.lower())) == want)
+
+
 def setup(key="fk", pin=None):
     rc = maude.clauderc_path()
     rc.parent.mkdir(parents=True, exist_ok=True)

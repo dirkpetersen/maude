@@ -662,9 +662,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 # a clear "this deployment/model does not exist or is invalid" in an error body (lower case)
-_FOUNDRY_MISSING_RE = re.compile(r"deploymentnotfound|model_not_found|invalid model|unknown model|"
-                                 r"(model|deployment)\W[^\n]{0,80}(does not exist|not found|is invalid|not available)|"
-                                 r"(does not exist|not found)[^\n]{0,40}(model|deployment)")
+_FOUNDRY_MISSING_RE = re.compile(r"deploymentnotfound|model_not_found|unknown_model|invalid model|unknown model|"
+                                 r"(model|deployment) (not found|does not exist)")
 
 
 def foundry_probe(fam: str, model: str, url: str, key: str, timeout: float | None = None) -> str:
@@ -681,7 +680,7 @@ def foundry_probe(fam: str, model: str, url: str, key: str, timeout: float | Non
             body = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
         host = urllib.parse.urlsplit(target).hostname or ""
         handlers = [_NoRedirect()] + ([urllib.request.ProxyHandler({})] if host in ("localhost", "127.0.0.1", "::1") else [])
-        hdr = {"content-type": "application/json", "api-key": key, "anthropic-version": "2023-06-01"}
+        hdr = {"content-type": "application/json", "api-key": key, "anthropic-version": "2026-10-21"}
         if fam == "CODEX":  # as codex_launch: the key as api-key and as Bearer
             hdr["authorization"] = "Bearer " + key
         req = urllib.request.Request(target, data=json.dumps(body).encode(), method="POST", headers=hdr)
@@ -693,7 +692,7 @@ def foundry_probe(fam: str, model: str, url: str, key: str, timeout: float | Non
         except OSError:
             text = ""
         low = text.lower()
-        if e.code in (400, 404) and (_FOUNDRY_MISSING_RE.search(low) or ("not_found_error" in low and "model" in low)):
+        if e.code in (400, 404) and (_FOUNDRY_MISSING_RE.search(low) or ("not_found_error" in low and "model:" in low)):
             return "no"
         return "unknown"  # only a 200 means deployed; a 400 about something else proves nothing
     except (OSError, ValueError):  # URLError, timeout, bad URL
