@@ -11,6 +11,9 @@ for v in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_FOUNDRY", 
 os.environ["MAUDE_MODELS_REFRESH"] = "0"
 import maude
 
+_ud = maude.usage_defaults
+maude.usage_defaults = lambda: {**_ud(), "split": True}  # these checks run with Home and Work separate (the real default is off)
+
 fails = []
 
 
@@ -767,5 +770,42 @@ _fake("echo '{\"loggedIn\": true}'")
 maude.claude_login_status()
 check("P5: a true answer is cached for the session", maude._LOGIN_OK[0] and maude.creds_gate_precheck() is False)
 maude._LOGIN_OK[0] = False; os.environ.pop("ANTHROPIC_API_KEY", None); (_cl / ".credentials.json.sealed").unlink()
+
+# S: split off (the real default). No tag is made, nothing is asked, --open opens an untagged folder directly.
+maude.save_settings({"usage": {"split": False}, "projects_migrated": 0})
+if maude.usage_share_file():
+    maude.usage_share_file().unlink(missing_ok=True)
+check("S1: split reads off from the saved ticks", maude.load_usage()["split"] is False)
+sf = home / "Maude" / "Projects" / "splitfolder"; sf.mkdir(parents=True, exist_ok=True)
+maude.forget_project(sf)
+maude.clauderc_path().parent.mkdir(parents=True, exist_ok=True)
+maude.clauderc_path().write_text("export CLAUDE_CODE_USE_FOUNDRY='1'\nexport ANTHROPIC_FOUNDRY_BASE_URL='https://f.example/anthropic'\nexport ANTHROPIC_FOUNDRY_API_KEY='fk'\n")
+check("S2: migration with split off tags nothing and is not marked done",
+      maude.migrate_workhome(lambda: [sf]) is None and maude.project_tag(sf) is None and maude.load_settings().get("projects_migrated") != 1)
+opened, real_open, real_app = [], maude.open_project, maude.MaudeApp
+maude.open_project = lambda *a, **k: opened.append((a, k)) or ""
+def _no_tui(*a, **k):
+    raise AssertionError("the TUI must not start")
+maude.MaudeApp = _no_tui
+try:
+    rv = maude.headless_open([str(sf)])
+finally:
+    maude.open_project, maude.MaudeApp = real_open, real_app
+check("S3: --open on an untagged folder opens directly with the default choice",
+      rv == 0 and len(opened) == 1 and opened[0][1].get("tool") == "Claude Code" and opened[0][1].get("provider") == "foundry" and opened[0][1].get("tag") is None, opened)
+check("S4: open_project itself does not ask for a tag",
+      maude.launch_block("Claude Code", "foundry", None, ctx0()) == ("", ""))
+maude.save_project(sf, tag="work")
+check("S5: a stored tag stays and decides nothing while split is off",
+      maude.project_tag(sf) == "work" and maude.eff_tag("work", maude.load_usage()) is None
+      and maude.valid_choice("work", "Claude Code", "anthropic", maude.load_usage(), maude.load_custom()) == ("Claude Code", "anthropic"))
+maude.save_settings({"usage": {"split": True}, "projects_migrated": 1})
+if maude.usage_share_file():
+    maude.usage_share_file().unlink(missing_ok=True)  # headless_open seeded it from the split-off settings
+check("S6: split on again: the stored tag decides again",
+      maude.eff_tag("work", maude.load_usage()) == "work" and maude.project_tag(sf) == "work"
+      and maude.valid_choice("work", "Claude Code", "anthropic", maude.load_usage(), maude.load_custom())[1] != "anthropic",
+      (maude.load_usage()["split"], maude.eff_tag("work", maude.load_usage()), maude.valid_choice("work", "Claude Code", "anthropic", maude.load_usage(), maude.load_custom())))
+maude.clauderc_path().unlink(missing_ok=True)
 
 sys.exit(1 if fails else 0)

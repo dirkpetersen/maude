@@ -95,6 +95,8 @@ try:
     builtins.input = lambda q="": print(q, end="") or "n"
     _oau = maude.offer_agent_update  # its ask=input default is bound at import: give it the same stub unless a check passes its own
     maude.offer_agent_update = lambda *a, **k: _oau(*a, **{"ask": builtins.input, **k})
+    _ud = maude.usage_defaults  # the older checks run with Home and Work separate; the real default is off (see check_split_off)
+    maude.usage_defaults = lambda: {**_ud(), "split": True}
     assert maude.HAS_SANDBOX is True
     if os.name != "nt":                      # Linux: force Windows mode for the checks below
         maude.IS_WIN, maude.mx = True, mx
@@ -853,7 +855,7 @@ try:
             assert [str(b.label) for b in scr.query_one("#creds-tabs").query(Button)] == ["Work/Home", "Keys/Auth", "Custom", "Paste"]
             assert scr.mode == "workhome" and scr.query_one("#creds-pane-workhome").display
             assert len(scr.query("#creds-native-only")) == 0
-            assert len(scr.query("#creds-pane-workhome Checkbox")) == 40
+            assert len(scr.query("#creds-pane-workhome Checkbox")) == 41  # the split switch and 40 ticks
             tick = lambda sec, key, mode: scr.query_one("#" + scr._usage_box(sec, key, mode), Checkbox)
             for sec, rows in (("agents", maude.USAGE_AGENTS), ("platforms", maude.USAGE_PLATFORMS)):
                 assert len(rows) == (9 if sec == "agents" else 11)
@@ -1176,7 +1178,7 @@ try:
                 scr = app.screen
                 await wait_query(pilot, lambda: scr, "#btn-creds-save")
                 await wait_ui_ready(pilot, scr)
-                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 42
+                assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 43
                 byp = scr.query_one("#creds-bypass", Checkbox)
                 assert byp.value is False and "Kiro" not in str(byp.label) and "Claude Code (bypassPermissions)" in str(byp.label)
                 kiro = scr.query_one("#creds-kiro", Checkbox)
@@ -1206,7 +1208,7 @@ try:
         st = maude.load_settings(); st["kiro_allow_all"] = True; maude.save_settings(st)  # and clears the old setting
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             scr = await open_settings(pilot)
-            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 40
+            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 41
             assert not scr.query("#creds-kiro"), "Kiro allow-all is a bypass: not offered natively"
             assert "only in the Maude sandbox" in str(scr.query_one("#creds-kiro-warn").render())
             assert not kf.exists() and maude.load_settings().get("kiro_allow_all") is False
@@ -2299,6 +2301,84 @@ try:
         finally:
             cred.unlink(missing_ok=True); maude.forget_project(proj)
     asyncio.run(check_login_default())
+    async def check_split_off():
+        """Home and Work not separate (the real default): nothing asks, nothing says Home/Work, one tick column."""
+        maude.save_settings({**MARK, "usage": {"split": False}})
+        pj, pu = Path(maude.PROJECTS_DIR) / "splitoff", Path(maude.PROJECTS_DIR) / "splitoff2"
+        pj.mkdir(exist_ok=True); pu.mkdir(exist_ok=True)
+        maude.save_project(pj, tag="home", agent="Claude Code", provider="foundry", model="opus")
+        maude.forget_project(pu)
+        opened = []
+        maude.write_clauderc({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
+                              "ANTHROPIC_FOUNDRY_API_KEY": "kk"})  # the default choice for a project with nothing stored: Foundry
+        maude.creds_gate_precheck = lambda: False
+        async with maude.MaudeApp().run_test(size=(80, 24)) as pilot:
+            app = pilot.app
+            table = await wait_table(pilot, 2)
+            await pilot.pause()
+            assert len(app.screen_stack) == 1, app.screen_stack  # no one-time Home/Work notice
+            cells = [str(table.get_row_at(i)[2]) for i in range(table.row_count) if list(table.rows)[i].value != "__sep__"]
+            assert not any("Home" in c or "Untagged" in c for c in cells), cells
+            # New project: no Home/Work choice, Create is on as soon as the dialog is open
+            app.query_one("#btn-new").press()
+            await wait_until(pilot, lambda: isinstance(app.screen, maude.NewProjectScreen))
+            assert len(app.screen.query("#new-tag")) == 0 and not app.screen.query_one("#btn-create").disabled
+            app.screen.query_one("#btn-cancel").press()
+            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            # t does nothing but say so
+            app._select_project(pj); await pilot.pause()
+            await pilot.press("t"); await pilot.pause()
+            assert len(app.screen_stack) == 1 and maude.project_tag(pj) == "home"
+            assert [e[0] for e in maude.ProjectMenuScreen("x", "home", True, None, False)._entries()] == ["open", "rename", "delete"]
+            # an untagged project opens at once (no Home/Work question)
+            app._launch_project_now = lambda path, fresh=None: opened.append(path)
+            app._select_project(pu); await pilot.pause()
+            app._launch_project(pu)
+            await wait_until(pilot, lambda: opened)
+            assert opened == [pu] and len(app.screen_stack) == 1, (opened, app.screen_stack)
+            assert maude.project_tag(pu) is None
+            # Settings: the switch is the first widget, reachable by Tab and the mouse; one column "Allowed"
+            scr = await open_settings(pilot)
+            sw = scr.query_one("#use-split", Checkbox)
+            assert sw.value is False and scr.focused is sw and scr.can_view_entire(sw), (scr.focused, sw.region)
+            assert str(sw.label) == "Allow different settings for work and home projects"
+            assert [str(l.render()) for l in scr.query(".use-head-home")] == ["Allowed"] * 2
+            assert not any(w.display for w in scr.query(".use-work"))
+            await pilot.press("tab"); await pilot.pause()
+            assert scr.focused is not sw  # Tab moves on to the first tick
+            await pilot.press("shift+tab"); await pilot.pause()
+            assert scr.focused is sw
+            await pilot.click("#use-split"); await pilot.pause()
+            await wait_until(pilot, lambda: sw.value)
+            assert sw.value and all(w.display for w in scr.query(".use-work"))
+            assert [str(l.render()) for l in scr.query(".use-head-home")] == ["Home"] * 2
+            scr.query_one("#btn-creds-save").press()
+            await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+            assert maude.load_usage()["split"] is True
+            assert maude.project_tag(pj) == "home"  # tags are never touched by the switch
+            assert (await wait_until(pilot, lambda: "Home" in "".join(str(table.get_row_at(i)[2]) for i in range(table.row_count))))
+    try:
+        asyncio.run(check_split_off())
+    finally:
+        del maude.creds_gate_precheck
+        rc_file.unlink(missing_ok=True)
+    async def check_split_off_save():
+        """Split off: one tick sets Home and Work; a row nobody touched keeps its two stored values."""
+        maude.save_settings({**MARK, "usage": {"split": False, "agents": {"Kiro CLI": {"home": False, "work": True},
+                                                                         "Codex": {"home": True, "work": False}}}})
+        async with maude.MaudeApp().run_test(size=(120, 40)) as pilot:
+            scr = await open_settings(pilot)
+            tk = lambda k: scr.query_one("#" + scr._usage_box("agents", k, "home"), Checkbox)
+            assert tk("Codex").value and tk("Kiro-CLI".replace("-", " ")).value  # one column = Home or Work ticked
+            tk("Codex").value = False
+            scr.query_one("#btn-creds-save").press()
+            await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
+        u = maude.load_usage()
+        assert u["split"] is False and u["agents"]["Codex"] == {"home": False, "work": False}, u["agents"]["Codex"]
+        assert u["agents"]["Kiro CLI"] == {"home": False, "work": True}, u["agents"]["Kiro CLI"]
+    asyncio.run(check_split_off_save())
+    maude.save_settings(dict(MARK))
+    maude.forget_project(Path(maude.PROJECTS_DIR) / "splitoff")
     print("win_tui_smoke ok")
 finally:
     os.chdir(LIGHT)

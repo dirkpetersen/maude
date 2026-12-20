@@ -2382,11 +2382,12 @@ def save_settings(d: dict) -> bool:
 
 
 def usage_defaults() -> dict:
-    return {section: {key: {"home": key not in USAGE_OFF_BY_DEFAULT[section]
+    """The default ticks per section, plus "split" (Home and Work separate), off."""
+    return {"split": False, **{section: {key: {"home": key not in USAGE_OFF_BY_DEFAULT[section]
                             and (key not in USAGE_WORK_BY_DEFAULT[section] or key in USAGE_HOME_TOO[section]),
                             "work": key not in USAGE_OFF_BY_DEFAULT[section] and key in USAGE_WORK_BY_DEFAULT[section]}
                         for key, _ in rows}
-            for section, rows in (("agents", USAGE_AGENTS), ("platforms", USAGE_PLATFORMS))}
+            for section, rows in (("agents", USAGE_AGENTS), ("platforms", USAGE_PLATFORMS))}}
 
 
 SHARE_DIR = ".maude"
@@ -2488,14 +2489,28 @@ def load_usage(settings: dict | None = None) -> dict:
     saved = _read_share_json(USAGE_SHARE)
     if not isinstance(saved, dict):
         saved = (load_settings() if settings is None else settings).get("usage")
-    for section, rows in usage.items():
+    for section in ("agents", "platforms"):
+        rows = usage[section]
         got = saved.get(section) if isinstance(saved, dict) else None
         for key, modes in rows.items():
             row = got.get(key) if isinstance(got, dict) else None
             for mode in USAGE_MODES:
                 if isinstance(row, dict) and isinstance(row.get(mode), bool):
                     modes[mode] = row[mode]
+    if isinstance(saved, dict) and isinstance(saved.get("split"), bool):  # missing (old files) = off
+        usage["split"] = saved["split"]
     return usage
+
+
+def split_on(usage: dict) -> bool:
+    """True when Home and Work are separate (Settings > Work/Home, off by default). Off: no project is asked, tagged
+    or shown as Home or Work; every launch uses what Home or Work allow together (the stored tags stay untouched)."""
+    return usage.get("split") is True
+
+
+def eff_tag(tag: str | None, usage: dict) -> str | None:
+    """The tag that decides what is allowed: the stored one when split is on, else None (= Home and Work together)."""
+    return tag if split_on(usage) and tag in USAGE_MODES else None
 
 
 def agent_allowed_in(mode: str, agent: str, usage: dict) -> bool:
@@ -2914,6 +2929,7 @@ def provider_block(agent: str, provider: str, tag: str | None, usage: dict, cust
     """"" if the agent may use the provider in the tag, else a short reason. tag None (untagged): allowed when it is
     allowed in Home or in Work. `custom` = load_custom()."""
     provider = norm_provider(agent, provider)
+    tag = eff_tag(tag, usage)
     if provider not in AGENT_PROVIDERS.get(agent, ()):
         return "%s cannot use %s." % (agent, provider)
     need = CUSTOM_FIT.get(agent)
@@ -2955,6 +2971,9 @@ def tick_warning(agent: str, mode: str, usage: dict, custom: dict | None) -> str
 
 
 def tick_warnings(usage: dict, custom: dict | None) -> list:
+    if not split_on(usage):  # one column: no "for Home" or "for Work" in the text, one line per agent
+        return list(dict.fromkeys(w.replace(" for Home", "").replace(" for Work", "") for a in AGENTS
+                                  for m in USAGE_MODES for w in [tick_warning(a, m, usage, custom)] if w))
     return [w for a in AGENTS for m in USAGE_MODES for w in [tick_warning(a, m, usage, custom)] if w]
 
 
@@ -3035,7 +3054,9 @@ def launch_keep(provider: str, tag: str | None, usage: dict, agent: str = "") ->
     agent's own sign-in) and perplexity when the tag allows it. Perplexity reaches the other agents only in the
     sandbox (`pplx` is a tool there); natively only the Perplexity CLI agent gets it."""
     keep = {provider} - {"login"}
-    if tag in USAGE_MODES and platform_allowed_in(tag, "perplexity", usage) and (agent == PPLX_AGENT or not is_native()):
+    tag = eff_tag(tag, usage)  # split off: Perplexity is kept when Home or Work allows it
+    if (platform_allowed_in(tag, "perplexity", usage) if tag in USAGE_MODES else
+            not split_on(usage) and any(platform_allowed_in(m, "perplexity", usage) for m in USAGE_MODES)) and (agent == PPLX_AGENT or not is_native()):
         keep.add("perplexity")
     return keep
 
@@ -3140,7 +3161,7 @@ def default_choice(tag: str | None, usage: dict, custom: dict | None, platform: 
        provider, with its first allowed provider of the Provider column (PROVIDER_IDS order).
     AWS Kiro is skipped outside the sandbox (it cannot run there). Nothing allowed at all: Claude Code with Anthropic,
     as valid_choice leaves it. Never the global last agent. (Anthropic without a key starts with the claude.ai login.)"""
-    if usage == usage_defaults() and "foundry" in allowed_providers(DEFAULT_TOOL, tag, usage, custom):
+    if all(usage.get(k) == v for k, v in usage_defaults().items() if k != "split") and "foundry" in allowed_providers(DEFAULT_TOOL, tag, usage, custom):
         return DEFAULT_TOOL, "foundry"
     sandbox = (platform or current_platform()) == "linux-sandbox"
     for a in AGENTS:
@@ -3787,7 +3808,7 @@ def migrate_workhome(folders, state: dict | None = None) -> dict | None:
     nothing could be saved (retried next start), else {"backend", "tag", "count"}. Never raises."""
     try:
         st = load_settings()
-        if st.get("projects_migrated") == 1:
+        if st.get("projects_migrated") == 1 or not split_on(load_usage(st)):  # split off: no tags are made; it runs when split is turned on
             return None
         folders = folders() if callable(folders) else folders
         cs = state if state is not None else claude_state()
@@ -4127,7 +4148,7 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: s
     `--continue` is retried once without it."""
     provider = norm_provider(tool, provider)
     ctx = launch_context()
-    if tag not in USAGE_MODES:
+    if split_on(ctx["usage"]) and tag not in USAGE_MODES:
         msg, page = "This project is not Home or Work yet. Choose one first.", ""
     else:
         msg, page = launch_block(tool, provider, tag, ctx, model)
@@ -4604,10 +4625,10 @@ def save_tool(name: str) -> None:
         _write_state(TOOL_FILE, name)
 
 
-def feature_cell(feats: str, tag: str | None) -> str:
+def feature_cell(feats: str, tag: str | None, split: bool = True) -> str:
     """Features column text: the project's features plus its tag as one more feature (Work shows nothing, Home shows
     Home, no tag shows Untagged so the user sees it still needs a choice), joined with ", "."""
-    extra = {"home": "Home", "work": ""}.get(tag, "Untagged")
+    extra = {"home": "Home", "work": ""}.get(tag, "Untagged") if split else ""
     return ", ".join(x for x in (feats, extra) if x)
 
 
@@ -6490,7 +6511,7 @@ class CredsEntryScreen(ModalScreen[bool]):
             select.value = self.platform
         self._focus_later(self._FOCUS[mode])
 
-    _FOCUS = {"workhome": "#use-agents-antigravity-home", "paste": "#creds-text", "anthropic": "#creds-anthropic-key",
+    _FOCUS = {"workhome": "#use-split", "paste": "#creds-text", "anthropic": "#creds-anthropic-key",
               "bedrock": "#creds-aws-key", "kiro": "#creds-platform", "foundry": "#creds-foundry-url", "custom": "#creds-oc-url",
               **{p: f"#creds-key-{p}" for p in KEY_ONLY_PLATFORMS}}
 
@@ -6531,22 +6552,42 @@ class CredsEntryScreen(ModalScreen[bool]):
     def _usage_box(section: str, key: str, mode: str) -> str:
         return f"use-{section}-{key.lower().replace(' ', '-')}-{mode}"
 
+    def _shown_usage(self, section: str, key: str, mode: str) -> bool:
+        """What the box shows at open. Split off: one column (the Home box) with the union of Home and Work."""
+        row = self._usage_at_open[section][key]
+        return row[mode] or (not self._usage_at_open["split"] and mode == "home" and row["work"])
+
     def _compose_usage(self, section: str, title: str, rows: tuple) -> ComposeResult:
+        split = self._usage_at_open["split"]
         with Horizontal(classes="use-row"):
             yield Label(title, classes="use-name")
-            for mode in USAGE_MODES:
-                yield Label(mode.title(), classes="use-col")
+            yield Label("Home" if split else "Allowed", classes="use-col use-head-home")
+            work = Label("Work", classes="use-col use-work")
+            work.display = split
+            yield work
         yield Label("─" * 32, classes="use-rule")
         for key, label in rows:
             with Horizontal(classes="use-row"):
                 yield Label(label, classes="use-name")
                 for mode in USAGE_MODES:
-                    yield Checkbox("", id=self._usage_box(section, key, mode), classes="use-col",
-                                   value=self._usage_at_open[section][key][mode])
+                    box = Checkbox("", id=self._usage_box(section, key, mode), classes="use-col" + (" use-work" if mode == "work" else ""),
+                                   value=self._shown_usage(section, key, mode))
+                    box.display = split or mode == "home"
+                    yield box
+
+    @on(Checkbox.Changed, "#use-split")
+    def split_toggled(self, event: Checkbox.Changed) -> None:
+        on = event.value
+        for w in self.query(".use-work"):
+            w.display = on
+        for w in self.query(".use-head-home"):
+            w.update("Home" if on else "Allowed")
 
     def _compose_body(self) -> ComposeResult:
         self._usage_at_open = load_usage()
         with Vertical(id="creds-pane-workhome", classes="creds-pane"):
+            yield Checkbox("Allow different settings for work and home projects", id="use-split",
+                           value=self._usage_at_open["split"])
             with Horizontal(id="use-tables"):  # agents left, platforms right
                 with Vertical(classes="use-table"):
                     yield from self._compose_usage("agents", "AI agent", USAGE_AGENTS)
@@ -6734,11 +6775,24 @@ class CredsEntryScreen(ModalScreen[bool]):
                     raise OSError(f"the {platform} API key: {err}") from None
 
     def _save_usage(self) -> None:
-        """Store the Work/Home ticks, only when they differ from what the screen showed."""
-        shown = {section: {key: {mode: self.query_one("#" + self._usage_box(section, key, mode), Checkbox).value
-                                 for mode in USAGE_MODES} for key in rows}
-                 for section, rows in self._usage_at_open.items()}
-        if shown == self._usage_at_open:
+        """Store the Work/Home ticks and the split switch, only when they differ from what the screen showed. A box the
+        user did not change keeps its stored value (so split off never rewrites Home or Work). Split off: one box per
+        row sets Home and Work to the same value."""
+        old = self._usage_at_open
+        split = self.query_one("#use-split", Checkbox).value
+        shown = {"split": split}
+        for section in ("agents", "platforms"):
+            shown[section] = {}
+            for key in old[section]:
+                got = {m: self.query_one("#" + self._usage_box(section, key, m), Checkbox).value for m in USAGE_MODES}
+                row = dict(old[section][key])
+                for m in USAGE_MODES:
+                    if got[m] != self._shown_usage(section, key, m):
+                        row[m] = got[m]
+                        if not split:
+                            row = {"home": got[m], "work": got[m]}
+                shown[section][key] = row
+        if shown == old:
             return
         s = load_settings()
         s["usage"] = shown
@@ -7202,17 +7256,22 @@ class NewProjectScreen(ModalScreen[Optional[tuple]]):  # not `X | None`: evaluat
     def action_cancel(self) -> None:
         self.dismiss(None)
 
+    def __init__(self, split: bool = True) -> None:
+        super().__init__()
+        self.split = split  # False: no Home/Work choice, Create is on at once
+
     def compose(self) -> ComposeResult:
         with Container(id="new-box"):
             yield Label("New Project", id="new-title")
             yield Label("Spaces are replaced with hyphens automatically.", id="new-sub")
             yield Input(placeholder="project-name", id="new-input")
-            yield Label("Is this project for Home or Work?", id="new-sub2")
-            with RadioSet(id="new-tag"):
-                yield RadioButton("Home")
-                yield RadioButton("Work")
+            if self.split:
+                yield Label("Is this project for Home or Work?", id="new-sub2")
+                with RadioSet(id="new-tag"):
+                    yield RadioButton("Home")
+                    yield RadioButton("Work")
             with Horizontal(id="new-buttons"):
-                yield Button("Create", variant="success", id="btn-create", disabled=True)
+                yield Button("Create", variant="success", id="btn-create", disabled=self.split)
                 yield Button("Cancel", variant="primary", id="btn-cancel")
 
     @on(RadioSet.Changed, "#new-tag")
@@ -7221,14 +7280,14 @@ class NewProjectScreen(ModalScreen[Optional[tuple]]):  # not `X | None`: evaluat
 
     @on(Button.Pressed, "#btn-create")
     def create(self) -> None:
-        idx = self.query_one("#new-tag", RadioSet).pressed_index
-        if idx not in (0, 1):
+        idx = self.query_one("#new-tag", RadioSet).pressed_index if self.split else None
+        if self.split and idx not in (0, 1):
             return
         name, why = valid_project_name(self.query_one("#new-input", Input).value, PROJECTS_DIR)
         if why:
             self.notify(why, severity="error")
         elif name:
-            self.dismiss((name, USAGE_MODES[idx]))
+            self.dismiss((name, USAGE_MODES[idx] if self.split else None))
 
     @on(Button.Pressed, "#btn-cancel")
     def cancel(self) -> None:
@@ -7286,8 +7345,9 @@ class ProjectMenuScreen(ModalScreen[Optional[str]]):
 
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
-    def __init__(self, name: str, tag: str | None, can_rename: bool, pos: tuple | None = None) -> None:
+    def __init__(self, name: str, tag: str | None, can_rename: bool, pos: tuple | None = None, split: bool = True) -> None:
         super().__init__()
+        self.split = split  # False: no Home, Work or Remove flag entries
         self.project_name = name
         self.tag = tag
         self.can_rename = can_rename
@@ -7298,8 +7358,10 @@ class ProjectMenuScreen(ModalScreen[Optional[str]]):
 
     def _entries(self) -> list:
         mark = lambda t: " (now)" if self.tag == t else ""
-        out = [("open", "Open"), ("home", "Home" + mark("home")), ("work", "Work" + mark("work"))]
-        if self.tag:
+        out = [("open", "Open")]
+        if self.split:
+            out += [("home", "Home" + mark("home")), ("work", "Work" + mark("work"))]
+        if self.split and self.tag:
             out.append(("unflag", "Remove Home/Work flag"))
         if self.can_rename:
             out.append(("rename", "Rename\u2026"))
@@ -9611,7 +9673,7 @@ class MaudeApp(App):
     def _maybe_notice(self) -> None:
         """The one-time Home/Work message (marker "workhome_notice" in settings.json), on every platform."""
         st = load_settings()
-        if st.get("workhome_notice") == 1:
+        if st.get("workhome_notice") == 1 or not split_on(self._usage):  # shown when split is first on
             return
         self.push_screen(NoticeScreen(workhome_notice_text(self._migration or st.get("workhome_migration"))))
         st = dict(st)
@@ -9707,7 +9769,8 @@ class MaudeApp(App):
         now = time.time()
         projs = list_projects(self._extra)
         tags = load_projects()
-        feat = lambda q: feature_cell(features(q["github"], q["outside"]), tags.get(_project_key(q["path"]), {}).get("tag"))
+        split = split_on(self._usage)
+        feat = lambda q: feature_cell(features(q["github"], q["outside"]), tags.get(_project_key(q["path"]), {}).get("tag"), split)
         # Windows: one rule row between the no-sandbox and the share group.
         sep_at = next((i for i in range(1, len(projs))
                        if projs[i - 1]["outside"] and not projs[i]["outside"]), None)
@@ -9779,7 +9842,7 @@ class MaudeApp(App):
         path = self._selected_project()
         if not path:
             return
-        self.push_screen(ProjectMenuScreen(path.name, project_tag(path), not self._is_outside(path), pos),
+        self.push_screen(ProjectMenuScreen(path.name, project_tag(path), not self._is_outside(path), pos, split_on(self._usage)),
                          lambda c: self._on_project_menu(path, c))
 
     def _on_project_menu(self, path: Path, choice: str | None) -> None:
@@ -9824,7 +9887,7 @@ class MaudeApp(App):
             self._launch_project(path)
 
     def action_new_project(self) -> None:
-        self.push_screen(NewProjectScreen(), self._on_new_project)
+        self.push_screen(NewProjectScreen(split_on(self._usage)), self._on_new_project)
 
     def action_delete_selected(self) -> None:
         path = self._selected_project()
@@ -9833,7 +9896,9 @@ class MaudeApp(App):
 
     def action_change_tag(self) -> None:
         path = self._selected_project()
-        if path:
+        if path and not split_on(self._usage):
+            self.notify("Home and Work are not separate. Turn it on in Settings > Work/Home.")
+        elif path:
             tag = project_tag(path)
             self.push_screen(HomeWorkScreen(path.name, tag), lambda t: self._set_tag(path, t))
 
@@ -10112,7 +10177,8 @@ class MaudeApp(App):
     def _save_snapped(self, path: Path) -> None:
         """After a tag or tick change the nearest allowed choice is shown: store it, or every Open would say the saved
         choice is not allowed again (clicking the shown provider fires no change event). Only for a tagged project."""
-        if project_tag(path) in USAGE_MODES and getattr(self, "_picked", None) != path:  # an unlaunched pick is never written over the record
+        rec = load_projects().get(_project_key(path), {})
+        if (rec.get("tag") in USAGE_MODES if split_on(self._usage) else rec.get("agent") in AGENTS) and getattr(self, "_picked", None) != path:  # an unlaunched pick is never written over the record
             save_project(path, agent=self._tool, provider=self._provider, model=self._model)
 
     def _save_selection(self) -> None:
@@ -10192,7 +10258,7 @@ class MaudeApp(App):
         pick = pick if pick is not None and _project_key(str(pick)) == _project_key(key) else None
         self._picked = None
         rec = load_projects().get(_project_key(key), {})
-        self._tag = rec.get("tag") if rec.get("tag") in USAGE_MODES else None
+        self._tag = eff_tag(rec.get("tag"), self._usage)
         if pick is not None:  # Settings closed, table rebuilt, a repeated highlight: the pick stays
             was = (self._tool, self._provider)
             a, p = valid_choice(self._tag, was[0], was[1], self._usage, self._custom, prefer=self._hint)
@@ -10219,16 +10285,20 @@ class MaudeApp(App):
 
     def _notify_snap(self, was: tuple, now: tuple) -> None:
         self.notify("%s with %s is not allowed for %s: showing %s with %s. Check it and press Open."
-                    % (agent_display(was[0]), PROVIDER_LABELS.get(was[1], was[1]), (self._tag or "").capitalize(),
+                    % (agent_display(was[0]), PROVIDER_LABELS.get(was[1], was[1]), self._tag.capitalize() if self._tag else "this project",
                        agent_display(now[0]), PROVIDER_LABELS.get(now[1], now[1])), severity="warning", timeout=10)
 
     def apply_policy(self) -> None:
         """Public: re-read the Work/Home ticks and the Custom endpoint (Settings changed them) and show the
         highlighted project's choice again."""
         self._settings = load_settings()
+        was_split = split_on(self._usage)
         self._usage = load_usage(self._settings)
         self._custom = load_custom(self._settings)
         path = self._selected_project()
+        if path and was_split != split_on(self._usage):  # the Features column shows or hides Home/Untagged
+            self._refresh_table()
+            self._select_project(path)
         if path:
             self._apply_project(str(path), notify_snap=True)
             self._save_snapped(path)
@@ -10305,15 +10375,15 @@ class MaudeApp(App):
         # skip `claude --continue` — otherwise it errors ("No conversation to
         # continue"), flashes on screen, and only then falls back to a fresh
         # launch.
-        tag = project_tag(path)
-        if tag is None:  # untagged: ask Home or Work first (Cancel: do not open, ask again next time)
+        tag = eff_tag(project_tag(path), self._usage)
+        if tag is None and split_on(self._usage):  # untagged: ask Home or Work first (Cancel: do not open, ask again next time)
             self.push_screen(HomeWorkScreen(path.name), lambda t: self._after_tag(path, fresh, t))
             return
         # Pickers changed by the user for this project: launch what is shown (launch_block still checks it).
         # Otherwise show the stored record again; a stored choice that is not allowed is never launched silently.
         if getattr(self, "_picked", None) != path and self._apply_project(str(path)):
             self.notify("The saved choice is not allowed for %s any more. Check the agent and provider and press Open."
-                        % tag.capitalize(), severity="warning", timeout=10)
+                        % (tag.capitalize() if tag else "this project"), severity="warning", timeout=10)
             self._save_snapped(path)  # so the next Open launches the shown choice, as the message says
             return
         ctx = launch_context()
@@ -10408,7 +10478,7 @@ class MaudeApp(App):
     def _run_project(self, path: Path, fresh: bool, update_answer: bool | None) -> None:
         with self.suspend():
             page = open_project(path, self._model, fresh=fresh, tool=self._tool, provider=self._provider,
-                                tag=project_tag(path), update_answer=update_answer)
+                                tag=eff_tag(project_tag(path), self._usage), update_answer=update_answer)
         if page:  # refused (Work/Home or a missing key): Settings on the page that fixes it
             self.push_screen(CredsEntryScreen(page, path), lambda _s: self.apply_policy())
         # Auto-clear the checkbox after use — fresh-context is a one-shot
@@ -10480,7 +10550,7 @@ class MaudeApp(App):
             return
         self._picked = None  # a new project never inherits a pick (a deleted folder of the same name)
         a, p = default_choice(tag, self._usage, self._custom)  # a new project has no choice yet
-        save_project(path, tag=tag, agent=a, provider=p,
+        save_project(path, tag=tag, agent=a, provider=p,  # tag None (split off): save_project leaves the tag alone
                      model=resolve_model(a, recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
         self._refresh_table()
         self._select_project(path)
@@ -10555,16 +10625,17 @@ def headless_open(args: list[str]) -> int:
     seed_share(load_settings())
     migrate_workhome(lambda: [p["path"] for p in list_projects()] + [f for f in plat_outside_projects() if os.path.isdir(f)])
     rec = load_projects().get(_project_key(folder), {})
-    tag = rec.get("tag")
     usage, custom = load_usage(), load_custom()
+    split = split_on(usage)
+    tag = eff_tag(rec.get("tag"), usage)
     tool = rec.get("agent") if rec.get("agent") in AGENTS else DEFAULT_TOOL
     tool = tool if tool in AGENTS else DEFAULT_TOOL
     provider = norm_provider(tool, rec.get("provider") or "login")
-    if rec.get("agent") not in AGENTS and tag in USAGE_MODES:  # tagged, no stored choice: the first viable one
+    if rec.get("agent") not in AGENTS and (tag in USAGE_MODES or not split):  # tagged (or split off), no stored choice: the first viable one
         tool, provider = default_choice(tag, usage, custom)
     saved = rec.get("model") or recall_model(tool) or default_model(tool)
     model = model if (model and tool == DEFAULT_TOOL and model_ok(tool, model)) else saved
-    if tag not in USAGE_MODES or valid_choice(tag, tool, provider, usage, custom) != (tool, provider) \
+    if (split and tag not in USAGE_MODES) or valid_choice(tag, tool, provider, usage, custom) != (tool, provider) \
             or launch_block(tool, provider, tag, launch_context(), model)[0]:  # not allowed, or no key/login yet: the TUI explains
         MaudeApp(select=str(folder)).run()
         return 0

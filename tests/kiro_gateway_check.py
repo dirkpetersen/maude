@@ -14,6 +14,9 @@ for v in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_FOUNDRY", 
 os.environ["MAUDE_MODELS_REFRESH"] = "0"
 import maude
 
+_ud = maude.usage_defaults
+maude.usage_defaults = lambda: {**_ud(), "split": True}  # these checks run with Home and Work separate (the real default is off)
+
 fails = []
 
 

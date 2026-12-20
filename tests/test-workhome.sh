@@ -16,7 +16,7 @@ mkdir -p "$d/home" "$d/proj/a" "$d/proj/b"
 py() { HOME="$d/home" python3 -I "${SCRIPT_DIR}/maude-extract.py" "$MAUDE_PY" "$1"; }
 
 # Shared set-up: default ticks, plus custom endpoint dicts of both types.
-PRE='U = usage_defaults(); CA = {"type": "anthropic"}; CO = {"type": "openai"}
+PRE='U = {**usage_defaults(), "split": True}; CA = {"type": "anthropic"}; CO = {"type": "openai"}
 def prov(agent, tag, c=CA, u=None):
     return ",".join(allowed_providers(agent, tag, u or U, c))
 '
@@ -35,7 +35,7 @@ prov('$a', $tag)")"
 done
 
 assert_eq "Codex in Work (agent ticked): Bedrock and Foundry, not OpenAI" "bedrock,foundry" "$(py "$PRE
-U2 = usage_defaults(); U2['agents']['Codex']['work'] = True
+U2 = {**usage_defaults(), 'split': True}; U2['agents']['Codex']['work'] = True
 prov('Codex', 'work', CA, U2)")"
 assert_eq "Codex Bedrock/Foundry need their platform tick" "AWS Bedrock is not allowed for Home.|Azure Foundry is not allowed for Home." "$(py "$PRE
 '|'.join(provider_block('Codex', p, 'home', U, CA).replace('bedrock', 'AWS Bedrock').replace('foundry', 'Azure Foundry') for p in ('bedrock', 'foundry'))")"
@@ -210,31 +210,31 @@ assert_eq "migrate: unknown backend leaves projects untagged" "{'a': {}, 'b': {'
 assert_eq "migrate returns a new dict" "{}" "$(py "p = {'a': {}}; migrate_tags(p, 'foundry'); p['a']")"
 
 # ── Perplexity CLI: only the perplexity platform, Work only by default ──
-assert_eq "Perplexity CLI: default ticks Work only" "(False, True)" "$(py "U = usage_defaults(); (U['agents']['Perplexity CLI']['home'], U['agents']['Perplexity CLI']['work'])")"
+assert_eq "Perplexity CLI: default ticks Work only" "(False, True)" "$(py "U = {**usage_defaults(), 'split': True}; (U['agents']['Perplexity CLI']['home'], U['agents']['Perplexity CLI']['work'])")"
 assert_eq "Perplexity CLI: provider list is perplexity only" "('perplexity',)" "$(py "AGENT_PROVIDERS['Perplexity CLI']")"
 assert_eq "Perplexity CLI: default ticks allow it in Work only (agent and platform are Work only)" "perplexity|" "$(py "$PRE
 prov('Perplexity CLI', 'work') + '|' + prov('Perplexity CLI', 'home')")"
 assert_eq "Perplexity CLI: Work is refused when the platform is unticked for Work" "" "$(py "$PRE
-U2 = usage_defaults(); U2['platforms']['perplexity']['work'] = False
+U2 = {**usage_defaults(), 'split': True}; U2['platforms']['perplexity']['work'] = False
 prov('Perplexity CLI', 'work', CA, U2)")"
 assert_eq "Perplexity CLI: Home needs both ticks" "perplexity" "$(py "$PRE
-U2 = usage_defaults(); U2['platforms']['perplexity']['home'] = True; U2['agents']['Perplexity CLI']['home'] = True
+U2 = {**usage_defaults(), 'split': True}; U2['platforms']['perplexity']['home'] = True; U2['agents']['Perplexity CLI']['home'] = True
 prov('Perplexity CLI', 'home', CA, U2)")"
 assert_eq "Perplexity CLI: block reason names the platform" "perplexity is not allowed for Work." "$(py "$PRE
-U2 = usage_defaults(); U2['platforms']['perplexity']['work'] = False
+U2 = {**usage_defaults(), 'split': True}; U2['platforms']['perplexity']['work'] = False
 provider_block('Perplexity CLI', 'perplexity', 'work', U2, CA)")"
 
 # ── tick warnings (Settings Save, agent tooltip) ──
 assert_eq "default ticks give no tick warning" "0" "$(py "$PRE
 len(tick_warnings(U, CA)) + len(tick_warnings(U, CO)) + len(tick_warnings(U, None))")"
 assert_eq "Codex Work on, OpenAI Work off: one warning" "Codex is ticked for Work, but none of its platforms are: tick AWS Bedrock, Azure Foundry, OpenAI or Custom for Work." "$(py "$PRE
-U2 = usage_defaults(); U2['agents']['Codex']['work'] = True; U2['platforms']['bedrock']['work'] = U2['platforms']['foundry']['work'] = False
+U2 = {**usage_defaults(), 'split': True}; U2['agents']['Codex']['work'] = True; U2['platforms']['bedrock']['work'] = U2['platforms']['foundry']['work'] = False
 '|'.join(tick_warnings(U2, CO))")"
 assert_eq "Codex warning leaves out Custom of the wrong type" "Codex is ticked for Work, but none of its platforms are: tick AWS Bedrock, Azure Foundry or OpenAI for Work." "$(py "$PRE
-U2 = usage_defaults(); U2['agents']['Codex']['work'] = True; U2['platforms']['bedrock']['work'] = U2['platforms']['foundry']['work'] = False
+U2 = {**usage_defaults(), 'split': True}; U2['agents']['Codex']['work'] = True; U2['platforms']['bedrock']['work'] = U2['platforms']['foundry']['work'] = False
 '|'.join(tick_warnings(U2, CA))")"
 assert_eq "OpenAI Work on: no warning" "0" "$(py "$PRE
-U2 = usage_defaults(); U2['agents']['Codex']['work'] = True; U2['platforms']['openai']['work'] = True
+U2 = {**usage_defaults(), 'split': True}; U2['agents']['Codex']['work'] = True; U2['platforms']['openai']['work'] = True
 len(tick_warnings(U2, CA))")"
 
 # ── shared Work/Home ticks: <share>/.maude/usage.json (fake HOME, fake ~/Maude, never a key) ──
@@ -371,5 +371,37 @@ rm -f "$TG"; unseed
 printf '{"version": 1, "projects": {"%s": {"tag": "home"}}}\n' "$P/p3" > "$d/home/.maude/project-tags.json"
 py "seed_tags_share()" > /dev/null
 assert_eq "file missing, local tags: the file is created" '{"p3": "home"}' "$(tagsrc)"
+
+# ── split off (the default): Home and Work are not separate ──
+OFF='UO = usage_defaults(); UO["split"] = False; UO["agents"]["Codex"]["work"] = True; UO["platforms"]["perplexity"]["home"] = False;'
+assert_eq "split is off by default" "False" "$(py "usage_defaults()['split']")"
+assert_eq "no usage file: split off" "False" "$(py "load_usage()['split']")"
+assert_eq "old usage file without split: off" "False" "$(py "write_usage_share({'agents': {'Codex': {'home': True, 'work': True}}}); load_usage()['split']")"
+assert_eq "split saved in usage.json is read back" "True" "$(py "u = usage_defaults(); u['split'] = True; write_usage_share(u); load_usage()['split']")"
+assert_eq "split is saved with the ticks" "True" "$(py "json.load(open(usage_share_file()))['split']")"
+assert_eq "a non-bool split is off" "False" "$(py "write_usage_share({'split': 'yes'}); load_usage()['split']")"
+assert_eq "eff_tag: off ignores the tag, on keeps it" "None|work|None" "$(py "$PRE
+str(eff_tag('work', {'split': False})) + '|' + str(eff_tag('work', U)) + '|' + str(eff_tag(None, U))")"
+assert_eq "off: Home tag allows what Work allows too (the union)" "$(py "$PRE
+prov('Claude Code', None)")" "$(py "$PRE
+UO = dict(U, split=False); prov('Claude Code', 'home', CA, UO) + '|'" | tr -d '|')"
+assert_eq "off: Kiro CLI (Work only) is allowed whatever the tag" "login|login" "$(py "$PRE
+UO = dict(U, split=False); prov('Kiro CLI', 'home', CA, UO) + '|' + prov('Kiro CLI', 'work', CA, UO)")"
+assert_eq "off: allowed_agents is the same for every tag" "True" "$(py "$PRE
+UO = dict(U, split=False); allowed_agents('home', UO, CA) == allowed_agents('work', UO, CA) == allowed_agents(None, U, CA)")"
+assert_eq "off: default choice is the untagged one (Claude Code + Foundry)" "('Claude Code', 'foundry')|('Claude Code', 'foundry')" "$(py "$PRE
+UO = dict(U, split=False); str(default_choice('home', UO, CA, 'linux-sandbox')) + '|' + str(default_choice(None, UO, CA, 'linux-sandbox'))")"
+assert_eq "on: Home still gets Anthropic" "('Claude Code', 'anthropic')" "$(py "$PRE
+str(default_choice('home', U, CA, 'linux-sandbox'))")"
+assert_eq "off: valid_choice for a Work choice in a Home project stays" "('Claude Code', 'foundry')" "$(py "$PRE
+UO = dict(U, split=False); str(valid_choice('home', 'Claude Code', 'foundry', UO, CA))")"
+assert_eq "off: Perplexity key kept when Home or Work allows it" "True|False" "$(py "$PRE
+UO = dict(U, split=False); str('perplexity' in launch_keep('xai', 'home', UO, '')) + '|' + str('perplexity' in launch_keep('xai', None, U, ''))")"
+assert_eq "off: no Perplexity key when neither allows it" "False" "$(py "$PRE
+UO = dict(U, split=False); UO['platforms']['perplexity'] = {'home': False, 'work': False}; str('perplexity' in launch_keep('xai', 'work', UO, ''))")"
+assert_eq "feature_cell: split off shows no Home or Untagged" "GitHub|GitHub|GitHub, Home" "$(py "feature_cell('GitHub', None, False) + '|' + feature_cell('GitHub', 'home', False) + '|' + feature_cell('GitHub', 'home')")"
+assert_eq "tick_warnings off: no 'for Home' text" "True" "$(py "$PRE
+UO = dict(U, split=False); UO['platforms']['xai'] = {'home': False, 'work': False}; UO['agents']['Grok CLI'] = {'home': True, 'work': False}; w = tick_warnings(UO, CA); str(len(w) > 0 and not any('Home' in x or 'Work' in x for x in w))")"
+assert_eq "toggling split never touches the tags" "work|home" "$(py "save_project('$P/p1', tag='work'); save_project('$P/p2', tag='home'); u = usage_defaults(); u['split'] = True; write_usage_share(u); u['split'] = False; write_usage_share(u); u['split'] = True; write_usage_share(u); project_tag('$P/p1') + '|' + project_tag('$P/p2')")"
 
 suite_summary

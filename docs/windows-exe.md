@@ -106,7 +106,7 @@ The Windows TUI shows two groups of projects. The red logo tells you that you ar
 
 Each group is sorted by last change, newest first. Last change = the newest modification time of the folder and its direct children (no deep scan, `.git` is skipped). A folder that no longer exists is hidden, but its registry value stays. If two projects have the same folder name, the list shows `name (parent folder)`.
 
-The Home/Work tag of a project in the share is the same in `maude.exe` and in the sandbox: both use `.maude/tags.json` in the share. The agent, provider and model are kept per side (`~/.maude/project-tags.json`). The third column is "Features". It lists `GitHub` (the project has a GitHub remote), `No Sandbox` (outside-sandbox project) and the Home/Work tag (`Home` for Home, nothing for Work, `Untagged` when not chosen yet), joined with `, `. In the sandbox `No Sandbox` never appears.
+Home and Work are separate only when the Settings switch "Allow different settings for work and home projects" is on (off by default, saved in `.maude/usage.json` as `split`); while it is off, `maude.exe` and the Explorer menu open every folder directly with its stored or default choice. The Home/Work tag of a project in the share is the same in `maude.exe` and in the sandbox: both use `.maude/tags.json` in the share. The agent, provider and model are kept per side (`~/.maude/project-tags.json`). The third column is "Features". It lists `GitHub` (the project has a GitHub remote), `No Sandbox` (outside-sandbox project) and the Home/Work tag (`Home` for Home, nothing for Work, `Untagged` when not chosen yet), joined with `, `. In the sandbox `No Sandbox` never appears.
 
 Registry (current user, REG_SZ values):
 
