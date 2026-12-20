@@ -3993,6 +3993,9 @@ def _open_claude(path: Path, model: str, fresh: bool, provider: str, tag: str | 
         if effective_provider(DEFAULT_TOOL, provider, ctx) == "anthropic" and ctx.get("claude_login"):  # Claude Code warns too
             print("Using the Anthropic API key from %s, not your Claude login." % (
                 "Maude's Settings" if claude_key(ctx) else "clauderc"))
+        elif provider == "anthropic" and ctx["environ"].get("ANTHROPIC_API_KEY") and "ANTHROPIC_API_KEY" not in env:
+            print("ANTHROPIC_API_KEY from your shell is not used, Claude Code starts with its own login. "
+                  "To use the key, save it in Settings > Keys/Auth > Anthropic.")
         own = env.get("ANTHROPIC_API_KEY")  # pre-approve only keys Maude itself supplies, never one from the shell
         if own and (own == _DUMMY_API_KEY or (provider == "anthropic" and own == claude_key(ctx))):
             seed_claude_json({"ANTHROPIC_API_KEY": own})
@@ -9861,11 +9864,13 @@ class MaudeApp(App):
                 except Exception:
                     status = None
                 self.call_from_thread(self._web_login_checked, status)
+            btn.disabled = True  # a second click during the check must not start a second kanna
             self.run_worker(ask, thread=True)
             return
         self._start_kanna()
 
     def _web_login_checked(self, status) -> None:
+        self.query_one("#btn-web", Button).disabled = False
         if status is False:
             self.push_screen(CredsEntryScreen("anthropic"), self._on_creds_for_web)
         else:
