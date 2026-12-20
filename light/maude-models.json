@@ -8,6 +8,7 @@
       {"label": "haiku", "id": "haiku"}
     ]},
     "Codex": {"models": [
+      {"label": "6.3 astra", "id": "gpt-6.3-astra"},
       {"label": "6.2 astra", "id": "gpt-6.2-astra"},
       {"label": "6.2 sol", "id": "gpt-6.2-sol"},
       {"label": "6.1 sol", "id": "gpt-6.1-sol"},
@@ -23,6 +24,7 @@
           {"label": "5.6 sol", "id": "global.openai.gpt-5.6-sol"}
         ],
         "foundry": [
+          {"label": "6.3 astra", "id": "gpt-6.3-astra"},
           {"label": "6.2 astra", "id": "gpt-6.2-astra"},
           {"label": "6.2 sol", "id": "gpt-6.2-sol"},
           {"label": "6.1 terra", "id": "gpt-6.1-terra"},
@@ -30,6 +32,7 @@
           {"label": "6 luna", "id": "gpt-6-luna"}
         ],
         "openai": [
+          {"label": "6.3 astra", "id": "gpt-6.3-astra"},
           {"label": "6.2 astra", "id": "gpt-6.2-astra"},
           {"label": "6.2 sol", "id": "gpt-6.2-sol"},
           {"label": "6.1 terra", "id": "gpt-6.1-terra"},
@@ -85,6 +88,7 @@
           {"label": "haiku", "id": "claude-haiku-5-5"}
         ],
         "openai": [
+          {"label": "6.3 astra", "id": "gpt-6.3-astra"},
           {"label": "6.2 astra", "id": "gpt-6.2-astra"},
           {"label": "6.2 sol", "id": "gpt-6.2-sol"},
           {"label": "6.1 terra", "id": "gpt-6.1-terra"},
@@ -133,6 +137,7 @@
           {"label": "haiku", "id": "claude-haiku-5-5"}
         ],
         "openai": [
+          {"label": "6.3 astra", "id": "gpt-6.3-astra"},
           {"label": "6.2 astra", "id": "gpt-6.2-astra"},
           {"label": "6.2 sol", "id": "gpt-6.2-sol"},
           {"label": "6.1 terra", "id": "gpt-6.1-terra"},

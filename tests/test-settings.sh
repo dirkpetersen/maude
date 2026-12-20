@@ -18,7 +18,7 @@ trap 'rm -rf "$d"' EXIT
 mkdir -p "$d/home"
 
 cat > "$d/run.py" <<'PY'
-import ast, json, os, re, shutil, subprocess, sys, tempfile, time, types, urllib.parse
+import ast, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, types, urllib.parse
 from pathlib import Path
 
 src = open(sys.argv[1], encoding="utf-8").read()
@@ -35,14 +35,14 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "merge_opencode_config", "remove_opencode_custom", "KEY_AGENTS",
         "OPENCODE_PREV_MODEL_SETTING", "replace_retry", "bedrock_parked_state", "has_backend_selector",
         "claude_env_from", "plat_claude_env", "plat_tool_env", "claude_backend", "claude_env_extra", "claude_state",
-        "claude_model_ids", "apply_env", "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV",
+        "claude_model_ids", "FOUNDRY_VERSIONS", "FOUNDRY_ONE_M", "FOUNDRY_FILE", "foundry_older_on", "foundry_file_read", "foundry_bind", "foundry_ids", "foundry_id", "foundry_fallbacks", "apply_env", "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV",
         "claude_bypass_on", "have_claude_login", "plat_real_claude",
         "drop_parked_key_dup", "_PARKED_ENV_VARS", "_AMBIENT_ENV_VAR", "_load_ambient_snapshot", "_AMBIENT_AT_START", "parked_env_to_drop", "_DUMMY_API_KEY", "_BEDROCK_PROFILE_RE", "AWS_CONFIG_PATH", "credentials_configured", "NATIVE_CRED_ENV",
         "AGENTS", "USAGE_MODES", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "USAGE_HOME_TOO", "USAGE_OFF_BY_DEFAULT", "usage_defaults", "load_usage", "usage_share_file", "USAGE_SHARE", "SHARE_DIR", "_share_dir_linked", "_read_share_json",
         "agent_allowed_in", "platform_allowed_in", "CUSTOM_TYPES", "load_custom"}
 
 def load(platform, login=False):
-    ns = {"os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time,
+    ns = {"hashlib": hashlib, "os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "time": time,
           "tempfile": tempfile, "urllib": urllib, "Path": Path, "sys": types.SimpleNamespace(platform=platform)}
     for n in tree.body:
         names = {t.id for t in getattr(n, "targets", []) if isinstance(t, ast.Name)} | {getattr(n, "name", "")}
@@ -74,10 +74,10 @@ def reset():
 
 # ── settings.json ──
 ns = load("win32")
-check("settings.default", ns["load_settings"]() == {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False}, ns["load_settings"]())
+check("settings.default", ns["load_settings"]() == {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False, "foundry_older_models": True}, ns["load_settings"]())
 s = ns["load_settings"](); s["native_only_approved"] = False; s["x"] = 1
 check("settings.save", ns["save_settings"](s) is True)
-check("settings.roundtrip", ns["load_settings"]() == {"native_only_approved": False, "claude_bypass": False, "kiro_allow_all": False, "x": 1}, ns["load_settings"]())
+check("settings.roundtrip", ns["load_settings"]() == {"native_only_approved": False, "claude_bypass": False, "kiro_allow_all": False, "foundry_older_models": True, "x": 1}, ns["load_settings"]())
 check("settings.mode0600", mode(sj) == "0o600", mode(sj))
 reset()
 
@@ -152,7 +152,7 @@ rc.unlink()
 check("lin.gate.flag_off_not_counted", ns["credentials_configured"]() is False)
 sj.parent.mkdir(parents=True, exist_ok=True); sj.write_text("[" * 200000 + "]" * 200000)
 ns = load("win32")
-check("settings.deep_json_defaults", ns["load_settings"]() == {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False})
+check("settings.deep_json_defaults", ns["load_settings"]() == {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False, "foundry_older_models": True})
 reset()
 # _write_private is atomic: 0600 even over a wider file, no temp left, a symlinked target is written through
 ns = load("win32")

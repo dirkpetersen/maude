@@ -60,11 +60,11 @@ assert_eq "unknown agent in user file ignored" "[('auto', 'auto')]" "$(py 'agent
 printf '{ not json' > "$d/home/.maude/models.json"
 assert_eq "corrupt user file -> default file still used" "['auto', 'x1']" "$(py '[l for l,_ in agent_models("Codex")]')"
 printf '{ not json' > "$d/home/.maude/models-default.json"
-assert_eq "corrupt default file -> embedded" "['auto', '6.2 astra', '6.2 sol', '6.1 sol', '6.1 terra', '6 luna']" "$(py '[l for l,_ in agent_models("Codex")]')"
+assert_eq "corrupt default file -> embedded" "['auto', '6.3 astra', '6.2 astra', '6.2 sol', '6.1 sol', '6.1 terra', '6 luna']" "$(py '[l for l,_ in agent_models("Codex")]')"
 printf '[1,2,3]' > "$d/home/.maude/models.json"
-assert_eq "wrong-schema user file ignored" "True" "$(py 'load_models_config() == load_models_config()  and len(agent_models("Codex")) == 6')"
+assert_eq "wrong-schema user file ignored" "True" "$(py 'load_models_config() == load_models_config()  and len(agent_models("Codex")) == 7')"
 printf '\377\376\377' > "$d/home/.maude/models.json"
-assert_eq "undecodable user file ignored" "6" "$(py 'len(agent_models("Codex"))')"
+assert_eq "undecodable user file ignored" "7" "$(py 'len(agent_models("Codex"))')"
 cat > "$d/home/.maude/models.json" <<'JSON'
 {"agents":{"Codex":{"models":[{"label":"bad id","id":"a b"},{"label":"","id":"ok"},{"label":"-x","id":"--evil"}]}}}
 JSON
@@ -73,7 +73,7 @@ cat > "$d/home/.maude/models.json" <<'JSON'
 {"agents":{"Kiro CLI":{"models":[]}}}
 JSON
 assert_eq "user models [] means auto only" "[('auto', 'auto')]" "$(py 'agent_models("Kiro CLI")')"
-assert_eq "...and other agents are untouched" "(6, 5)" "$(py '(len(agent_models("Codex")), len(agent_models("Claude Code")))')"
+assert_eq "...and other agents are untouched" "(7, 5)" "$(py '(len(agent_models("Codex")), len(agent_models("Claude Code")))')"
 cat > "$d/home/.maude/models.json" <<'JSON'
 {"agents":{"Claude Code":{"models":[{"label":"upd","id":"update"},{"label":"def","id":"default"},{"label":"ok","id":"opus"},{"label":"full","id":"claude-opus-5-5"},{"label":"gpt","id":"gpt-6.2-sol"}]}}}
 JSON
@@ -91,9 +91,9 @@ assert_eq "label non-str rejected" "" "$(py '_clean_label(5)')"
 cat > "$d/home/.maude/models.json" <<'JSON'
 {"version":2,"agents":{"Codex":{"models":[{"label":"v2","id":"v2"}]}}}
 JSON
-assert_eq "unknown major version in user file ignored" "6" "$(py 'len(agent_models("Codex"))')"
+assert_eq "unknown major version in user file ignored" "7" "$(py 'len(agent_models("Codex"))')"
 printf '{"version":"1","agents":{"Codex":{"models":[{"label":"v","id":"v"}]}}}' > "$d/home/.maude/models.json"
-assert_eq "non-int version ignored" "6" "$(py 'len(agent_models("Codex"))')"
+assert_eq "non-int version ignored" "7" "$(py 'len(agent_models("Codex"))')"
 printf '{"agents":{"Codex":{"models":[{"label":"nov","id":"nov"}]}}}' > "$d/home/.maude/models.json"
 assert_eq "missing version is fine" "['auto', 'nov']" "$(py '[i for _,i in agent_models("Codex")]')"
 rm -f "$d/home/.maude/models.json"
@@ -159,27 +159,27 @@ assert_eq "refresh url is next to maude.py"  "https://raw.githubusercontent.com/
 
 # ── settings.json ─────────────────────────────────────────────────────────────
 reset
-assert_eq "no file -> native_only_approved True" "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False}" "$(py 'load_settings()')"
+assert_eq "no file -> native_only_approved True" "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False, 'foundry_older_models': True}" "$(py 'load_settings()')"
 assert_eq "save returns True"                "True" "$(py 'save_settings({"native_only_approved": False})')"
-assert_eq "round trip"                       "{'native_only_approved': False, 'claude_bypass': False, 'kiro_allow_all': False}" "$(py 'load_settings()')"
+assert_eq "round trip"                       "{'native_only_approved': False, 'claude_bypass': False, 'kiro_allow_all': False, 'foundry_older_models': True}" "$(py 'load_settings()')"
 assert_eq "file mode 0600"                   "600" "$(stat -c %a "$d/home/.maude/settings.json")"
 assert_eq "no temp files left"               "0"   "$(ls -A "$d/home/.maude" | grep -c '^\.settings-' || true)"
 assert_eq "state dir private"                "700" "$(stat -c %a "$d/home/.maude")"
-assert_eq "overwrite is atomic + keeps unknown keys" "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False, 'x': 1}" "$(py 'save_settings({"native_only_approved": True, "x": 1}) and load_settings()')"
+assert_eq "overwrite is atomic + keeps unknown keys" "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False, 'foundry_older_models': True, 'x': 1}" "$(py 'save_settings({"native_only_approved": True, "x": 1}) and load_settings()')"
 printf '{ broken' > "$d/home/.maude/settings.json"
-assert_eq "corrupt -> defaults"              "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False}" "$(py 'load_settings()')"
+assert_eq "corrupt -> defaults"              "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False, 'foundry_older_models': True}" "$(py 'load_settings()')"
 assert_eq "load does not touch a corrupt file" "{ broken" "$(cat "$d/home/.maude/settings.json")"
 assert_eq "load made no .bak"                "no" "$([[ -e "$d/home/.maude/settings.json.bak" ]] && echo yes || echo no)"
-assert_eq "save after corruption works"      "{'native_only_approved': False, 'claude_bypass': False, 'kiro_allow_all': False}" "$(py 'save_settings({"native_only_approved": False}) and load_settings()')"
+assert_eq "save after corruption works"      "{'native_only_approved': False, 'claude_bypass': False, 'kiro_allow_all': False, 'foundry_older_models': True}" "$(py 'save_settings({"native_only_approved": False}) and load_settings()')"
 assert_eq "save kept the corrupt file as .bak" "{ broken" "$(cat "$d/home/.maude/settings.json.bak")"
 printf '[1,2]' > "$d/home/.maude/settings.json"
-assert_eq "non-object -> defaults"           "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False}" "$(py 'load_settings()')"
+assert_eq "non-object -> defaults"           "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False, 'foundry_older_models': True}" "$(py 'load_settings()')"
 assert_eq "...file untouched"                "[1,2]" "$(cat "$d/home/.maude/settings.json")"
 printf '{"native_only_approved": "no"}' > "$d/home/.maude/settings.json"
-assert_eq "wrong type -> default"            "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False}" "$(py 'load_settings()')"
+assert_eq "wrong type -> default"            "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False, 'foundry_older_models': True}" "$(py 'load_settings()')"
 printf '\377\376\377' > "$d/home/.maude/settings.json"
-assert_eq "undecodable -> defaults"          "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False}" "$(py 'load_settings()')"
-assert_eq "a valid file is not backed up"    "{'native_only_approved': False, 'claude_bypass': False, 'kiro_allow_all': False}" "$(rm -f "$d/home/.maude/settings.json.bak"; py 'save_settings({"native_only_approved": False}) and save_settings({"native_only_approved": False}) and load_settings()')"
+assert_eq "undecodable -> defaults"          "{'native_only_approved': True, 'claude_bypass': False, 'kiro_allow_all': False, 'foundry_older_models': True}" "$(py 'load_settings()')"
+assert_eq "a valid file is not backed up"    "{'native_only_approved': False, 'claude_bypass': False, 'kiro_allow_all': False, 'foundry_older_models': True}" "$(rm -f "$d/home/.maude/settings.json.bak"; py 'save_settings({"native_only_approved": False}) and save_settings({"native_only_approved": False}) and load_settings()')"
 assert_eq "...(the corrupt bytes were the .bak of the first save)" "1" "$(ls "$d/home/.maude" | grep -c '^settings.json.bak$')"
 assert_eq "unwritable state dir: save False" "False" "$(HOME="$d/home/.maude/settings.json" python3 -I "${SCRIPT_DIR}/maude-extract.py" "$MAUDE_PY" 'save_settings({"native_only_approved": False})')"
 

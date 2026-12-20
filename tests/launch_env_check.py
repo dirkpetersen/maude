@@ -286,7 +286,7 @@ check("Codex foundry: provider on the derived /openai/v1 URL, wire responses", '
 check("Codex foundry: key only in AZURE_OPENAI_API_KEY, not in argv", e.get("AZURE_OPENAI_API_KEY") == "fk-secret"
       and "fk-secret" not in cj, a)
 check("Codex foundry: every other platform scrubbed", not [k for k in ALLKEYS + ("AWS_ACCESS_KEY_ID",) if k in e], sorted(e))
-check("Codex foundry: auto = first Foundry model as -m", "-m" in a and a[a.index("-m") + 1] == "gpt-6.2-astra", a)
+check("Codex foundry: auto = first Foundry model as -m", "-m" in a and a[a.index("-m") + 1] == "gpt-6.3-astra", a)
 a2, _ = maude.launch_spec("Codex", "foundry", "my-deployment", "work", False, cm())
 check("Codex foundry: a chosen deployment name is passed", a2[a2.index("-m") + 1] == "my-deployment", a2)
 check("Codex foundry in Work is allowed, in Home is refused with the Settings page of the ticks",

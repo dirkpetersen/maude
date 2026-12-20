@@ -551,8 +551,17 @@ def claude_env_from(rc: dict, environ, logged_in: bool, aws_config: str, parked_
 # Model ids per backend, copied from the dok claude-wrapper ("Model Configuration"; the wrapper moves to Fable 5.2 too, in its own repo). Login, Foundry and the
 # Anthropic key use the plain ids, Bedrock and a custom endpoint the "global.anthropic." ones. A value already set in
 # clauderc or the environment wins (the wrapper's ${VAR:-default}).
+# Azure Foundry serves only the models a user deployed: per family the ids Maude tries, newest first (ids checked
+# against platform.claude.com models overview and the Foundry deployment table).
+FOUNDRY_VERSIONS = {"FABLE": ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"],
+                    "OPUS": ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7"],
+                    "SONNET": ["claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6"],
+                    "HAIKU": ["claude-haiku-5-5", "claude-haiku-4-5"],
+                    "CODEX": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra"]}  # CODEX = Codex on Foundry, model auto
 CLAUDE_IDS = {"FABLE": "claude-fable-5-2", "OPUS": "claude-opus-5-5", "SONNET": "claude-sonnet-5-5",
-              "HAIKU": "claude-haiku-5-5"}
+              "HAIKU": "claude-haiku-5-5"}  # = the newest of FOUNDRY_VERSIONS (tests/test-foundry-models.sh checks)
+# Per the Foundry docs only these older ids need "[1m]" for the 1M window (newer ones run 1M by default).
+FOUNDRY_ONE_M = ("claude-opus-4-6", "claude-sonnet-4-6")
 CLAUDE_PREFIXED_BACKENDS = ("bedrock", "custom")
 BEDROCK_ID_PREFIX = "global.anthropic."
 # What the wrapper sets for a bypass (IS_SANDBOX=1 declares a sandbox; the two silence the rm prompts that still
@@ -561,7 +570,7 @@ BYPASS_ENV = {"IS_SANDBOX": "1", "CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT": "
               "CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT": "1"}
 
 
-def claude_model_ids(backend: str, merged: dict) -> dict:
+def claude_model_ids(backend: str, merged: dict, remembered: dict | None = None) -> dict:
     """Pure. The ANTHROPIC_DEFAULT_*_MODEL and ANTHROPIC_SMALL_FAST_MODEL values the wrapper exports for a backend
     ({} for an unknown one and for the Anthropic key: the wrapper never had that branch, Claude's defaults apply).
     Opus and fable get the 1M "[1m]" suffix (once), sonnet too except with a login (1M is not in the plan), none
@@ -572,14 +581,197 @@ def claude_model_ids(backend: str, merged: dict) -> dict:
     ids = {}
     for name, base in CLAUDE_IDS.items():
         k = f"ANTHROPIC_DEFAULT_{name}_MODEL"
+        if backend == "foundry" and remembered and remembered.get(name):  # the newest version that is deployed
+            base = remembered[name]
         v = merged.get(k) or prefix + base
         one_m = (backend != "custom" and name != "HAIKU"
                  and not (name == "SONNET" and backend == "login"))
+        if backend == "foundry" and base != CLAUDE_IDS[name]:  # an older id: "[1m]" only where the docs need it
+            one_m = base in FOUNDRY_ONE_M
         if one_m and not v.endswith("[1m]"):
             v += "[1m]"
         ids[k] = v
     ids["ANTHROPIC_SMALL_FAST_MODEL"] = ids["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
     return ids
+
+
+# ── Azure Foundry: which model versions are deployed ────────────────────────────────────────────────────────────
+# Before a Claude Code or Codex launch on Foundry Maude sends one tiny request per candidate id (all in parallel) and
+# remembers the newest id that exists per family in ~/.maude/foundry-models.json, bound to a hash of URL + key.
+FOUNDRY_RECHECK = 7 * 86400   # look for newer versions again after this long
+FOUNDRY_RETRY = 600           # after an unclear answer (or nothing found) ask again at most this often
+FOUNDRY_REQ_TIMEOUT = 5
+FOUNDRY_TOTAL = 10
+FOUNDRY_FILE = "foundry-models.json"
+
+
+def foundry_older_on() -> bool:
+    return load_settings().get("foundry_older_models") is not False
+
+
+def foundry_bind(url: str, key: str) -> str:
+    """A sha256 of URL and key: the file is only valid for the setup it was made for. Never the key itself."""
+    return hashlib.sha256(("maude-foundry-v1\0" + (url or "").rstrip("/") + "\0" + (key or "")).encode("utf-8")).hexdigest()
+
+
+def foundry_file_read() -> dict:
+    try:
+        d = json.loads(_decode_state((STATE_DIR / FOUNDRY_FILE).read_bytes()))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def foundry_ids(data: dict | None, merged: dict) -> dict:
+    """Pure. {family: id} remembered for this URL and key ({} when none or the file belongs to another setup).
+    Only ids of FOUNDRY_VERSIONS are taken from the file."""
+    if not data:
+        return {}
+    url, key = merged.get("ANTHROPIC_FOUNDRY_BASE_URL"), merged.get("ANTHROPIC_FOUNDRY_API_KEY")
+    if not url or not key or data.get("bind") != foundry_bind(url, key):
+        return {}
+    out = {}
+    for fam, e in (data.get("families") or {}).items():
+        i = e.get("id") if isinstance(e, dict) else None
+        if fam in FOUNDRY_VERSIONS and i in FOUNDRY_VERSIONS[fam]:
+            out[fam] = i
+    return out
+
+
+def foundry_id(fam: str, base: str) -> str:
+    """The id Claude Code gets for `base` on Foundry (with "[1m]" where today's rule or the docs want it)."""
+    one_m = (fam != "HAIKU") if base == CLAUDE_IDS.get(fam) else base in FOUNDRY_ONE_M
+    return base + "[1m]" if one_m else base
+
+
+def foundry_fallbacks(primary: str) -> list:
+    """Pure. Up to three older ids of the family of `primary` for --fallback-model ([] when the family is unknown)."""
+    base = primary.replace("[1m]", "")
+    for fam in CLAUDE_IDS:
+        vers = FOUNDRY_VERSIONS[fam]
+        if base in vers:
+            return [foundry_id(fam, v) for v in vers[vers.index(base) + 1:][:3]]
+        if base.startswith("claude-" + fam.lower() + "-"):
+            return [foundry_id(fam, v) for v in vers if v != base][:3]
+    return []
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):  # never follow: the key must not go to another host
+        return None
+
+
+def foundry_probe(fam: str, model: str, url: str, key: str, timeout: float | None = None) -> str:
+    """One tiny request. "yes" (deployed), "no" (clear: deployment/model does not exist) or "unknown" (anything else).
+    Claude: POST <base>/v1/messages; Codex: POST <openai v1 url>/responses. Header api-key (Foundry docs). The key is
+    never printed or logged."""
+    try:
+        if fam == "CODEX":
+            target, body = foundry_openai_url(url) + "/responses", {"model": model, "input": "hi", "max_output_tokens": 16}
+        else:
+            if opencode_url_error(url):
+                return "unknown"
+            target = url.rstrip("/") + "/v1/messages"
+            body = {"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
+        host = urllib.parse.urlsplit(target).hostname or ""
+        handlers = [_NoRedirect()] + ([urllib.request.ProxyHandler({})] if host in ("localhost", "127.0.0.1", "::1") else [])
+        req = urllib.request.Request(target, data=json.dumps(body).encode(), method="POST", headers={
+            "content-type": "application/json", "api-key": key, "anthropic-version": "2026-10-21"})
+        with urllib.request.build_opener(*handlers).open(req, timeout=timeout or FOUNDRY_REQ_TIMEOUT) as r:
+            return "yes" if r.status == 200 else "unknown"
+    except urllib.error.HTTPError as e:
+        try:
+            text = e.read(4096).decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        low = text.lower()
+        if e.code in (400, 404) and ("deploymentnotfound" in low or (e.code == 404 and "not_found_error" in low and "model" in low)):
+            return "no"
+        return "yes" if e.code == 400 else "unknown"
+    except (OSError, ValueError):  # URLError, timeout, bad URL
+        return "unknown"
+
+
+def foundry_label(i: str) -> str:
+    if i.startswith("claude-"):
+        p = i[7:].split("-")
+        return p[0].capitalize() + " " + ".".join(p[1:])
+    return i
+
+
+def foundry_refresh(data: dict, url: str, key: str, fams: list, probe=None, now=None, say=print, write=True) -> dict:
+    """Make sure `fams` have a valid result: those with none, or older than 7 days, are probed (all candidates in
+    parallel, 10 s in all). A clear answer is stored (newest id that exists; nothing exists = id None, asked again after
+    10 minutes); an unclear one keeps what was remembered and is not asked again for 10 minutes. Returns the new file
+    content (also written, 0600, atomic, unless write=False). Never raises."""
+    import concurrent.futures as cf
+    probe = probe or foundry_probe
+    t = now if now is not None else time.time()
+    bind = foundry_bind(url, key)
+    same = data.get("bind") == bind
+    fam = dict(data.get("families") or {}) if same else {}
+    tried = data.get("tried", 0) if same else 0
+
+    def valid(e):
+        if not isinstance(e, dict) or not isinstance(e.get("t"), (int, float)):
+            return False
+        return t - e["t"] < (FOUNDRY_RECHECK if e.get("id") else FOUNDRY_RETRY)
+    todo = [f for f in fams if not valid(fam.get(f))]
+    if not todo or (isinstance(tried, (int, float)) and 0 <= t - tried < FOUNDRY_RETRY):
+        return data if same else {"v": 1, "bind": bind, "families": fam, "tried": 0}
+    say("Checking which Foundry models are available...")
+    ex = cf.ThreadPoolExecutor(max_workers=16)
+    futs = {(f, m): ex.submit(probe, f, m, url, key) for f in todo for m in FOUNDRY_VERSIONS[f]}
+    cf.wait(list(futs.values()), timeout=FOUNDRY_TOTAL)
+    ex.shutdown(wait=False, cancel_futures=True)
+    unclear = False
+    for f in todo:
+        res = []
+        for m in FOUNDRY_VERSIONS[f]:
+            fu = futs[(f, m)]
+            try:
+                res.append(fu.result(timeout=0) if fu.done() else "unknown")
+            except Exception:
+                res.append("unknown")
+        pick, doubt = None, False
+        for m, r in zip(FOUNDRY_VERSIONS[f], res):
+            if r == "yes":
+                pick = m
+                break
+            doubt = doubt or r != "no"
+        if doubt:
+            unclear = True  # a newer version may exist: keep what we had
+            continue
+        old = (fam.get(f) or {}).get("id")
+        fam[f] = {"id": pick, "t": t}
+        if pick and old in FOUNDRY_VERSIONS[f] and FOUNDRY_VERSIONS[f].index(pick) < FOUNDRY_VERSIONS[f].index(old):
+            say("%s is now available on Foundry." % foundry_label(pick))
+    out = {"v": 1, "bind": bind, "families": fam, "tried": t if unclear else 0}
+    if write:
+        try:
+            maude_dir()
+            _write_private(STATE_DIR / FOUNDRY_FILE, json.dumps(out, indent=1).encode())
+        except OSError:
+            pass
+    return out
+
+
+def foundry_prepare(tool: str, provider: str, model: str, ctx: dict, say=print, probe=None, now=None) -> None:
+    """Before a Claude Code / Codex launch with provider foundry: run the check when the setting is on and the result
+    is missing or old. The user's own ANTHROPIC_DEFAULT_*_MODEL is never checked. Updates ctx["claude"]["fcache"]."""
+    cs = ctx.get("claude") or {}
+    if cs.get("fcache") is None or tool not in (DEFAULT_TOOL, "Codex") or effective_provider(tool, provider, ctx) != "foundry":
+        return
+    merged = {**ctx["environ"], **(cs.get("rc") or {})}
+    url, key = merged.get("ANTHROPIC_FOUNDRY_BASE_URL", ""), merged.get("ANTHROPIC_FOUNDRY_API_KEY", "")
+    if not url or not key:
+        return
+    if tool == "Codex":
+        fams = ["CODEX"] if model == MODEL_AUTO else []
+    else:
+        fams = [f for f in CLAUDE_IDS if not merged.get(f"ANTHROPIC_DEFAULT_{f}_MODEL")]
+    if fams:
+        cs["fcache"] = foundry_refresh(cs["fcache"], url, key, fams, probe, now, say)
 
 
 def claude_state() -> dict:
@@ -593,7 +785,8 @@ def claude_state() -> dict:
         aws = ""
     return {"exe": plat_real_claude(), "rc": rc, "environ": dict(os.environ), "logged_in": have_claude_login(),
             "aws": aws, "parked": parked, "key": active_anthropic_key(), "platform": current_platform(),
-            "bypass": claude_bypass_on()}
+            "bypass": claude_bypass_on(), "fallback": foundry_older_on(),
+            "fcache": foundry_file_read() if foundry_older_on() else None}  # None = setting off: today's behaviour
 
 
 def claude_env_extra(st: dict) -> tuple[str, dict]:
@@ -621,7 +814,7 @@ def claude_env_extra(st: dict) -> tuple[str, dict]:
         extra = with_active_anthropic_key(extra, st["key"], st["environ"])
         backend = "anthropic"
     merged = {**st["environ"], **{k: v for k, v in extra.items() if v is not None}}
-    extra.update(claude_model_ids(backend, merged))
+    extra.update(claude_model_ids(backend, merged, foundry_ids(st.get("fcache"), merged) if backend == "foundry" else None))
     if sandbox and st["bypass"]:
         for k, v in BYPASS_ENV.items():
             if not merged.get(k):
@@ -654,6 +847,7 @@ def claude_launch(st: dict, model: str, resume: str = "") -> tuple[list, dict]:
     env = apply_env(st["environ"], extra)
     argv = [st["exe"]]
     cm = (st.get("custom") or {}).get("model", "")
+    primary = env.get("ANTHROPIC_DEFAULT_OPUS_MODEL", "") if backend == "foundry" else ""  # Claude's own default is opus
     if st.get("kiro"):
         mid = kiro_model_id(model)
         argv += ["--model", mid]
@@ -665,8 +859,13 @@ def claude_launch(st: dict, model: str, resume: str = "") -> tuple[list, dict]:
         alias = {"fable": "FABLE", "opus": "OPUS", "sonnet": "SONNET", "haiku": "HAIKU"}.get(model)
         full = env.get(f"ANTHROPIC_DEFAULT_{alias}_MODEL", model) if (alias and backend) else model
         argv += ["--model", full]
+        primary = full
         if backend:
             env["ANTHROPIC_MODEL"] = full
+    if backend == "foundry" and st.get("fallback"):  # safety net: Claude Code switches to an older deployed model
+        chain = foundry_fallbacks(primary)
+        if chain:
+            argv += ["--fallback-model", ",".join(chain)]
     bypass = st["platform"] == "linux-sandbox" and bool(st["bypass"])
     argv += ["--permission-mode", "bypassPermissions" if bypass else "auto"]
     if resume == "continue":
@@ -915,7 +1114,7 @@ AGENT_UPDATES_FILE = STATE_DIR / "agent-updates.json"  # {"<agent>": <epoch seco
 AGENT_UPDATE_SECS = 7 * 86400  # a non-Claude agent is offered an update at most once per 7 days, when it is opened
 AGENT_MODELS_FILE = STATE_DIR / "agent-models.json"  # {"<agent>": "<model id>"}: the model last used per agent
 SETTINGS_FILE = STATE_DIR / "settings.json"
-SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False}  # claude_bypass: sandbox only; native_only_approved is no longer used (kept so an old file loads)
+SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False, "foundry_older_models": True}  # claude_bypass: sandbox only; native_only_approved is no longer used (kept so an old file loads)
 # Settings > Work/Home: which agents and AI platforms may be used for Home and for Work projects. Stored in
 # settings.json as "usage": {"agents": {name: {"home": bool, "work": bool}}, "platforms": {id: {...}}}.
 # Not enforced yet. (key, label) rows in table order.
@@ -1762,6 +1961,7 @@ MODELS_FALLBACK_JSON = r'''{
       {"label": "haiku", "id": "haiku"}
     ]},
     "Codex": {"models": [
+      {"label": "6.3 astra", "id": "gpt-6.3-astra"},
       {"label": "6.2 astra", "id": "gpt-6.2-astra"},
       {"label": "6.2 sol", "id": "gpt-6.2-sol"},
       {"label": "6.1 sol", "id": "gpt-6.1-sol"},
@@ -1777,6 +1977,7 @@ MODELS_FALLBACK_JSON = r'''{
           {"label": "5.6 sol", "id": "global.openai.gpt-5.6-sol"}
         ],
         "foundry": [
+          {"label": "6.3 astra", "id": "gpt-6.3-astra"},
           {"label": "6.2 astra", "id": "gpt-6.2-astra"},
           {"label": "6.2 sol", "id": "gpt-6.2-sol"},
           {"label": "6.1 terra", "id": "gpt-6.1-terra"},
@@ -1784,6 +1985,7 @@ MODELS_FALLBACK_JSON = r'''{
           {"label": "6 luna", "id": "gpt-6-luna"}
         ],
         "openai": [
+          {"label": "6.3 astra", "id": "gpt-6.3-astra"},
           {"label": "6.2 astra", "id": "gpt-6.2-astra"},
           {"label": "6.2 sol", "id": "gpt-6.2-sol"},
           {"label": "6.1 terra", "id": "gpt-6.1-terra"},
@@ -1839,6 +2041,7 @@ MODELS_FALLBACK_JSON = r'''{
           {"label": "haiku", "id": "claude-haiku-5-5"}
         ],
         "openai": [
+          {"label": "6.3 astra", "id": "gpt-6.3-astra"},
           {"label": "6.2 astra", "id": "gpt-6.2-astra"},
           {"label": "6.2 sol", "id": "gpt-6.2-sol"},
           {"label": "6.1 terra", "id": "gpt-6.1-terra"},
@@ -1887,6 +2090,7 @@ MODELS_FALLBACK_JSON = r'''{
           {"label": "haiku", "id": "claude-haiku-5-5"}
         ],
         "openai": [
+          {"label": "6.3 astra", "id": "gpt-6.3-astra"},
           {"label": "6.2 astra", "id": "gpt-6.2-astra"},
           {"label": "6.2 sol", "id": "gpt-6.2-sol"},
           {"label": "6.1 terra", "id": "gpt-6.1-terra"},
@@ -2980,6 +3184,9 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
     else:
         if agent == "Codex" and provider in CODEX_CLOUD and model == MODEL_AUTO:  # Codex's own default model is not on these platforms
             model = next((i for _, i in provider_models("Codex", provider)), MODEL_AUTO)
+            if provider == "foundry":  # the newest gpt-*-astra that is deployed (the check ran before the launch)
+                cs = ctx.get("claude") or {}
+                model = foundry_ids(cs.get("fcache"), {**ctx["environ"], **(cs.get("rc") or {})}).get("CODEX", model)
         argv = tool_command(agent, MODEL_AUTO if agent in ("OpenCode", "Crush") else model, fresh)
         env = scrub_env(ctx["environ"], keep, aws_files=(agent != "Kiro CLI"))
         if provider == "google":  # three variable names read the same key: only the saved one is added below
@@ -3927,6 +4134,7 @@ def open_project(project_path: Path, model: str, *, fresh: bool = False, tool: s
             mac_offer("git")
             mac_offer("gh")
     try:
+        foundry_prepare(tool, provider, model, ctx)
         if tool == DEFAULT_TOOL:
             _open_claude(project_path, model, fresh, provider, tag, ctx)
         else:
@@ -6388,6 +6596,9 @@ class CredsEntryScreen(ModalScreen[bool]):
                         id="creds-foundry-url")
             yield Label("ANTHROPIC_FOUNDRY_API_KEY:")
             yield Input(placeholder="api key", id="creds-foundry-key", password=True)
+            self._older_at_open = foundry_older_on()
+            yield Checkbox("If a model is not available, try older versions", id="creds-foundry-older",
+                           value=self._older_at_open)
         with Vertical(id="creds-pane-kiro", classes="creds-pane"):
             yield Label("AWS Kiro uses your kiro-cli login: no key here. Maude starts a local gateway (kiro-gateway,")
             yield Label("AGPL-3.0, 127.0.0.1 only) that lets Claude Code talk to Kiro. Claude Code's own tools do not")
@@ -6471,6 +6682,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                 self._save_usage()
                 self._save_bypass()
                 self._save_kiro()
+                self._save_foundry_older()
             except OSError as err:
                 # Everything above is already applied: say so, and still show the provider note.
                 if note:
@@ -6533,6 +6745,17 @@ class CredsEntryScreen(ModalScreen[bool]):
         if not save_settings(s):
             raise OSError("the permission setting (could not write ~/.maude/settings.json)")
         self._bypass_at_open = on
+
+    def _save_foundry_older(self) -> None:
+        """Store the Foundry "try older versions" tick (only when it changed)."""
+        on = self.query_one("#creds-foundry-older", Checkbox).value
+        if on == self._older_at_open:
+            return
+        s = load_settings()
+        s["foundry_older_models"] = on
+        if not save_settings(s):
+            raise OSError("the Foundry setting (could not write ~/.maude/settings.json)")
+        self._older_at_open = on
 
     def _save_kiro(self) -> None:
         """All platforms: store the Kiro "allow all" tick (only when it changed) and write or remove the managed
