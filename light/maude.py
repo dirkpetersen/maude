@@ -4013,11 +4013,11 @@ def _claude_exe(ctx: dict) -> str:
 def _open_claude(path: Path, model: str, fresh: bool, provider: str, tag: str | None, ctx: dict) -> None:
     exe = _claude_exe(ctx)
     if not exe:
-        input("Press Enter to go back. ")
+        _pause("Press Enter to go back. ")
         return
     ctx["claude"]["exe"] = exe
     if provider == "kiro" and not kiro_prepare(ctx):
-        input("Press Enter to go back. ")
+        _pause("Press Enter to go back. ")
         return
     if not tag or platform_allowed_in(tag, "perplexity", ctx["usage"]):
         with _timed("sync_perplexity"):
@@ -4061,14 +4061,14 @@ def _open_other(path: Path, tool: str, model: str, fresh: bool, provider: str, t
                 update_answer: bool | None) -> None:
     exe = _agent_exe(tool, update_answer)
     if not exe:  # _agent_exe said why (declined, failed, not found)
-        input("Press Enter to go back. ")
+        _pause("Press Enter to go back. ")
         return
     try:
         write_launch_files(tool, provider, model, ctx)
         argv, env = launch_spec(tool, provider, model, tag, fresh, ctx)
     except (OSError, ValueError) as err:
         print("Could not prepare %s: %s" % (tool, err))
-        input("Press Enter to go back. ")
+        _pause("Press Enter to go back. ")
         return
     pre = pplx_prefix() if tool == PPLX_AGENT else [exe]
     argv = [*pre, *argv[1:]]
@@ -7350,13 +7350,13 @@ class GitSetupWizard(ModalScreen[bool]):
                     mac_ensure_tool("git")
                     mac_ensure_tool("gh")
                     if not (_mac_find("git") and _mac_find("gh")):  # let the user read why
-                        input("Press Enter to go back to Maude. ")
+                        _pause("Press Enter to go back to Maude. ")
                 else:
                     mx.reset_offers()
                     mx.offer_git()
                     mx.offer_gh()
                     if not (plat_tool("git") and plat_tool("gh")):  # let the user read why
-                        input("Press Enter to go back to Maude. ")
+                        _pause("Press Enter to go back to Maude. ")
         except Exception as err:  # never take the wizard down
             self._log(f"Could not run the installer offer: {err}")
         self.app.call_after_refresh(self._rerender_current_step)
@@ -10305,8 +10305,11 @@ class MaudeApp(App):
 
     def _run_project(self, path: Path, fresh: bool, update_answer: bool | None) -> None:
         with self.suspend():
-            page = open_project(path, self._model, fresh=fresh, tool=self._tool, provider=self._provider,
-                                tag=eff_tag(project_tag(path), self._usage), update_answer=update_answer)
+            try:
+                page = open_project(path, self._model, fresh=fresh, tool=self._tool, provider=self._provider,
+                                    tag=eff_tag(project_tag(path), self._usage), update_answer=update_answer)
+            except KeyboardInterrupt:  # Ctrl+C while Maude itself waits (a prompt, a check): back to the list, no trace
+                page = None
         if page:  # refused (Work/Home or a missing key): Settings on the page that fixes it
             self.push_screen(CredsEntryScreen(page, path), lambda _s: self.apply_policy())
         # Auto-clear the checkbox after use — fresh-context is a one-shot
