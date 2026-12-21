@@ -855,7 +855,7 @@ try:
             assert [str(b.label) for b in scr.query_one("#creds-tabs").query(Button)] == ["Work/Home", "Keys/Auth", "Custom", "Paste"]
             assert scr.mode == "workhome" and scr.query_one("#creds-pane-workhome").display
             assert len(scr.query("#creds-native-only")) == 0
-            assert len(scr.query("#creds-pane-workhome Checkbox")) == 43  # the split switch, 40 ticks and the two Kiro boxes
+            assert len(scr.query("#creds-pane-workhome Checkbox")) == 42  # the split switch, 40 ticks and the Kiro box
             tick = lambda sec, key, mode: scr.query_one("#" + scr._usage_box(sec, key, mode), Checkbox)
             for sec, rows in (("agents", maude.USAGE_AGENTS), ("platforms", maude.USAGE_PLATFORMS)):
                 assert len(rows) == (9 if sec == "agents" else 11)
@@ -1125,6 +1125,9 @@ try:
                 await wait_ui_ready(pilot, scr)
                 assert scr.mode == "workhome" and len(scr.query("#creds-pane-workhome Checkbox")) == 44
                 byp = scr.query_one("#creds-bypass", Checkbox)
+                kd = scr.query_one("#creds-kirodev", Checkbox)  # sandbox only: off by default, saved on Save
+                assert kd.value is False and "device code" in str(kd.label) and maude.load_settings().get("kiro_device_flow") is False
+                kd.value = True
                 assert byp.value is False and "Kiro" not in str(byp.label) and "Claude Code (bypassPermissions)" in str(byp.label)
                 kiro = scr.query_one("#creds-kiro", Checkbox)
                 assert kiro.value is False and "permissions.yaml" in str(kiro.label) and not scr.query("#creds-kiro-warn")
@@ -1138,6 +1141,8 @@ try:
                 scr.query_one("#btn-creds-save").press(); await pilot.pause()
                 await wait_until(pilot, lambda: len(app.screen_stack) == 1)
                 assert len(app.screen_stack) == 1, (app.screen_stack, str(scr.query_one("#creds-status").render()))
+                assert maude.load_settings().get("kiro_device_flow") is True
+                s = maude.load_settings(); s["kiro_device_flow"] = False; maude.save_settings(s)
             finally:
                 maude.IS_WIN = True
         assert maude.load_settings().get("anthropic_key_active") is False and akey_file.read_text() == "sk-ant-stale"
@@ -1150,7 +1155,7 @@ try:
         kf = home / ".kiro" / "settings" / "permissions.yaml"
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             scr = await open_settings(pilot)
-            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 43
+            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 42
             scr.query_one("#creds-kiro", Checkbox).value = True
             scr.query_one("#btn-creds-save").press(); await pilot.pause()
             await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
@@ -1163,19 +1168,7 @@ try:
             scr.query_one("#btn-creds-save").press(); await pilot.pause()
             await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
             assert not kf.exists() and maude.load_settings().get("kiro_allow_all") is False
-            # the Kiro device code box: default off, saved, shown again
-            scr = await open_settings(pilot)
-            assert scr.query_one("#creds-kirodev", Checkbox).value is False and maude.load_settings().get("kiro_device_flow") is False
-            scr.query_one("#creds-kirodev", Checkbox).value = True
-            scr.query_one("#btn-creds-save").press(); await pilot.pause()
-            await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
-            assert maude.load_settings().get("kiro_device_flow") is True
-            scr = await open_settings(pilot)
-            assert scr.query_one("#creds-kirodev", Checkbox).value is True
-            scr.query_one("#creds-kirodev", Checkbox).value = False
-            scr.query_one("#btn-creds-save").press(); await pilot.pause()
-            await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
-            assert maude.load_settings().get("kiro_device_flow") is False
+            assert not scr.query("#creds-kirodev"), "the device code box is sandbox only"
         akey_file.unlink()
         s = maude.load_settings(); s.pop("anthropic_key_active", None); s.pop("claude_bypass", None); maude.save_settings(s)
         claude_settings.unlink()

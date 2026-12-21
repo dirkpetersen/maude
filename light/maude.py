@@ -387,6 +387,9 @@ def mac_ensure_tool(tool: str, find=None, ask=None, run=None, say=print, quiet_h
         argv = [brew, *(["upgrade"] if force else ["install"]), *argv[2:]]
         if force:
             shown = shown.replace("brew install", "brew upgrade")
+    elif force and tool == "kiro-cli":  # the Kiro installer asks "replace? (y/N)" without --force (as the sandbox lib passes it)
+        shown = argv[2] + " --force"
+        argv = [*argv[:2], shown]
     say(f"{'Updating ' + label if force else label + ' is not installed.'}\nCommand that will run: {shown}")
     if note:
         say(note)
@@ -3420,6 +3423,7 @@ def kiro_login(exe: str, env: dict, say=print, run=subprocess.run, which=shutil.
     rundll = which("rundll32.exe") or next((str(p) for p in (Path(d) / "Windows" / "System32" / "rundll32.exe" for d in
               (drives if drives is not None else [(home or Path.home()) / "mnt" / "c", Path("/mnt/c")]))
               if os.access(p, os.X_OK)), None)
+    interop = any((binfmt / n).exists() for n in ("WSLInterop", "WSLInterop-late"))
     if not is_native() and not device_flow:
         try:
             script = kiro_wsl_script(home or Path.home(), urlopen)
@@ -3427,8 +3431,15 @@ def kiro_login(exe: str, env: dict, say=print, run=subprocess.run, which=shutil.
                 # Our own wslview first, on the rundll32.exe found above: a wslview already on PATH may point at a
                 # drive this user cannot reach (/usr/local/bin/wslview with /mnt/c in the sandbox).
                 f = Path(shim) / "wslview"
-                say_line = 'echo "Open this link in your Windows browser: $1" > /dev/tty 2>/dev/null || echo "Open this link in your Windows browser: $1" >&2\n'
-                f.write_text("#!/bin/sh\n" + say_line + ('exec %s url.dll,FileProtocolHandler "$1"\n' % shlex.quote(rundll) if rundll else "exit 0\n"))
+                # Never fails (kiro-wsl runs it under set -e): the link is printed (printable ASCII only, printf %s), then
+                # rundll32.exe is tried only with interop on, and any error is ignored.
+                f.write_text("#!/bin/sh\n"
+                    "u=$(printf %s \"$1\" | LC_ALL=C tr -cd '!-~')\n"
+                    "say() { printf 'Open this link in your Windows browser: %s\\n' \"$u\"\n"
+                    "  printf 'If the page cannot connect, press Ctrl+C for a device code.\\n'; }\n"
+                    "{ say > /dev/tty; } 2>/dev/null || say >&2\n"
+                    + ('%s url.dll,FileProtocolHandler "$u" >/dev/null 2>&1 || :\n' % shlex.quote(rundll) if rundll and interop else "")
+                    + "exit 0\n")
                 f.chmod(0o755)
                 dirs = [shim, os.path.dirname(exe)]  # the script calls kiro-cli by name
                 path = os.pathsep.join(dirs + [env.get("PATH", os.defpath)])
@@ -6620,8 +6631,9 @@ class CredsEntryScreen(ModalScreen[bool]):
             yield Checkbox("Kiro: allow all actions without asking (permissions.yaml)",
                            id="creds-kiro", value=self._kiro_at_open)
             self._kirodev_at_open = load_settings().get("kiro_device_flow") is True
-            yield Checkbox("Kiro: sign in with a device code (no browser)", id="creds-kirodev",
-                           value=self._kirodev_at_open)
+            if not is_native():  # only the sandbox signs in with the browser first
+                yield Checkbox("Kiro: sign in with a device code (no browser)", id="creds-kirodev",
+                               value=self._kirodev_at_open)
         with Vertical(id="creds-pane-keys", classes="creds-pane"):
             yield Label("Platform:")
             yield Select([(label, key) for key, label in USAGE_PLATFORMS if key in KEY_PLATFORMS],
@@ -6803,7 +6815,10 @@ class CredsEntryScreen(ModalScreen[bool]):
 
     def _save_kiro_device(self) -> None:
         """Store the Kiro "device code" tick (only when it changed)."""
-        on = self.query_one("#creds-kirodev", Checkbox).value
+        boxes = self.query("#creds-kirodev")
+        if not boxes:
+            return
+        on = boxes.first(Checkbox).value
         if on == self._kirodev_at_open:
             return
         s = load_settings()

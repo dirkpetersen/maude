@@ -55,7 +55,7 @@ out("no.brew.install.script", not any("Homebrew/install" in " ".join(a or []) + 
 out("hint.has.url", all(("http" in s) for t in ("gh", "opencode", "crush") for a, s, n in [plan(t, False)]))
 
 # -- the runner --
-def runner(tool, have, answers, rc=0, brew=None, installed_after=True):
+def runner(tool, have, answers, rc=0, brew=None, installed_after=True, force=False):
     """have = the set of tools present at the start; running the installer adds `tool` when installed_after."""
     present, said, asked, ran = set(have), [], [], []
     def find(name):
@@ -75,9 +75,11 @@ def runner(tool, have, answers, rc=0, brew=None, installed_after=True):
         if rc == 0 and installed_after:
             present.add(tool)
         return R(rc)
-    res = ns["mac_ensure_tool"](tool, find=find, ask=ask, run=run, say=lambda m: said.append(m))
+    res = ns["mac_ensure_tool"](tool, find=find, ask=ask, run=run, say=lambda m: said.append(m), force=force)
     return res, ran, [q.split(" now?")[0] for q in asked], "\n".join(said)
 
+r = runner("kiro-cli", {"kiro-cli"}, [], force=True)
+out("run.kiro.force", r[1])
 r = runner("claude", {"claude"}, [])
 out("run.present", (r[0], r[1], r[2]))
 r = runner("claude", set(), ["y"])
@@ -251,6 +253,7 @@ assert_eq "Homebrew itself is never installed" "True" "$(get no.brew.install.scr
 assert_eq "hints carry a URL" "True" "$(get hint.has.url)"
 
 assert_eq "present tool: nothing asked, nothing run" "('/fake/bin/claude', [], [])" "$(get run.present)"
+assert_contains "forced Kiro update passes --force to the installer" "--force']]" "$(get run.kiro.force)"
 assert_eq "yes: runs the installer once, re-resolves the tool" "('/fake/bin/claude', [['/bin/bash', '-c', 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash']])" "$(get run.claude.yes)"
 assert_eq "the command is shown before asking" "(True, ['Install Claude Code'])" "$(get run.claude.shows)"
 for a in "" n N no maybe; do

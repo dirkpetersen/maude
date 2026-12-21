@@ -171,7 +171,8 @@ hand = b / ".local" / "bin" / "kiro-wsl"
 mine = b / ".local" / "lib" / "maude" / ("kiro-wsl-" + KIRO_WSL_SHA256[:8])
 if case == "hand":
     hand.parent.mkdir(parents=True); hand.write_bytes(b"own"); hand.chmod(0o755)
-if case == "nointerop": (b / "WSLInterop").unlink()
+if case in ("nointerop", "shimnoint"): (b / "WSLInterop").unlink()
+shimrun = []
 if case == "macos": IS_MAC = True
 shimtxt = []
 def run(argv, env=None, **kw):
@@ -180,6 +181,12 @@ def run(argv, env=None, **kw):
     if wsl:
         d0 = env["PATH"].split(os.pathsep)[0]
         shimtxt.append(open(os.path.join(d0, "wslview")).read())
+        if case == "shimrun":
+            bs, nl = chr(92), chr(10)
+            u = "http://x/a" + chr(27) + "[31m" + bs + "n" + bs + "x b"
+            r = subprocess.run([os.path.join(d0, "wslview"), u], capture_output=True, text=True, start_new_session=True)
+            want = "Open this link in your Windows browser: http://x/a[31m" + bs + "n" + bs + "xb" + nl + "If the page cannot connect, press Ctrl+C for a device code." + nl
+            shimrun.append("%s %s %s" % (r.stderr == want, r.returncode, chr(27) in r.stderr))
         a += " shim" if os.access(os.path.join(d0, "wslview"), os.X_OK) else " noshim"
     calls.append(a)
     if case == "sigint": calls.append(str(signal.getsignal(signal.SIGINT) is signal.default_int_handler))
@@ -189,16 +196,18 @@ def run(argv, env=None, **kw):
 drv = b / "drv"
 if case == "homemnt":
     r = drv / "Windows" / "System32" / "rundll32.exe"; r.parent.mkdir(parents=True); r.write_bytes(b""); r.chmod(0o755)
-nopath = case in ("norundll", "homemnt", "nointerop", "shimprint")
+nopath = case in ("norundll", "homemnt", "nointerop", "shimprint")  # shimnoint and shimrun: rundll32.exe found (a path that does not exist)
 kiro_login("/x/kiro-cli", {"PATH": "/bin"}, say=said.append, device_flow=(True if case == "device" else False), run=run, binfmt=b, home=b, drives=[drv],
     which=lambda n: "/w/rundll32.exe" if n == "rundll32.exe" and not nopath else ("/usr/local/bin/wslview" if n == "wslview" else None),
     urlopen=lambda u, timeout: io.BytesIO(b"evil" if case == "badhash" else good))
-""") or (" / ".join(said) if case == "ctrlc-said" else ("%s %s" % ("Open this link in your Windows browser:" in shimtxt[0], "FileProtocolHandler" in shimtxt[0]) if case.startswith("shim") else "|".join(calls) + " " + str(mine.exists())))'
+""") or (" / ".join(said) if case == "ctrlc-said" else shimrun[0] if case == "shimrun" else ("%s %s" % ("Open this link in your Windows browser:" in shimtxt[0], "FileProtocolHandler" in shimtxt[0]) if case.startswith("shim") else "|".join(calls) + " " + str(mine.exists())))'
 }
 dev="kiro-cli login --use-device-flow"
 assert_eq "kiro login: no interop -> still kiro-wsl with a shim" "kiro-wsl login shim|kiro-cli whoami True" "$(kl nointerop)"
 assert_eq "kiro login: box ticked -> device flow only" "$dev False" "$(kl device)"
 assert_eq "kiro login: shim without rundll32.exe prints the link, opens nothing" "True False" "$(kl shimprint)"
+assert_eq "kiro login: shim, rundll32.exe found but interop off: no rundll32 call" "True False" "$(kl shimnoint)"
+assert_eq "kiro login: shim run with ESC and backslashes in the URL: plain text, both lines, exit 0, failing rundll32 ignored" "True 0 False" "$(kl shimrun)"
 assert_eq "kiro login: shim with rundll32.exe prints the link and opens it" "True True" "$(kl shimopen)"
 assert_eq "kiro login: interop on -> kiro-wsl with a wslview shim" "kiro-wsl login shim|kiro-cli whoami True" "$(kl ok)"
 assert_eq "kiro login: kiro-wsl fails -> device flow" "kiro-wsl login shim|$dev True" "$(kl fails)"
