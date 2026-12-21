@@ -3882,6 +3882,22 @@ def workhome_notice_text(result: dict | None) -> str:
     return t + "\n\nTo change the tag of a project, select it and press t. New projects ask Home or Work."
 
 
+@contextlib.contextmanager
+def console_sigint():
+    """Inside App.suspend(): asyncio's SIGINT handler would swallow the first Ctrl+C and quit the TUI
+    later; the default handler raises KeyboardInterrupt here. Children still get Ctrl+C from the tty."""
+    try:
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    except (ValueError, OSError):  # not the main thread
+        old = None
+    try:
+        yield
+    finally:
+        if old is not None:
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(signal.SIGINT, old)
+
+
 def _pause(msg: str) -> None:
     """Wait for Enter with a message (the TUI is suspended). Never raises."""
     try:
@@ -3909,7 +3925,20 @@ def _spawn(argv: list, env: dict, cwd) -> int:
     scrubbed environment (never None = inherit)."""
     if IS_WIN:
         return mx._run(argv, cwd=str(cwd), env=env)
-    return subprocess.run(argv, check=False, env=env, cwd=str(cwd)).returncode
+    return run_child(argv, check=False, env=env, cwd=str(cwd)).returncode
+
+
+def run_child(argv, **kw):
+    """subprocess.run for an interactive child (an agent, /login): Ctrl+C belongs to the child, so Maude ignores it
+    meanwhile (a no-op handler, not SIG_IGN: the child must not inherit an ignored signal). Main thread only."""
+    try:
+        old = signal.signal(signal.SIGINT, lambda *a: None)
+    except ValueError:  # not the main thread
+        return subprocess.run(argv, **kw)
+    try:
+        return subprocess.run(argv, **kw)
+    finally:
+        signal.signal(signal.SIGINT, old)
 
 
 def _timed(label: str):
@@ -4067,11 +4096,11 @@ def _claude_exe(ctx: dict) -> str:
 def _open_claude(path: Path, model: str, fresh: bool, provider: str, tag: str | None, ctx: dict) -> None:
     exe = _claude_exe(ctx)
     if not exe:
-        input("Press Enter to go back. ")
+        _pause("Press Enter to go back. ")
         return
     ctx["claude"]["exe"] = exe
     if provider == "kiro" and not kiro_prepare(ctx):
-        input("Press Enter to go back. ")
+        _pause("Press Enter to go back. ")
         return
     if not tag or platform_allowed_in(tag, "perplexity", ctx["usage"]):
         with _timed("sync_perplexity"):
@@ -4115,14 +4144,14 @@ def _open_other(path: Path, tool: str, model: str, fresh: bool, provider: str, t
                 update_answer: bool | None) -> None:
     exe = _agent_exe(tool, update_answer)
     if not exe:  # _agent_exe said why (declined, failed, not found)
-        input("Press Enter to go back. ")
+        _pause("Press Enter to go back. ")
         return
     try:
         write_launch_files(tool, provider, model, ctx)
         argv, env = launch_spec(tool, provider, model, tag, fresh, ctx)
     except (OSError, ValueError) as err:
         print("Could not prepare %s: %s" % (tool, err))
-        input("Press Enter to go back. ")
+        _pause("Press Enter to go back. ")
         return
     pre = pplx_prefix() if tool == PPLX_AGENT else [exe]
     argv = [*pre, *argv[1:]]
@@ -6424,11 +6453,11 @@ class CredsEntryScreen(ModalScreen[bool]):
             if exe == "claude" and not plat_tool("claude"):
                 self._set_status("[bold red]Claude Code was not found. Install it first, then try again.[/]")
                 return
-            with self.app.suspend():
+            with self.app.suspend(), console_sigint():
                 print("Starting Claude Code for /login: your browser opens, finish signing in "
                       "there.\nExit Claude Code when done.", flush=True)
                 try:
-                    subprocess.run([exe, "/login"], cwd=self._login_cwd())
+                    run_child([exe, "/login"], cwd=self._login_cwd())
                 except KeyboardInterrupt:
                     pass  # user Ctrl+C'd out of claude: not an error
                 except OSError as err:
@@ -6446,12 +6475,12 @@ class CredsEntryScreen(ModalScreen[bool]):
                 "[bold red]~/.local/bin/claude not found — "
                 "is Claude Code installed?[/]")
             return
-        with self.app.suspend():
+        with self.app.suspend(), console_sigint():
             print("Starting Claude Code for /login — copy the OAuth URL "
                   "into a Windows browser, then paste the code back here.\n"
                   "Exit Claude Code when done.", flush=True)
             try:
-                subprocess.run([str(claude_bin), "/login"], cwd=self._login_cwd())
+                run_child([str(claude_bin), "/login"], cwd=self._login_cwd())
             except KeyboardInterrupt:
                 pass  # user Ctrl+C'd out of claude — not an error
             except OSError as err:
@@ -7414,18 +7443,21 @@ class GitSetupWizard(ModalScreen[bool]):
         elif plat_tool("git") and plat_tool("gh"):
             return
         try:
-            with self.app.suspend():
-                if IS_MAC:
-                    mac_ensure_tool("git")
-                    mac_ensure_tool("gh")
-                    if not (_mac_find("git") and _mac_find("gh")):  # let the user read why
-                        input("Press Enter to go back to Maude. ")
-                else:
-                    mx.reset_offers()
-                    mx.offer_git()
-                    mx.offer_gh()
-                    if not (plat_tool("git") and plat_tool("gh")):  # let the user read why
-                        input("Press Enter to go back to Maude. ")
+            with self.app.suspend(), console_sigint():
+                try:
+                    if IS_MAC:
+                        mac_ensure_tool("git")
+                        mac_ensure_tool("gh")
+                        if not (_mac_find("git") and _mac_find("gh")):  # let the user read why
+                            _pause("Press Enter to go back to Maude. ")
+                    else:
+                        mx.reset_offers()
+                        mx.offer_git()
+                        mx.offer_gh()
+                        if not (plat_tool("git") and plat_tool("gh")):  # let the user read why
+                            _pause("Press Enter to go back to Maude. ")
+                except KeyboardInterrupt:  # Ctrl+C at a prompt: back to the wizard
+                    pass
         except Exception as err:  # never take the wizard down
             self._log(f"Could not run the installer offer: {err}")
         self.app.call_after_refresh(self._rerender_current_step)
@@ -9865,7 +9897,7 @@ class MaudeApp(App):
         try:
             if needs_fix:
                 # Reinstall can take ~2 minutes: show the message and bun output.
-                with self.suspend():
+                with self.suspend(), console_sigint():
                     try:
                         subprocess.run(["bash", "-c", src + "ensure_kanna_ready"], check=False)
                     except KeyboardInterrupt:
@@ -10373,9 +10405,12 @@ class MaudeApp(App):
         self.push_screen(AgentUpdateScreen(question), answered)
 
     def _run_project(self, path: Path, fresh: bool, update_answer: bool | None) -> None:
-        with self.suspend():
-            page = open_project(path, self._model, fresh=fresh, tool=self._tool, provider=self._provider,
-                                tag=eff_tag(project_tag(path), self._usage), update_answer=update_answer)
+        with self.suspend(), console_sigint():
+            try:
+                page = open_project(path, self._model, fresh=fresh, tool=self._tool, provider=self._provider,
+                                    tag=eff_tag(project_tag(path), self._usage), update_answer=update_answer)
+            except KeyboardInterrupt:  # Ctrl+C while Maude itself waits (a prompt, a check): back to the list, no trace
+                page = None
         if page:  # refused (Work/Home or a missing key): Settings on the page that fixes it
             self.push_screen(CredsEntryScreen(page, path), lambda _s: self.apply_policy())
         # Auto-clear the checkbox after use — fresh-context is a one-shot
@@ -10550,7 +10585,10 @@ def print_claude_env() -> int:
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--open":
-        sys.exit(headless_open(sys.argv[2:]))
+        try:
+            sys.exit(headless_open(sys.argv[2:]))
+        except KeyboardInterrupt:
+            sys.exit(130)
     if len(sys.argv) > 1 and sys.argv[1] == "--claude-env":
         sys.exit(print_claude_env())
     if len(sys.argv) > 1 and sys.argv[1] == "--github":
