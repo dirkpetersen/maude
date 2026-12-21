@@ -206,7 +206,7 @@ out("p.reader", f'{ns["claude_bypass_on"]({"claude_bypass": True}, "linux-sandbo
                 f'{ns["claude_bypass_on"]({}, "linux-sandbox")}')
 out("p.default.off", ns["SETTINGS_DEFAULTS"]["claude_bypass"])
 
-# ── Kiro gets --trust-all-tools in the sandbox only ──
+# ── Kiro gets --trust-all-tools in the sandbox always (native: only with the Settings box) ──
 out("kiro", ns["tool_command"]("Kiro CLI", "auto", False))
 
 # ── ~/.claude/settings.json defaultMode merge: other keys untouched, corrupt file refused ──

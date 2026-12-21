@@ -34,7 +34,7 @@ The columns are in the order Agent, Provider, Model. There is no Thinking column
 | Codex | `codex` | `-m` | `resume --last` |
 | Antigravity | `agy` | `--model` | `-c` |
 | Grok CLI | `grok` | `-m` | `-c` |
-| Kiro CLI | `kiro-cli chat` (in the sandbox with `--trust-all-tools`: Kiro does not ask before it acts) | `--model` | `--resume` |
+| Kiro CLI | `kiro-cli chat` (`--trust-all-tools` always in the sandbox, outside it only with the Kiro box ticked: Kiro does not ask before it acts) | `--model` | `--resume` |
 | GitHub Copilot CLI | `copilot` | `--model` | `--continue` |
 | OpenCode | `opencode` | `--model provider/model` | `--continue` |
 | Crush | `crush` | `--model provider/model` | `--continue` |

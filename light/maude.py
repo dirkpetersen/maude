@@ -1877,12 +1877,12 @@ def default_model(agent: str) -> str:
     return DEFAULT_MODEL if agent == DEFAULT_TOOL else MODEL_AUTO
 
 
-def tool_command(tool: str, model: str, fresh: bool) -> list[str]:
+def tool_command(tool: str, model: str, fresh: bool, trust_all: bool = False) -> list[str]:
     """Command line of an agent. model "auto" (or anything not acceptable for the agent) passes no model, so the
     agent starts on its own default. `fresh` starts without resuming the previous session. The binary names come
     from AGENT_BIN. Flags: Claude Code `claude [model] --continue`; Codex `codex -m M [resume
     --last]`; Antigravity `agy --model M -c`; Grok `grok -m M -c`; Kiro `kiro-cli chat [--trust-all-tools,
-    sandbox only] --model M --resume`; Copilot `copilot --model M --continue`; OpenCode `opencode --model P/M --continue`;
+    sandbox always, native only with the Settings box (trust_all)] --model M --resume`; Copilot `copilot --model M --continue`; OpenCode `opencode --model P/M --continue`;
     Crush `crush --model P/M --continue`. Claude Code is started by claude_launch, not from here."""
     m = model if (model != MODEL_AUTO and model_ok(tool, model)) else ""
     cont = [] if fresh else ["--continue"]
@@ -1898,8 +1898,8 @@ def tool_command(tool: str, model: str, fresh: bool) -> list[str]:
     if tool == "Grok CLI":
         return [exe, *opt("-m"), *([] if fresh else ["-c"])]
     if tool == "Kiro CLI":
-        # Owner policy: no permission questions in the sandbox. Never on Windows/macOS.
-        return [exe, "chat", *([] if is_native() else ["--trust-all-tools"]), *opt("--model"),
+        # Owner policy: no permission questions in the sandbox. On Windows/macOS only with the Settings box.
+        return [exe, "chat", *(["--trust-all-tools"] if (not is_native() or trust_all) else []), *opt("--model"),
                 *([] if fresh else ["--resume"])]
     return [exe, *opt("--model"), *cont]  # GitHub Copilot CLI, OpenCode, Crush
 
@@ -3228,7 +3228,8 @@ def launch_spec(agent: str, provider: str, model: str, tag: str | None, fresh: b
             if provider == "foundry":  # the newest gpt-*-astra that a clear check found (it ran before the launch)
                 cs = ctx.get("claude") or {}
                 model = foundry_ids(cs.get("fcache"), {**ctx["environ"], **(cs.get("rc") or {})}).get("CODEX", model)
-        argv = tool_command(agent, MODEL_AUTO if agent in ("OpenCode", "Crush") else model, fresh)
+        argv = tool_command(agent, MODEL_AUTO if agent in ("OpenCode", "Crush") else model, fresh,
+                           ctx.get("kiro_allow_all") is True)
         env = scrub_env(ctx["environ"], keep, aws_files=(agent != "Kiro CLI"))
         if provider == "google":  # three variable names read the same key: only the saved one is added below
             for var in PLATFORM_ENV["google"][0]:
@@ -5806,11 +5807,9 @@ def kiro_permissions_path() -> Path:
 
 
 def apply_kiro_allow_all(on: bool, path: Path | None = None) -> str:
-    """Switch the Kiro "allow all actions" rule on or off in permissions.yaml (on is refused outside the sandbox). Only a file that starts with the
+    """Switch the Kiro "allow all actions" rule on or off in permissions.yaml (all platforms). Only a file that starts with the
     marker `# managed by maude` is ever rewritten or deleted; a file of the user without it is never touched.
     Returns "" or a short note for the user. Raises OSError when the write fails."""
-    if on and is_native():  # a bypass: never outside the sandbox
-        return "Kiro: allow all actions works only in the Maude sandbox."
     path = path or kiro_permissions_path()
     try:
         first = path.read_text(encoding="utf-8", errors="replace").split("\n", 1)[0].strip()
@@ -6621,20 +6620,9 @@ class CredsEntryScreen(ModalScreen[bool]):
                 yield Checkbox("Skip permission prompts for Claude Code (bypassPermissions)",
                                id="creds-bypass", value=self._bypass_at_open)
             yield Label("─" * 32)
-            if is_native():  # a bypass: sandbox only. An old managed permissions.yaml is removed (a user's own file stays).
-                try:
-                    apply_kiro_allow_all(False)
-                    s = load_settings()
-                    if s.get("kiro_allow_all"):  # a stale True from an older build: clear it, the box is gone natively
-                        s["kiro_allow_all"] = False
-                        save_settings(s)
-                except OSError:
-                    pass
-                yield Label("Kiro: allow all actions is offered only in the Maude sandbox.", id="creds-kiro-warn")
-            else:
-                self._kiro_at_open = load_settings().get("kiro_allow_all") is True
-                yield Checkbox("Kiro: allow all actions without asking (permissions.yaml)",
-                               id="creds-kiro", value=self._kiro_at_open)
+            self._kiro_at_open = load_settings().get("kiro_allow_all") is True
+            yield Checkbox("Kiro: allow all actions without asking (permissions.yaml)",
+                           id="creds-kiro", value=self._kiro_at_open)
         with Vertical(id="creds-pane-keys", classes="creds-pane"):
             yield Label("Platform:")
             yield Select([(label, key) for key, label in USAGE_PLATFORMS if key in KEY_PLATFORMS],
@@ -6855,10 +6843,13 @@ class CredsEntryScreen(ModalScreen[bool]):
     def _save_kiro(self) -> None:
         """All platforms: store the Kiro "allow all" tick (only when it changed) and write or remove the managed
         ~/.kiro/settings/permissions.yaml now."""
-        if is_native():  # no checkbox natively
-            return
         on = self.query_one("#creds-kiro", Checkbox).value
         if on == self._kiro_at_open:
+            if not on:  # off: a managed file left behind (lost or reset settings.json) must not keep allowing all
+                try:
+                    apply_kiro_allow_all(False)
+                except OSError as err:
+                    raise OSError(f"the Kiro permission file ({err})") from None
             return
         try:
             note = apply_kiro_allow_all(on)
@@ -6873,6 +6864,9 @@ class CredsEntryScreen(ModalScreen[bool]):
         if not save_settings(s):
             raise OSError("the Kiro setting (could not write ~/.maude/settings.json)")
         self._kiro_at_open = on
+        if on and is_native():
+            self.app.notify("Outside the sandbox Kiro can then change any file on this computer without asking.",
+                            severity="warning", timeout=10)
         if note:
             self.app.notify(note, timeout=10)
 

@@ -855,7 +855,7 @@ try:
             assert [str(b.label) for b in scr.query_one("#creds-tabs").query(Button)] == ["Work/Home", "Keys/Auth", "Custom", "Paste"]
             assert scr.mode == "workhome" and scr.query_one("#creds-pane-workhome").display
             assert len(scr.query("#creds-native-only")) == 0
-            assert len(scr.query("#creds-pane-workhome Checkbox")) == 41  # the split switch and 40 ticks
+            assert len(scr.query("#creds-pane-workhome Checkbox")) == 42  # the split switch, 40 ticks and the Kiro box
             tick = lambda sec, key, mode: scr.query_one("#" + scr._usage_box(sec, key, mode), Checkbox)
             for sec, rows in (("agents", maude.USAGE_AGENTS), ("platforms", maude.USAGE_PLATFORMS)):
                 assert len(rows) == (9 if sec == "agents" else 11)
@@ -1201,21 +1201,23 @@ try:
         assert json.loads(claude_settings.read_text()) == {"statusLine": {"type": "command"},
                                                            "permissions": {"defaultMode": "bypassPermissions"}}
         assert not azure_rc.exists() and not rc_file.exists()
-        # on Windows/macOS the box is not there at all
+        # the Kiro box is there natively too: ticking it writes the managed file and warns, unticking removes it
         kf = home / ".kiro" / "settings" / "permissions.yaml"
-        kf.parent.mkdir(parents=True, exist_ok=True)
-        kf.write_text(maude.KIRO_RULES)  # an old managed file: opening Settings natively removes it
-        st = maude.load_settings(); st["kiro_allow_all"] = True; maude.save_settings(st)  # and clears the old setting
         async with maude.MaudeApp().run_test(size=(140, 50)) as pilot:
             scr = await open_settings(pilot)
-            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 41
-            assert not scr.query("#creds-kiro"), "Kiro allow-all is a bypass: not offered natively"
-            assert "only in the Maude sandbox" in str(scr.query_one("#creds-kiro-warn").render())
-            assert not kf.exists() and maude.load_settings().get("kiro_allow_all") is False
-            assert not maude.claude_bypass_on(maude.load_settings(), "windows"), "Claude bypass is never native"
+            assert not scr.query("#creds-bypass") and len(scr.query("#creds-pane-workhome Checkbox")) == 42
+            scr.query_one("#creds-kiro", Checkbox).value = True
             scr.query_one("#btn-creds-save").press(); await pilot.pause()
             await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
-            assert maude.load_settings().get("kiro_allow_all") is not True
+            assert kf.read_text() == maude.KIRO_RULES and maude.load_settings().get("kiro_allow_all") is True
+            assert "--trust-all-tools" in maude.tool_command("Kiro CLI", "auto", False, True)
+            assert not maude.claude_bypass_on(maude.load_settings(), "windows"), "Claude bypass is never native"
+            scr = await open_settings(pilot)
+            assert scr.query_one("#creds-kiro", Checkbox).value is True
+            scr.query_one("#creds-kiro", Checkbox).value = False
+            scr.query_one("#btn-creds-save").press(); await pilot.pause()
+            await wait_until(pilot, lambda: len(pilot.app.screen_stack) == 1)
+            assert not kf.exists() and maude.load_settings().get("kiro_allow_all") is False
         akey_file.unlink()
         s = maude.load_settings(); s.pop("anthropic_key_active", None); s.pop("claude_bypass", None); maude.save_settings(s)
         claude_settings.unlink()

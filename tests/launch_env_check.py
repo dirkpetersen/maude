@@ -106,7 +106,7 @@ kp.unlink()
 check("Claude bypass never native", not maude.claude_bypass_on({"claude_bypass": True}, "windows") and not maude.claude_bypass_on({"claude_bypass": True}, "macos")
       and maude.claude_bypass_on({"claude_bypass": True}, "linux-sandbox"))
 check("kiro box does not turn Claude bypass on", not maude.claude_bypass_on({"kiro_allow_all": True}, "linux-sandbox"))
-check("--trust-all-tools for Kiro only, and only in the sandbox",
+check("--trust-all-tools for Kiro only, and always in the sandbox",
       [a for a in maude.AGENTS if "--trust-all-tools" in maude.tool_command(a, "auto", False)] == ([] if maude.is_native() else ["Kiro CLI"]))
 
 # D: review fixes. 2a/2b: Foundry user whose last agent was Kiro; never lower a tick; the notice names the raised ticks.
@@ -611,9 +611,16 @@ _st = maude.load_settings(); _st.pop("projects_migrated", None); maude.save_sett
 maude.IS_MAC = True
 try:
     kp.parent.mkdir(parents=True, exist_ok=True)
-    check("K5: allow-all is refused natively", "sandbox" in maude.apply_kiro_allow_all(True) and not kp.exists())
-    kp.write_text(maude.KIRO_RULES)
-    check("K5: native off removes an old managed file", maude.apply_kiro_allow_all(False) == "" and not kp.exists())
+    check("K5: native on writes the managed file", maude.apply_kiro_allow_all(True) == "" and kp.read_text() == maude.KIRO_RULES)
+    check("K5: native off removes the managed file", maude.apply_kiro_allow_all(False) == "" and not kp.exists())
+    kp.write_text("rules: []\n")
+    check("K5: native user file untouched", "your own file" in maude.apply_kiro_allow_all(True) and maude.apply_kiro_allow_all(False) == "" and kp.read_text() == "rules: []\n")
+    kp.unlink()
+    check("K5: native argv has --trust-all-tools only with the box",
+          "--trust-all-tools" not in maude.tool_command("Kiro CLI", "auto", False)
+          and "--trust-all-tools" in maude.tool_command("Kiro CLI", "auto", False, True)
+          and "--trust-all-tools" in maude.launch_spec("Kiro CLI", "login", "auto", "work", False, dict(ctx0(), kiro_allow_all=True))[0]
+          and "--trust-all-tools" not in maude.launch_spec("Kiro CLI", "login", "auto", "work", False, ctx0())[0])
     check("K9: native with no detected backend does not mark the migration done",
           maude.migrate_workhome([], {"rc": {}, "logged_in": False, "environ": {}, "parked": False, "key": "", "aws": ""}) is None
           and maude.load_settings().get("projects_migrated") != 1)
