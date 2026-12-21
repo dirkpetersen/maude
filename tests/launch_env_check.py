@@ -390,7 +390,7 @@ maude.save_tool("Kiro CLI")  # the global last agent must not leak
 us, cu = maude.load_usage(), maude.load_custom()
 def dctx(rc=None, keys=None):
     c = maude.launch_context()
-    c["claude"] = {**c["claude"], "rc": rc or {}, "aws": "", "parked": False, "logged_in": False}
+    c["claude"] = {**c["claude"], "rc": rc or {}, "aws": "", "logged_in": False}
     c["keys"] = keys or {}
     return c
 FRC = {"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic", "ANTHROPIC_FOUNDRY_API_KEY": "k"}
@@ -489,14 +489,14 @@ def run_h(backend_state, names):
 
 
 stf = dict(maude.claude_state(), logged_in=False, rc={"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
-                                                     "ANTHROPIC_FOUNDRY_API_KEY": "fk"}, key="", parked=False)
+                                                     "ANTHROPIC_FOUNDRY_API_KEY": "fk"}, key="")
 res_h, recs_h, uh = run_h(stf, ["h1", "h2", "h3"])
 check("H: global Kiro + Foundry: all Work, Claude Code, provider foundry",
       all(r.get("tag") == "work" and r.get("agent") == "Claude Code" and r.get("provider") == "foundry" for r in recs_h), recs_h)
 check("H: Kiro Home tick not raised", not uh["agents"]["Kiro CLI"]["home"] and not uh["agents"]["GitHub Copilot CLI"]["home"], uh["agents"]["Kiro CLI"])
 check("H: result has no forced count and the notice names Foundry", res_h["count"] == 3 and "forced" not in res_h
       and "tag Work because you use Azure Foundry" in maude.workhome_notice_text(res_h))
-stl = dict(maude.claude_state(), logged_in=True, rc={}, key="", parked=False)
+stl = dict(maude.claude_state(), logged_in=True, rc={}, key="")
 res_h, recs_h, uh = run_h(stl, ["l1", "l2"])
 check("H: global Kiro + login: all Home, Claude Code, provider login",
       all(r.get("tag") == "home" and r.get("agent") == "Claude Code" and r.get("provider") == "anthropic" for r in recs_h), recs_h)
@@ -581,10 +581,10 @@ check("J: no saved key opens Settings on Perplexity", maude.launch_block("Perple
 
 
 # K: native fixes (item numbers of the native-mode review). Platform flags are forced for the block and restored.
-def native_ctx(plat="macos", rc=None, environ=None, aws="", parked=False):
+def native_ctx(plat="macos", rc=None, environ=None, aws=""):
     c = ctx0()
     c["platform"] = plat
-    c["claude"] = dict(c["claude"], platform=plat, rc=rc or {}, environ=environ or {}, aws=aws, parked=parked, logged_in=False)
+    c["claude"] = dict(c["claude"], platform=plat, rc=rc or {}, environ=environ or {}, aws=aws, logged_in=False)
     return c
 kn = native_ctx()
 check("K1: AWS Kiro refused natively, Settings page workhome",
@@ -615,7 +615,7 @@ try:
     kp.write_text(maude.KIRO_RULES)
     check("K5: native off removes an old managed file", maude.apply_kiro_allow_all(False) == "" and not kp.exists())
     check("K9: native with no detected backend does not mark the migration done",
-          maude.migrate_workhome([], {"rc": {}, "logged_in": False, "environ": {}, "parked": False, "key": "", "aws": ""}) is None
+          maude.migrate_workhome([], {"rc": {}, "logged_in": False, "environ": {}, "key": "", "aws": ""}) is None
           and maude.load_settings().get("projects_migrated") != 1)
     check("Kd: macOS keys treat NFC and NFD names as one", maude._pkey("/p/\u00e9A") == maude._pkey("/p/e\u0301a"))
     check("Ka: natively only the Perplexity CLI keeps the Perplexity key",
@@ -624,7 +624,7 @@ finally:
     maude.IS_MAC = real_mac
 check("Ka: in the sandbox every agent still gets it (pplx is a tool)", "perplexity" in maude.launch_keep("login", "work", usage, "Codex"))
 check("K9: the sandbox migration still marks itself done",
-      maude.migrate_workhome([], {"rc": {}, "logged_in": False, "environ": {}, "parked": False, "key": "", "aws": ""}) is not None
+      maude.migrate_workhome([], {"rc": {}, "logged_in": False, "environ": {}, "key": "", "aws": ""}) is not None
       and maude.load_settings().get("projects_migrated") == 1)
 # K7: project names
 vp = home / "vp"

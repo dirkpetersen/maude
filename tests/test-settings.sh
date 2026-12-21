@@ -27,17 +27,17 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "SETTINGS_FILE", "SETTINGS_DEFAULTS", "_parse_settings", "_decode_state", "load_settings", "save_settings",
         "maude_dir", "clauderc_path", "clauderc_inactive_path", "CRED_KEY_RE", "parse_clauderc",
         "_unquote_rc_value", "_sh_quote", "_write_private", "_decode_text_strict", "read_clauderc", "write_clauderc",
-        "merge_clauderc", "remove_clauderc_keys", "_parse_rc_strict", "park_clauderc", "ANTHROPIC_ACTIVE_SETTING",
+        "merge_clauderc", "remove_clauderc_keys", "migrate_parked_clauderc", "ANTHROPIC_ACTIVE_SETTING",
         "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "anthropic_key_file", "opencode_key_file",
         "_one_line", "read_secret", "write_secret", "remove_secret", "active_anthropic_key",
         "with_active_anthropic_key", "apply_anthropic_key", "OPENCODE_PROVIDER", "OPENCODE_NPM", "OPENCODE_KEY_REF",
         "opencode_config_path", "opencode_url_error", "_opencode_load", "_opencode_store", "read_opencode_custom",
         "merge_opencode_config", "remove_opencode_custom", "KEY_AGENTS",
-        "OPENCODE_PREV_MODEL_SETTING", "replace_retry", "bedrock_parked_state", "has_backend_selector",
+        "OPENCODE_PREV_MODEL_SETTING", "replace_retry",
         "claude_env_from", "plat_claude_env", "plat_tool_env", "claude_backend", "claude_env_extra", "claude_state",
         "claude_model_ids", "FOUNDRY_VERSIONS", "FOUNDRY_ONE_M", "FOUNDRY_FILE", "foundry_older_on", "foundry_file_read", "foundry_bind", "foundry_ids", "foundry_id", "foundry_fallbacks", "apply_env", "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV",
         "claude_bypass_on", "have_claude_login", "plat_real_claude",
-        "drop_parked_key_dup", "_PARKED_ENV_VARS", "_AMBIENT_ENV_VAR", "_load_ambient_snapshot", "_AMBIENT_AT_START", "parked_env_to_drop", "_DUMMY_API_KEY", "_BEDROCK_PROFILE_RE", "AWS_CONFIG_PATH", "credentials_configured", "NATIVE_CRED_ENV",
+        "_PARKED_ENV_VARS", "_AMBIENT_ENV_VAR", "_load_ambient_snapshot", "_AMBIENT_AT_START", "_DUMMY_API_KEY", "_BEDROCK_PROFILE_RE", "AWS_CONFIG_PATH", "credentials_configured", "NATIVE_CRED_ENV",
         "AGENTS", "USAGE_MODES", "USAGE_AGENTS", "USAGE_PLATFORMS", "USAGE_WORK_BY_DEFAULT", "USAGE_HOME_TOO", "USAGE_OFF_BY_DEFAULT", "usage_defaults", "load_usage", "split_on", "eff_tag", "usage_share_file", "USAGE_SHARE", "SHARE_DIR", "_share_dir_linked", "_read_share_json",
         "agent_allowed_in", "platform_allowed_in", "CUSTOM_TYPES", "load_custom"}
 
@@ -110,11 +110,9 @@ for plat, tag in (("win32", "win"), ("darwin", "mac")):
     check(f"{tag}.inactive.env", e.get("ANTHROPIC_API_KEY") != "sk-ant-k1" and e.get("CLAUDE_CODE_USE_FOUNDRY") == "1", e)
     check(f"{tag}.inactive.clauderc_flags_unchanged", ns["read_clauderc"]().get("CLAUDE_CODE_USE_FOUNDRY") == "1")
     check(f"{tag}.inactive.not_in_toolenv", "ANTHROPIC_API_KEY" not in ns["plat_tool_env"]("OpenCode"))
-    # a clauderc rewrite / parking (Default to AWS Bedrock) cannot strand the key: it is not in clauderc
+    # a clauderc rewrite cannot strand the key: it is not in clauderc
     ns["apply_anthropic_key"]("", True)
-    ns["park_clauderc"](True)
-    check(f"{tag}.parked.key_still_injected", ns["plat_claude_env"]().get("ANTHROPIC_API_KEY") == "sk-ant-k1" and ns["clauderc_inactive_path"]().exists())
-    ns["park_clauderc"](False)
+    check(f"{tag}.key_still_injected", ns["plat_claude_env"]().get("ANTHROPIC_API_KEY") == "sk-ant-k1")
     # a key pasted into clauderc (Paste pane) stays while a key file exists (the stored key wins, the file is never overwritten)
     ns["apply_anthropic_key"]("", False)
     ns["merge_clauderc"]({"ANTHROPIC_API_KEY": "sk-ant-pasted"})
@@ -165,79 +163,9 @@ ns["write_clauderc"]({"C": "3"})
 check("write_private.symlink_written_through", rcp.is_symlink() and tgt.read_text() == "export C='3'\n" and mode(tgt) == "0o600", tgt.read_text())
 rcp.unlink(); tgt.unlink()
 reset()
-# bedrock_parked_state(): the one predicate for the Settings box reader and plat_claude_env()
-ns = load("win32")
-rc, inactive = ns["clauderc_path"](), ns["clauderc_inactive_path"]()
-check("parked.none", ns["bedrock_parked_state"]() is False)
-ns["write_clauderc"]({"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-west-2"}, inactive)
-check("parked.only_inactive", ns["bedrock_parked_state"]() is True)
-rc.write_text("")
-check("parked.empty_active", ns["bedrock_parked_state"]() is True)
-rc.write_bytes(b"\xff\xfe\x00bad\xff")
-check("parked.undecodable_active", ns["bedrock_parked_state"]() is True)
-ns["write_clauderc"]({"AWS_REGION": "eu-west-1"}, rc)
-check("parked.both_active_without_foundry_flag", ns["bedrock_parked_state"]() is True)
-ns["write_clauderc"]({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_API_KEY": "fk"}, rc)
-check("parked.both_active_foundry_means_not_parked", ns["bedrock_parked_state"]() is False)
-for what, vals in (("base_url", {"ANTHROPIC_BASE_URL": "https://my.proxy/v1", "ANTHROPIC_API_KEY": "k"}), ("api_key_only", {"ANTHROPIC_API_KEY": "sk-ant-x"}),
-                   ("auth_token_only", {"ANTHROPIC_AUTH_TOKEN": "t"})):
-    ns["write_clauderc"](vals, rc)   # an active backend selector next to a parked Bedrock: that backend is effective
-    check(f"parked.both_active_{what}_means_not_parked", ns["bedrock_parked_state"]() is False)
-ns["write_clauderc"]({"OPENAI_API_KEY": "o", "AWS_REGION": "x"}, rc)   # non-backend variables are no selector
-check("parked.both_active_non_backend_still_parked", ns["bedrock_parked_state"]() is True)
-# the effective order: an active CLAUDE_CODE_USE_BEDROCK=1 beats a key (Bedrock drops it), a base URL / Foundry flag beats Bedrock
-ns["write_clauderc"]({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_API_KEY": "sk-ant-x"}, rc)
-check("parked.native.bedrock_flag_plus_key_is_parked", ns["bedrock_parked_state"]() is True)
-ns["write_clauderc"]({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_BASE_URL": "https://my.proxy/v1"}, rc)
-check("parked.native.base_url_beats_bedrock_flag", ns["bedrock_parked_state"]() is False)
-ns["write_clauderc"]({"CLAUDE_CODE_USE_BEDROCK": "1", "CLAUDE_CODE_USE_FOUNDRY": "1"}, rc)
-check("parked.native.foundry_flag_beats_bedrock_flag", ns["bedrock_parked_state"]() is False)
-# sandbox: the wrapper has no plain-key or auth-token branch, so a key or token alone selects nothing
-rc.unlink(); inactive.unlink()
-nsl = load("linux")
-rcl, inl = nsl["clauderc_path"](), nsl["clauderc_inactive_path"]()
-nsl["write_clauderc"]({"CLAUDE_CODE_USE_BEDROCK": "1"}, inl)
-for what, vals, expect in (("key_only", {"ANTHROPIC_API_KEY": "sk-ant-x"}, True), ("token_only", {"ANTHROPIC_AUTH_TOKEN": "t"}, True),
-                           ("bedrock_flag_plus_key", {"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_API_KEY": "k"}, True),
-                           ("base_url", {"ANTHROPIC_BASE_URL": "https://my.proxy/v1"}, False), ("foundry_flag", {"CLAUDE_CODE_USE_FOUNDRY": "1"}, False)):
-    nsl["write_clauderc"](vals, rcl)
-    check(f"parked.sandbox.{what}", nsl["bedrock_parked_state"]() is expect, vals)
-rcl.unlink(); inl.unlink()
-ns = load("win32")
-rc, inactive = ns["clauderc_path"](), ns["clauderc_inactive_path"]()
-ns["write_clauderc"]({"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-west-2"}, inactive)
-ns["write_clauderc"]({"AWS_REGION": "eu-west-1"}, rc)
-ns["write_clauderc"]({"ANTHROPIC_BASE_URL": ""}, rc)                   # an empty value selects nothing
-check("parked.empty_selector_value_ignored", ns["bedrock_parked_state"]() is True)
-rc.unlink(); inactive.unlink()
-# plat_claude_env natively: both files, active only has AWS_REGION -> Bedrock effective, the active vars still pass
-(home / ".aws").mkdir(exist_ok=True); (home / ".aws" / "config").write_text("[profile bedrock]\nregion = us-west-2\n")
-ns = load("win32")
-ns["write_clauderc"]({"CLAUDE_CODE_USE_BEDROCK": "1", "AWS_REGION": "us-west-2"}, ns["clauderc_inactive_path"]())
-ns["write_clauderc"]({"AWS_REGION": "eu-west-1", "MY_VAR": "x"}, ns["clauderc_path"]())
-e = ns["plat_claude_env"]()
-check("parked.env.both_files_bedrock", e.get("CLAUDE_CODE_USE_BEDROCK") == "1" and e.get("AWS_REGION") == "eu-west-1" and e.get("MY_VAR") == "x", e)
-ns["write_clauderc"]({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f", "ANTHROPIC_FOUNDRY_API_KEY": "fk"}, ns["clauderc_path"]())
-e = ns["plat_claude_env"]()
-check("parked.env.stale_inactive_next_to_active_foundry", e.get("ANTHROPIC_BASE_URL") == "https://f" and e.get("CLAUDE_CODE_USE_BEDROCK") == "0", e)
-# active ANTHROPIC_API_KEY only next to a parked Bedrock: the direct key is what Claude gets (as on main), not Bedrock.
-# have_claude_login is stubbed False by load() (default login=False): with a claude.ai login the wrapper rule would strip the key.
-ns["write_clauderc"]({"ANTHROPIC_API_KEY": "sk-ant-direct"}, ns["clauderc_path"]())
-e = ns["plat_claude_env"]()
-check("parked.env.active_api_key_only_is_direct", e.get("ANTHROPIC_API_KEY") == "sk-ant-direct" and e.get("CLAUDE_CODE_USE_BEDROCK") != "1", e)
-(home / ".aws" / "config").unlink()
 reset()
 # secrets are written atomically: no temp file is left behind
 check("secret.no_tmp_left", not [q for q in (home / ".maude").iterdir() if q.name.startswith(".secret-")])
-# ── re-parking drops only Maude's own copy of a selector, never one the user's environment had at startup ──
-pd = ns["parked_env_to_drop"]
-act = {"ANTHROPIC_BASE_URL": "https://p", "ANTHROPIC_API_KEY": "k1", "AWS_REGION": "r"}
-check("drop.maude_copy_popped", sorted(pd(act, {"ANTHROPIC_BASE_URL": "https://p", "ANTHROPIC_API_KEY": "k1"}, {}))
-      == ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"])
-check("drop.ambient_same_value_kept", pd(act, {"ANTHROPIC_API_KEY": "k1"}, {"ANTHROPIC_API_KEY": "k1"}) == [])
-check("drop.different_value_kept", pd(act, {"ANTHROPIC_API_KEY": "mine"}, {}) == [])
-check("drop.ambient_other_value_still_popped", pd(act, {"ANTHROPIC_API_KEY": "k1"}, {"ANTHROPIC_API_KEY": "old"}) == ["ANTHROPIC_API_KEY"])
-check("drop.not_in_file_kept", pd({"AWS_REGION": "r"}, {"ANTHROPIC_API_KEY": "k1"}, {}) == [])
 check("drop.snapshot_is_dict", isinstance(ns["_AMBIENT_AT_START"], dict))
 # the snapshot survives a Reload (os.execv): the first process leaves it in MAUDE_AMBIENT_AT_START as JSON
 ld = ns["_load_ambient_snapshot"]
@@ -266,22 +194,6 @@ os.environ.pop("ANTHROPIC_API_KEY", None)
 reset()
 eb = {**ev, "MAUDE_AMBIENT_AT_START": "[" * 200000}
 check("snap.invalid.recursion", ld(eb) == ev and "MAUDE_AMBIENT_AT_START" not in eb)
-# the saved key's duplicate leaves clauderc.inactive on the Bedrock flip, nothing else does
-nsd = load("win32")
-dd, ip = nsd["drop_parked_key_dup"], nsd["clauderc_inactive_path"]()
-nsd["write_clauderc"]({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_API_KEY": "sk-k"}, ip)
-check("dup.removed", dd("sk-k") is True and nsd["read_clauderc"](ip) == {"CLAUDE_CODE_USE_BEDROCK": "1"}, nsd["read_clauderc"](ip))
-nsd["write_clauderc"]({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_API_KEY": "other"}, ip)
-check("dup.different_key_kept", dd("sk-k") is False and nsd["read_clauderc"](ip).get("ANTHROPIC_API_KEY") == "other")
-nsd["write_clauderc"]({"ANTHROPIC_API_KEY": "sk-k"}, ip)
-check("dup.key_only_file_left", dd("sk-k") is False and nsd["read_clauderc"](ip) == {"ANTHROPIC_API_KEY": "sk-k"} and ip.exists())
-ip.write_bytes(bytes([0xff, 0xfe, 0x00, 0x80, 0x81, 0xc3, 0x28]))
-raw = ip.read_bytes()
-check("dup.undecodable_skipped", dd("sk-k") is False and ip.read_bytes() == raw)
-ip.unlink()
-check("dup.missing_file", dd("sk-k") is False)
-check("dup.empty_key", dd("") is False)
-reset()
 # ── OpenCode URL validation ──
 e = ns["opencode_url_error"]
 for url, ok in (("https://h.example/v1", True), ("https://h.example:8443/v1", True), ("http://localhost:11434/v1", True),

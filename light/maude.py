@@ -447,56 +447,42 @@ def clauderc_path(create: bool = False) -> Path:
     return (maude_dir() if create else STATE_DIR) / "clauderc"
 
 
-def has_backend_selector(rc: dict, native: bool | None = None) -> bool:
-    """True if the parsed active clauderc `rc` selects a backend itself, mirroring the order in which the backend is
-    effectively chosen: a non-empty ANTHROPIC_BASE_URL or CLAUDE_CODE_USE_FOUNDRY=1 selects one everywhere (the sandbox
-    wrapper checks the base URL first, then the login, then the Foundry flag); otherwise CLAUDE_CODE_USE_BEDROCK=1 means
-    Bedrock itself (it drops a key: wrapper and claude_env_from), so it is no selector; otherwise a plain
-    ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN selects a direct backend on Windows/macOS only (claude_env_from passes
-    it), while the sandbox wrapper has no plain-key or auth-token branch, so there they select nothing."""
-    native = is_native() if native is None else native
-    if rc.get("ANTHROPIC_BASE_URL") or rc.get("CLAUDE_CODE_USE_FOUNDRY") == "1":
-        return True
-    if rc.get("CLAUDE_CODE_USE_BEDROCK") == "1":
-        return False
-    return native and bool(rc.get("ANTHROPIC_API_KEY") or rc.get("ANTHROPIC_AUTH_TOKEN"))
-
-
-def bedrock_parked_state() -> bool:
-    """"Default to AWS Bedrock" is on by way of the parked file. The one predicate the Settings box reader and
-    plat_claude_env() share. False without clauderc.inactive. With it: parked when the active clauderc is missing,
-    empty or undecodable, or holds no backend selector (has_backend_selector: a Paste/Bedrock/Foundry save re-created
-    it while parked, e.g. only AWS_REGION: Bedrock stays the default). An active file with a backend selector (a stale
-    .inactive next to a live Foundry, custom-endpoint or, natively, direct-key setup) is not parked: that backend is
-    the effective one."""
-    if not clauderc_inactive_path().exists():
-        return False
-    return not has_backend_selector(read_clauderc())
-
-
 def clauderc_inactive_path() -> Path:
-    """Where clauderc is parked while "Default to AWS Bedrock" is on (same toggle on every platform)."""
+    """The file an old "Default to AWS Bedrock" box parked clauderc as. Only migrate_parked_clauderc reads it."""
     p = clauderc_path()
     return p.with_name(p.name + ".inactive")
+
+
+def migrate_parked_clauderc() -> bool:
+    """Once per machine in effect: the box "Default to AWS Bedrock" is gone (each project picks its provider), so a
+    clauderc it parked as clauderc.inactive is moved back, but only when no active clauderc exists. With both files
+    nothing is touched (the active one is used). A rename keeps the 0600 mode and is atomic. True when moved."""
+    try:
+        active, parked = clauderc_path(), clauderc_inactive_path()
+        if parked.is_file() and not os.path.lexists(active):
+            parked.rename(active)
+            return True
+    except OSError:
+        pass
+    return False
 
 
 _BEDROCK_PROFILE_RE = re.compile(r"^\[(profile\s+)?bedrock\]", re.MULTILINE)
 _DUMMY_API_KEY = "sk-ant-dummy"
 
 
-def claude_backend(rc: dict, environ, logged_in: bool, aws_config: str, parked_bedrock: bool = False,
-                   sandbox: bool = False) -> tuple[str, dict]:
+def claude_backend(rc: dict, environ, logged_in: bool, aws_config: str, sandbox: bool = False) -> tuple[str, dict]:
     """(backend, env). Pure. backend is "custom", "login", "foundry", "bedrock", "anthropic" or "" (unknown: the
     child inherits the environment). env is what the ~/bin/claude dok wrapper would add for it, in the wrapper's
     order of precedence (custom ANTHROPIC_BASE_URL, claude.ai login, Foundry, Bedrock); a None value = remove the
     variable. `rc` = parsed clauderc, `environ` = ambient env, `logged_in` = a claude.ai login exists, `aws_config`
-    = text of ~/.aws/config, `parked_bedrock` = clauderc is parked as .inactive ("Default to AWS Bedrock").
+    = text of ~/.aws/config.
     sandbox=True is the wrapper's own world: it applies without any clauderc, sets the 0 flags always, and an
     ambient [bedrock] profile in ~/.aws/config selects Bedrock even without the flag (so an existing sandbox user
     of any backend keeps it). Windows/macOS (sandbox=False): applies only to a Maude-saved state, ambient files
-    alone never select a backend; with no clauderc, nothing parked and no active key the result is ("", {}), so a
+    alone never select a backend; with no clauderc and no active key the result is ("", {}), so a
     login-only user keeps Claude Code's own model ids."""
-    if not rc and not parked_bedrock and not sandbox:
+    if not rc and not sandbox:
         return "", {}  # Windows/macOS without anything Maude saved: Claude Code's own defaults, nothing pinned
     env: dict = dict(rc)
     merged = {**environ, **rc}  # the wrapper sources clauderc over the environment
@@ -532,7 +518,7 @@ def claude_backend(rc: dict, environ, logged_in: bool, aws_config: str, parked_b
             env["ANTHROPIC_BASE_URL"] = url
             env["ANTHROPIC_API_KEY"] = _DUMMY_API_KEY
             env["CLAUDE_CODE_USE_BEDROCK"] = "0"
-    elif ((rc.get("CLAUDE_CODE_USE_BEDROCK") == "1" or parked_bedrock or sandbox)
+    elif ((rc.get("CLAUDE_CODE_USE_BEDROCK") == "1" or sandbox)
           and _BEDROCK_PROFILE_RE.search(aws_config)):
         backend = "bedrock"
         env.update(CLAUDE_CODE_USE_BEDROCK="1", CLAUDE_CODE_USE_FOUNDRY="0",
@@ -543,9 +529,9 @@ def claude_backend(rc: dict, environ, logged_in: bool, aws_config: str, parked_b
     return backend, env
 
 
-def claude_env_from(rc: dict, environ, logged_in: bool, aws_config: str, parked_bedrock: bool = False) -> dict:
+def claude_env_from(rc: dict, environ, logged_in: bool, aws_config: str) -> dict:
     """The Windows/macOS environment diff of claude_backend (kept for its callers and tests)."""
-    return claude_backend(rc, environ, logged_in, aws_config, parked_bedrock)[1]
+    return claude_backend(rc, environ, logged_in, aws_config)[1]
 
 
 # Model ids per backend, copied from the dok claude-wrapper ("Model Configuration"; the wrapper moves to Fable 5.2 too, in its own repo). Login, Foundry and the
@@ -786,15 +772,14 @@ def foundry_prepare(tool: str, provider: str, model: str, ctx: dict, say=print, 
 
 def claude_state() -> dict:
     """Everything claude_launch needs from this machine (the only impure step)."""
+    migrate_parked_clauderc()
     rc = read_clauderc()
-    parked = bool(bedrock_parked_state()
-                  and read_clauderc(clauderc_inactive_path()).get("CLAUDE_CODE_USE_BEDROCK") == "1")
     try:
         aws = AWS_CONFIG_PATH.read_text(encoding="utf-8", errors="replace")
     except OSError:
         aws = ""
     return {"exe": plat_real_claude(), "rc": rc, "environ": dict(os.environ), "logged_in": have_claude_login(),
-            "aws": aws, "parked": parked, "key": active_anthropic_key(), "platform": current_platform(),
+            "aws": aws, "key": active_anthropic_key(), "platform": current_platform(),
             "bypass": claude_bypass_on(), "fallback": foundry_older_on(),
             "fcache": foundry_file_read() if foundry_older_on() else None}  # None = setting off: today's behaviour
 
@@ -819,7 +804,7 @@ def claude_env_extra(st: dict) -> tuple[str, dict]:
         if sandbox and st["bypass"]:
             extra.update(BYPASS_ENV)
         return "", extra
-    backend, extra = claude_backend(st["rc"], st["environ"], st["logged_in"], st["aws"], st["parked"], sandbox)
+    backend, extra = claude_backend(st["rc"], st["environ"], st["logged_in"], st["aws"], sandbox)
     if st["key"]:  # Settings > Keys/Auth > Anthropic > "Use this API key" wins over everything
         extra = with_active_anthropic_key(extra, st["key"], st["environ"])
         backend = "anthropic"
@@ -1010,8 +995,7 @@ def _decode_text_strict(raw: bytes) -> str:
 
 
 def read_clauderc(path: Path | None = None) -> dict:
-    """Parsed clauderc ({} when missing or unreadable or undecodable). The parked .inactive file is
-    a different name, so it is never read here."""
+    """Parsed clauderc ({} when missing or unreadable or undecodable)."""
     try:
         return parse_clauderc(_decode_text_strict((path or clauderc_path()).read_bytes()))
     except (OSError, ValueError):
@@ -3022,7 +3006,7 @@ def scrub_env(env: dict, keep_platforms, aws_files: bool = True) -> dict:
     return out
 
 
-def detect_claude_backend(rc: dict, logged_in: bool, environ=None, parked_bedrock: bool = False,
+def detect_claude_backend(rc: dict, logged_in: bool, environ=None,
                           anthropic_key: bool = False, aws_config: str = "") -> str | None:
     """"foundry", "bedrock", "login", "anthropic" or None, in the order the backend is chosen (claude_env_from):
     an active Anthropic key (wins natively), custom base URL, claude.ai login, Foundry, Bedrock, then a plain key.
@@ -3037,7 +3021,7 @@ def detect_claude_backend(rc: dict, logged_in: bool, environ=None, parked_bedroc
         return "login"
     if m.get("CLAUDE_CODE_USE_FOUNDRY") == "1" and m.get("ANTHROPIC_FOUNDRY_BASE_URL"):
         return "foundry"
-    if m.get("CLAUDE_CODE_USE_BEDROCK") == "1" or parked_bedrock or (not NATIVE and _BEDROCK_PROFILE_RE.search(aws_config)):
+    if m.get("CLAUDE_CODE_USE_BEDROCK") == "1" or (not NATIVE and _BEDROCK_PROFILE_RE.search(aws_config)):
         return "bedrock"
     return "anthropic" if m.get("ANTHROPIC_API_KEY") or m.get("ANTHROPIC_AUTH_TOKEN") else None
 
@@ -3135,9 +3119,9 @@ def provider_missing(agent: str, provider: str, ctx: dict, model: str = MODEL_AU
             return "" if ok else "foundry"
         if provider == "bedrock":
             if cl.get("platform", "linux-sandbox") == "linux-sandbox":
-                ok = rc.get("CLAUDE_CODE_USE_BEDROCK") == "1" or _BEDROCK_PROFILE_RE.search(cl.get("aws", "")) or cl.get("parked")
+                ok = rc.get("CLAUDE_CODE_USE_BEDROCK") == "1" or _BEDROCK_PROFILE_RE.search(cl.get("aws", ""))
             else:  # natively an ambient [profile bedrock] alone selects nothing (claude_backend): the flag is needed
-                ok = merged.get("CLAUDE_CODE_USE_BEDROCK") == "1" or (cl.get("parked") and _BEDROCK_PROFILE_RE.search(cl.get("aws", "")))
+                ok = merged.get("CLAUDE_CODE_USE_BEDROCK") == "1"
             return "" if ok else "bedrock"
         if provider == "anthropic":
             ok = anthropic_key_ok(claude_key(ctx), rc)  # no key and no login: the Anthropic page
@@ -3197,7 +3181,6 @@ def claude_provider_state(provider: str, base: dict, keep: set, keys: dict, cust
             or {"CLAUDE_CODE_USE_BEDROCK": "0"}
     st["logged_in"] = provider == "login"
     st["key"] = keys.get("anthropic", "") if provider == "anthropic" else ""
-    st["parked"] = bool(base.get("parked")) and provider == "bedrock"
     st["custom"] = ({"url": custom.get("url", ""), "key": keys.get("custom", ""), "model": custom.get("model", "")}
                     if provider == "custom" else None)
     if provider == "kiro":  # the local gateway Maude started (url + token); launch_spec refuses it when it is missing
@@ -3790,7 +3773,7 @@ def claude_hint() -> str:
     """The Claude backend in use today ("foundry", "bedrock", "login" or "anthropic"; "login" when none is found)."""
     try:
         cs = claude_state()
-        return detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], cs["parked"], bool(cs["key"]), cs["aws"]) or "login"
+        return detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], bool(cs["key"]), cs["aws"]) or "login"
     except Exception:
         return "login"
 
@@ -3822,7 +3805,7 @@ def migrate_workhome(folders, state: dict | None = None) -> dict | None:
             return None
         folders = folders() if callable(folders) else folders
         cs = state if state is not None else claude_state()
-        backend = detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], cs["parked"], bool(cs["key"]), cs["aws"])
+        backend = detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], bool(cs["key"]), cs["aws"])
         if backend is None and is_native():  # a macOS Keychain login is invisible here: do not mark done, retry next start
             return None
         projects = load_projects()
@@ -5851,31 +5834,6 @@ def merge_clauderc(values: dict[str, str]) -> None:
     write_clauderc(existing)
 
 
-def _parse_rc_strict(path: Path) -> dict:
-    try:
-        return parse_clauderc(_decode_text_strict(path.read_bytes()))
-    except ValueError:
-        raise OSError(f"{path} is not valid UTF-8/UTF-16 text; it was left untouched") from None
-
-
-def park_clauderc(park: bool) -> None:
-    """Move clauderc to clauderc.inactive (park=True: Bedrock is the default) or back (park=False: Foundry is).
-    When BOTH files exist (a save re-created the active one while the other was parked) nothing is ever deleted
-    unmerged: the values of both are combined (the active file wins on a collision) into the destination and only
-    then the source is removed. An undecodable file makes it refuse (OSError)."""
-    active, inactive = clauderc_path(), clauderc_inactive_path()
-    src, dst = (active, inactive) if park else (inactive, active)
-    if not src.exists():
-        return
-    if not dst.exists():
-        src.rename(dst)
-        return
-    a, b = _parse_rc_strict(src), _parse_rc_strict(dst)
-    merged = {**b, **a} if park else {**a, **b}  # the active file's values win either way
-    write_clauderc(merged, dst)
-    src.unlink()
-
-
 def remove_clauderc_keys(keys) -> None:
     """Delete `keys` from clauderc_path() (other exports stay). A clauderc left empty is removed, so it no
     longer counts as configured credentials. An undecodable file is left untouched (OSError)."""
@@ -5896,15 +5854,14 @@ def remove_clauderc_keys(keys) -> None:
         path.unlink()
 
 
-# ── Settings: secrets kept in their own 0600 files (never in clauderc, so "Default to AWS Bedrock" parking and
-#    clauderc rewrites cannot strand them). The Anthropic API key mode ("Use this API key") is Windows/macOS only for
+# ── Settings: secrets kept in their own 0600 files (never in clauderc, so clauderc rewrites cannot strand them). The Anthropic API key mode ("Use this API key") is Windows/macOS only for
 #    now: the sandbox's ~/bin/claude wrapper only reads clauderc and has no plain-key branch, so the sandbox uses
 #    Claude Login or a pasted `export ANTHROPIC_API_KEY=...` line. ──────────────────────────────────────────────
 ANTHROPIC_ACTIVE_SETTING = "anthropic_key_active"  # settings.json: is the key in ~/.maude/anthropic-key in use?
 _ACTIVE_OFF_VARS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_VERTEX")
 _ACTIVE_UNSET_VARS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN")
 # Backend selectors the Settings saves copy into os.environ (merge_clauderc + os.environ.update). What the user's own
-# shell / Windows environment held at startup is remembered, so re-parking never pops a value that was theirs.
+# shell / Windows environment held at startup is remembered, so Maude never pops a value that was theirs.
 _PARKED_ENV_VARS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 _AMBIENT_ENV_VAR = "MAUDE_AMBIENT_AT_START"  # carries the snapshot across the Reload (set where the TUI exits with 42)
 
@@ -5926,14 +5883,6 @@ def _load_ambient_snapshot(environ) -> dict:
 
 
 _AMBIENT_AT_START = _load_ambient_snapshot(os.environ)
-
-
-def parked_env_to_drop(active: dict, environ, ambient) -> list:
-    """Pure: the selector variables to pop from `environ` when clauderc `active` is parked: those whose value equals
-    the one in the file (so a different value is never touched) and that were not already in the environment, with
-    that same value, when Maude started (`ambient`: set independently by the user, so not Maude's to remove)."""
-    return [k for k in _PARKED_ENV_VARS
-            if k in active and environ.get(k) == active[k] and ambient.get(k) != active[k]]
 
 
 def anthropic_key_file() -> Path:
@@ -6052,22 +6001,6 @@ def apply_anthropic_key(new_key: str, active: bool) -> None:
         remove_clauderc_keys(["ANTHROPIC_API_KEY"])
     if os.environ.get("ANTHROPIC_API_KEY") == key and _AMBIENT_AT_START.get("ANTHROPIC_API_KEY") != key:
         os.environ.pop("ANTHROPIC_API_KEY", None)  # Maude's own copy only, never one the user's environment had
-
-def drop_parked_key_dup(key: str) -> bool:
-    """Best effort: remove ANTHROPIC_API_KEY from clauderc.inactive when it equals `key` (the saved Anthropic key), so
-    unticking "Default to AWS Bedrock" does not bring a duplicate back. A different key, an undecodable file and a
-    file that would be left empty (it marks Bedrock as the default) are left alone. True when it was removed."""
-    try:
-        path = clauderc_inactive_path()
-        vals = read_clauderc(path)  # {} for a missing or undecodable file
-        if not key or vals.get("ANTHROPIC_API_KEY") != key or len(vals) < 2:
-            return False
-        vals.pop("ANTHROPIC_API_KEY")
-        write_clauderc(vals, path)
-        return True
-    except OSError:
-        return False
-
 
 # ── Settings > Custom, OpenAI type: a custom OpenAI-compatible provider in ~/.config/opencode/opencode.json ───────
 # Format (opencode.ai/docs/providers "Custom provider", /docs/config): `provider.<id>.npm` =
@@ -6314,17 +6247,10 @@ def have_bedrock_creds() -> bool:
 def have_foundry_creds() -> bool:
     if os.environ.get("ANTHROPIC_FOUNDRY_API_KEY"):
         return True
-    # Check both the active clauderc and the parked .inactive sibling
-    # (the latter exists when Bedrock is currently the default).
-    for p in (clauderc_path(), clauderc_inactive_path()):
-        if not p.exists():
-            continue
-        try:
-            if "ANTHROPIC_FOUNDRY_API_KEY" in p.read_text():
-                return True
-        except OSError:
-            pass
-    return False
+    try:
+        return "ANTHROPIC_FOUNDRY_API_KEY" in clauderc_path().read_text()
+    except OSError:
+        return False
 
 
 class CredsEntryScreen(ModalScreen[bool]):
@@ -6350,10 +6276,6 @@ class CredsEntryScreen(ModalScreen[bool]):
     sandbox, ~/.maude/clauderc on Windows/macOS) so existing creds
     survive across modes; Bedrock additionally writes
     ~/.aws/credentials + ~/.aws/config under the [bedrock] profile.
-    When *both* Bedrock and Foundry creds exist on disk, a checkbox
-    appears at the bottom: "Default to AWS Bedrock". Unchecked routes
-    Claude to Foundry (CLAUDE_CODE_USE_FOUNDRY=1); checked routes it
-    to Bedrock (CLAUDE_CODE_USE_BEDROCK=1).
 
     self.mode is what is shown and what Save stores: "workhome", "custom", "paste" or a platform id of the
     Keys/Auth tab.
@@ -6376,10 +6298,7 @@ class CredsEntryScreen(ModalScreen[bool]):
         self.platform = mode if mode in KEY_PLATFORMS else self.MODE_ANTHROPIC  # last one shown on Keys/Auth
         self._usage_at_open: dict = {}
         self._anth_initial_use = False
-        self._default_bedrock_initial = False
-        self._parked_at_open = False  # Bedrock was the parked default when the screen opened
         self._ui_ready = False        # set once _init_ui has run (initial state is final)
-        self._active_at_open: dict = {}  # the active clauderc as it was when the screen opened
 
     def action_cancel(self) -> None:
         self.dismiss(False)
@@ -6393,8 +6312,6 @@ class CredsEntryScreen(ModalScreen[bool]):
             with Container(id="creds-body"):
                 yield from self._compose_body()
             yield Label("", id="creds-status")
-            yield Checkbox("Default to AWS Bedrock (uncheck → Foundry)",
-                           id="creds-default-bedrock", value=False)
             with Horizontal(id="creds-buttons"):
                 yield Button("Save",   variant="success", id="btn-creds-save")
                 yield Button("Cancel", variant="primary", id="btn-creds-cancel")
@@ -6413,16 +6330,12 @@ class CredsEntryScreen(ModalScreen[bool]):
     def _init_ui_inner(self) -> None:
         try:
             self._switch_mode(self.mode)
-            self._update_default_checkbox()
         except NoMatches:  # screen already closed
             return
         if have_claude_login():
             if active_anthropic_key():
                 self._set_status("[yellow]A Claude login exists, but the API key of Settings > Keys/Auth is in use "
                                  "(it wins). Uncheck \"Use this API key\" to use the login.[/]")
-            else:
-                self._set_status("[yellow]A Claude login is active and takes precedence over saved cloud "
-                                 "credentials. Run `claude /logout` to use them.[/]")
 
     # ── Mode switcher ──────────────────────────────────────────────────
 
@@ -6705,29 +6618,6 @@ class CredsEntryScreen(ModalScreen[bool]):
                     else "api key", id="creds-oc-key", password=True)
         yield Button("Remove custom endpoint", id="btn-oc-remove", variant="default")
 
-    def _update_default_checkbox(self) -> None:
-        """Show the Bedrock-vs-Foundry default toggle only when both
-        credential families are present on disk (active or parked)."""
-        cb = self.query_one("#creds-default-bedrock", Checkbox)
-        self._default_bedrock_initial = False
-        self._parked_at_open = False
-        self._active_at_open = read_clauderc()
-        if have_bedrock_creds() and have_foundry_creds():
-            cb.display = True
-            # bedrock_parked_state(): Bedrock is the default when clauderc is parked as .inactive. With both
-            # files the active one decides: a backend selector in it (Foundry flag, base URL, API key, auth
-            # token) means that backend (unchecked); an active file without one is what a Save re-created
-            # while parked.
-            parked = bedrock_parked_state()
-            self._parked_at_open = parked
-            cb.value = parked or (
-                bool(os.environ.get("CLAUDE_CODE_USE_BEDROCK"))
-                and not bool(os.environ.get("CLAUDE_CODE_USE_FOUNDRY"))
-            )
-            self._default_bedrock_initial = cb.value
-        else:
-            cb.display = False
-
     # ── Save ───────────────────────────────────────────────────────────
 
     def _set_status(self, text: str) -> None:
@@ -6746,15 +6636,6 @@ class CredsEntryScreen(ModalScreen[bool]):
                 self._save_custom()
             elif self.mode == self.MODE_FOUNDRY:
                 self._save_foundry()
-            # The routing checkbox, from every pane (a flip of "Default to AWS Bedrock" is never dropped; a flip
-            # also switches an active Anthropic API key off), right after the pane wrote its files and before the
-            # remaining step, so a failure of that step cannot leave a clauderc that should have been parked.
-            try:
-                note = self._apply_default_provider()
-            except _PartialSave:
-                raise
-            except OSError as err:
-                raise OSError(f"could not switch the default provider: {err}") from None
             try:
                 self._save_platform_keys()
                 self._save_usage()
@@ -6762,22 +6643,15 @@ class CredsEntryScreen(ModalScreen[bool]):
                 self._save_kiro()
                 self._save_foundry_older()
             except OSError as err:
-                # Everything above is already applied: say so, and still show the provider note.
-                if note:
-                    self.app.notify(note, timeout=8)
+                # Everything above is already applied: say so.
                 self._set_status(f"[bold red]The other changes were saved, but not this: {err}[/]")
                 return
         except _CredsValidation:
             # The handler already populated the status label.
             return
-        except _PartialSave as err:
-            self._set_status(f"[bold red]{err}[/]")  # the message says what was applied; no "Could not save" prefix
-            return
         except OSError as err:
             self._set_status(f"[bold red]Could not save: {err}[/]")
             return
-        if note:
-            self.app.notify(note, timeout=8)  # the modal closes right away: the status line would not be seen
         warns = tick_warnings(load_usage(), load_custom())  # never blocks the save
         if warns:
             self.app.notify("\n".join(warns), severity="warning", timeout=15)
@@ -6998,88 +6872,9 @@ class CredsEntryScreen(ModalScreen[bool]):
         merge_clauderc(env)
         os.environ.update(env)
 
-    @staticmethod
-    def _park_for_bedrock() -> dict:
-        """Park the active clauderc, then forget this session's copy of the backend selectors in it. The saves copy
-        what they write into os.environ, which would keep ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY /
-        ANTHROPIC_AUTH_TOKEN alive after the file is gone. Only a value equal to the one in the file is popped, and
-        never one the user's own environment already had at startup (`parked_env_to_drop`). The environment is only
-        touched once the park succeeded (OSError: nothing changed). Returns what the active file held."""
-        active = read_clauderc()
-        park_clauderc(True)
-        for k in parked_env_to_drop(active, os.environ, _AMBIENT_AT_START):
-            os.environ.pop(k, None)
-        return active
-
-    def _apply_default_provider(self) -> str:
-        """Honour the Bedrock/Foundry default checkbox if it's visible.
-
-        On top of toggling the CLAUDE_CODE_USE_* env vars, we also
-        physically rename ~/.azure/clauderc <-> ~/.azure/clauderc.inactive
-        so the claude wrapper (which sources clauderc on each launch)
-        can't accidentally re-set Foundry env vars when Bedrock is the
-        intended target.
-
-        Returns a note for the user ("" = none).
-        """
-        cb = self.query_one("#creds-default-bedrock", Checkbox)
-        if not cb.display:
-            return ""
-        if cb.value == self._default_bedrock_initial:
-            # Not flipped in this session: nothing changes, with one exception. Bedrock was the parked default when
-            # the screen opened (_parked_at_open: no backend selector in the active file then) and the box still says
-            # so, but a Paste/Bedrock/Foundry save wrote the active clauderc: park it again (merged, never deleted)
-            # so Bedrock stays effective. Everything that was saved goes dormant with it (the same as before this
-            # screen existed), hence the note. A Save that changed nothing (an empty Paste) never re-parks, and a
-            # stale .inactive next to an active backend (_parked_at_open False) is left alone.
-            if (cb.value and self._parked_at_open and self.mode in (self.MODE_PASTE, self.MODE_BEDROCK, self.MODE_FOUNDRY)
-                    and clauderc_path().exists() and read_clauderc() != self._active_at_open):
-                self._park_for_bedrock()
-                os.environ.pop("CLAUDE_CODE_USE_FOUNDRY", None)
-                os.environ["CLAUDE_CODE_USE_BEDROCK"] = "1"
-                if self.mode == self.MODE_FOUNDRY:  # honour the box: the Foundry creds are saved but dormant
-                    return "Saved; Bedrock stays the default (untick to use Foundry)."
-                if self.mode == self.MODE_PASTE:
-                    return "Saved; Bedrock stays the default (untick to use it)."
-            return ""
-        if cb.value:
-            # Bedrock is the default now: a plain API key must not win over it, and clauderc is parked so the
-            # wrapper doesn't source Foundry creds. Both files existing is merged, never deleted (park_clauderc).
-            # The park comes first: if it fails, Bedrock is not the default and the key must stay on.
-            parked = self._park_for_bedrock()
-            os.environ.pop("CLAUDE_CODE_USE_FOUNDRY", None)
-            os.environ["CLAUDE_CODE_USE_BEDROCK"] = "1"
-            key = active_anthropic_key()
-            if key:
-                try:
-                    apply_anthropic_key("", False)
-                except OSError as err:
-                    raise _PartialSave(f"Bedrock is now the default, but the Anthropic API key is still switched on "
-                                       f"and still in use ("
-                                       f"switch it off in Keys/Auth, Anthropic): {err}") from None
-                # What apply_anthropic_key did for the active file (moved a duplicate of the saved key out of
-                # clauderc) now has to be done on the parked copy, or unticking the box would bring it back.
-                # Best effort, and never when it would leave the parked file empty (that file marks Bedrock).
-                drop_parked_key_dup(key)
-                return "Bedrock is the default; the API key is saved but not in use."
-            return ""
-        else:
-            # Foundry active → restore clauderc if it was parked (merging when a save re-created it).
-            park_clauderc(False)
-            os.environ.pop("CLAUDE_CODE_USE_BEDROCK", None)
-            os.environ["CLAUDE_CODE_USE_FOUNDRY"] = "1"
-            if clauderc_path().exists():
-                merge_clauderc({"CLAUDE_CODE_USE_FOUNDRY": "1"})
-        return ""
-
     @on(Button.Pressed, "#btn-creds-cancel")
     def cancel(self) -> None:
         self.dismiss(False)
-
-
-class _PartialSave(OSError):
-    """A Save step failed after an earlier one was applied; the message already says which."""
-    pass
 
 
 class _CredsValidation(Exception):
@@ -9343,11 +9138,6 @@ class MaudeApp(App):
         margin-top: 0;
     }
 
-    #creds-default-bedrock {
-        margin-top: 0;
-        margin-bottom: 0;
-    }
-
     #creds-buttons {
         height: auto;
         align: center middle;
@@ -9670,6 +9460,7 @@ class MaudeApp(App):
 
     def on_mount(self) -> None:
         self._kanna_proc: subprocess.Popen | None = None
+        migrate_parked_clauderc()  # before the first clauderc read; once in effect
         finish_claude_swap()
         migrate_default_mode()  # sandbox only, once
         for i in hidden_widgets():  # per-platform feature map (FEATURES)

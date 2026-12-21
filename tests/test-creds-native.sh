@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests/test-creds-native.sh - Settings on Windows/macOS (light/maude.py): one clauderc path per
-# platform, plat_claude_env parsing (+ .inactive), the credential gate matrix, Linux unchanged.
+# platform, plat_claude_env parsing (+ the parked-file migration), the credential gate matrix, Linux unchanged.
 # Pulls only the needed names out of maude.py (no textual needed). Uses temp HOMEs only.
 set -o errexit -o nounset -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,7 +19,7 @@ src_path = sys.argv[1]
 src = open(src_path, encoding="utf-8").read()
 tree = ast.parse(src, feature_version=(3, 9))
 want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform", "is_native",
-        "STATE_DIR", "maude_dir", "clauderc_path", "clauderc_inactive_path", "_BEDROCK_PROFILE_RE",
+        "STATE_DIR", "maude_dir", "clauderc_path", "clauderc_inactive_path", "migrate_parked_clauderc", "_BEDROCK_PROFILE_RE",
         "_DUMMY_API_KEY", "claude_env_from", "read_clauderc", "plat_claude_env", "_child_env",
         "CRED_KEY_RE", "parse_clauderc", "write_clauderc", "merge_clauderc", "NATIVE_CRED_ENV",
         "credentials_configured", "check_credentials", "have_claude_login", "claude_login_status",
@@ -29,8 +29,8 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "replace_ini_section", "_merge_ini_file", "write_aws_credentials", "parse_creds_text", "CRED_PREFIXES",
         "active_anthropic_key", "with_active_anthropic_key", "anthropic_key_file", "read_secret", "_one_line",
         "ANTHROPIC_ACTIVE_SETTING", "load_settings", "_parse_settings", "_decode_state", "SETTINGS_FILE",
-        "SETTINGS_DEFAULTS", "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "KEY_AGENTS", "bedrock_parked_state",
-        "has_backend_selector", "claude_backend", "claude_env_extra", "claude_state", "claude_model_ids", "FOUNDRY_VERSIONS", "FOUNDRY_ONE_M", "FOUNDRY_FILE", "foundry_older_on", "foundry_file_read", "foundry_bind", "foundry_ids", "foundry_id", "foundry_fallbacks", "apply_env",
+        "SETTINGS_DEFAULTS", "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "KEY_AGENTS",
+        "claude_backend", "claude_env_extra", "claude_state", "claude_model_ids", "FOUNDRY_VERSIONS", "FOUNDRY_ONE_M", "FOUNDRY_FILE", "foundry_older_on", "foundry_file_read", "foundry_bind", "foundry_ids", "foundry_id", "foundry_fallbacks", "apply_env",
         "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV", "claude_bypass_on", "seed_claude_json", "_edit_claude_json", "own_key_env",
         "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok", "effort_args", "effort_for",
         "EFFORTS", "EFFORT_AGENTS", "DEFAULT_TOOL",
@@ -111,23 +111,26 @@ for plat, tag in (("darwin", "mac"), ("win32", "win")):
     out(f"{tag}.toolenv.login", f"{te['ANTHROPIC_API_KEY']},{te['CLAUDE_CODE_USE_FOUNDRY']}")  # login does not strip it for tools
     del os.environ["ANTHROPIC_API_KEY"]
     ns["have_claude_login"] = lambda: False
-    # .inactive: parked file is not read; a parked file without the Bedrock flag does not select Bedrock
+    # migration of a clauderc parked by the removed "Default to AWS Bedrock" box
     rc = ns["clauderc_path"]()
     inactive = ns["clauderc_inactive_path"]()
     (home / ".aws" / "config").write_text("[profile bedrock]\nregion = us-west-2\n")
+    before = rc.read_text()
     rc.rename(inactive)
-    out(f"{tag}.env.parked", ns["plat_claude_env"]())
-    out(f"{tag}.env.parked.aws.noflag", ns["plat_claude_env"]())
-    # Bedrock saved via Settings (flag in the clauderc) and parked as the default -> Bedrock
+    os.chmod(inactive, 0o600)
+    out(f"{tag}.mig.moved", ns["migrate_parked_clauderc"]())
+    out(f"{tag}.mig.moved.state", f"{rc.exists()},{inactive.exists()},{rc.read_text() == before},{oct(rc.stat().st_mode & 0o777)}")
+    inactive.write_text("export PARKED='1'\n")  # both present: both untouched, the active one is used
+    out(f"{tag}.mig.both", f"{ns['migrate_parked_clauderc']()},{rc.read_text() == before},{inactive.read_text()}")
+    inactive.unlink()
+    rc.unlink()
+    out(f"{tag}.mig.none", f"{ns['migrate_parked_clauderc']()},{rc.exists()},{inactive.exists()}")
+    # a parked Bedrock setup is effective again after the move (plat_claude_env runs the migration)
     inactive.write_text('export CLAUDE_CODE_USE_BEDROCK="1"\nexport ANTHROPIC_FOUNDRY_API_KEY="fk"\n')
-    (home / ".aws" / "config").unlink()
-    out(f"{tag}.env.parked.noprofile", ns["plat_claude_env"]())
-    (home / ".aws" / "config").write_text("[profile bedrock]\nregion = us-west-2\n")
     pe = ns["plat_claude_env"]()
     out(f"{tag}.env.bedrock", sorted(pe.items()))
-    out(f"{tag}.env.parked.noleak", "ANTHROPIC_FOUNDRY_API_KEY" in pe)
-    # not parked: the Bedrock flag in the live clauderc
-    inactive.rename(rc)
+    out(f"{tag}.mig.env.state", f"{rc.exists()},{inactive.exists()}")
+    (home / ".aws" / "config").write_text("[profile bedrock]\nregion = us-west-2\n")
     out(f"{tag}.env.bedrock.live", sorted(k for k, v in ns["plat_claude_env"]().items() if k.startswith("CLAUDE_CODE_USE") or k == "AWS_PROFILE"))
     rc.write_text('export ANTHROPIC_FOUNDRY_API_KEY="fk"\n')  # no Bedrock flag: ~/.aws/config alone is not enough
     out(f"{tag}.env.aws.noflag", ns["plat_claude_env"]())
@@ -431,10 +434,11 @@ for t in mac win; do
     assert_eq "$t: no clauderc: ambient aws config / login / API key change nothing, nothing pinned" "{} None None" "$(val $t.env.ambient)"
     assert_eq "$t: tools get the raw exports only (no dummy key, no base url)" "fk,False,False" "$(val $t.toolenv)"
     assert_eq "$t: login does not strip the key for tools" "sk-ant-ambient,1" "$(val $t.toolenv.login)"
-    assert_eq "$t: .inactive (parked) clauderc without Bedrock flag is not read" "{}" "$(val $t.env.parked)"
-    assert_eq "$t: parked + aws config but no Bedrock flag: nothing" "{}" "$(val $t.env.parked.aws.noflag)"
-    assert_eq "$t: parked Bedrock flag but no [bedrock] profile: nothing" "{}" "$(val $t.env.parked.noprofile)"
-    assert_eq "$t: parked Foundry exports never leak into the Bedrock env" "False" "$(val $t.env.parked.noleak)"
+    assert_eq "$t: parked only -> moved back to clauderc (mode 0600, same content)" "True" "$(val $t.mig.moved)"
+    assert_eq "$t: parked only: state after the move" "True,False,True,0o600" "$(val $t.mig.moved.state)"
+    assert_eq "$t: both files -> nothing moved, nothing changed" "False,True,export PARKED='1'" "$(val $t.mig.both)"
+    assert_eq "$t: no files -> nothing happens" "False,False,False" "$(val $t.mig.none)"
+    assert_eq "$t: after the migration the live Bedrock clauderc is used" "True,False" "$(val $t.mig.env.state)"
     assert_eq "$t: live clauderc with Bedrock flag" "['AWS_PROFILE', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_FOUNDRY']" "$(val $t.env.bedrock.live)"
     assert_eq "$t: ~/.aws/config alone (no Bedrock flag saved) does not select Bedrock" "{'ANTHROPIC_FOUNDRY_API_KEY': 'fk'}" "$(val $t.env.aws.noflag)"
     b="$(val $t.env.bedrock)"
