@@ -141,9 +141,29 @@ dev_claude_shim() {
     return 0
 }
 
+# ~/bin/xdg-open and ~/bin/wslview: the browser bridge (light/bridge/). A user's own file or link is never touched.
+dev_bridge_shim() {
+    local url="${MAUDE_RAW:-https://raw.githubusercontent.com/dirkpetersen/maude/main/light}/bridge/xdg-open" tmp name dst rc=0
+    mkdir -p "$HOME/bin"
+    tmp=$(mktemp "$HOME/bin/.bridge.XXXXXX") || return 1
+    if ! curl -fsSL --max-time 30 "$url" -o "$tmp" || ! head -n2 "$tmp" | grep -q 'maude-bridge'; then
+        rm -f "$tmp"; echo "WARNING: could not fetch bridge/xdg-open" >&2; return 1
+    fi
+    chmod +x "$tmp"
+    for name in xdg-open wslview; do
+        dst="$HOME/bin/$name"
+        if [[ -e "$dst" || -L "$dst" ]]; then
+            [[ ! -L "$dst" ]] && head -n2 "$dst" 2>/dev/null | grep -q 'maude-bridge' || continue
+        fi
+        cp -p "$tmp" "$dst.new" && mv -f "$dst.new" "$dst" || rc=1
+    done
+    rm -f "$tmp"
+    return "$rc"
+}
+
 dev_setup_all() {
     local f
-    for f in dev_setup_shell dev_setup_aws dev_setup_node dev_claude_shim; do
+    for f in dev_setup_shell dev_setup_aws dev_setup_node dev_claude_shim dev_bridge_shim; do
         "$f" || echo "WARNING: $f failed, continuing"
     done
     return 0

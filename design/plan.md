@@ -340,6 +340,7 @@ Tests: core: hash mismatch refused, truncated file refused, version compare. Don
 Done when: Owner PC: the entries match the TUI order and open the project.
 
 **B6. Browser bridge.** DECIDED: interop stays off; the sandbox asks, the tray opens. Details are PROPOSAL.
+A PowerShell version exists (`light/bridge/`, `light/enable-bridge.ps1`); not yet run on a Windows PC. The tray can take over the same request format.
 - Sandbox side: `light/bridge/xdg-open` and `light/bridge/wslview` (same script), installed in `~/bin` (before `/usr/bin` in PATH). `BROWSER` is set in `/etc/profile.d/maude-shell.sh`. They accept exactly one argument that starts with `http://` or `https://`, max 2048 bytes, no control characters.
   They write `<share>/.maude/open/req-<ns>-<random>.tmp`, then rename to `.json`. With no share, no tray or a failed write they print the link (Ctrl+click in Windows Terminal) and exit 0.
   The sandbox path for Windows is needed: `~/Maude/.maude/open/`.

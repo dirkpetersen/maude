@@ -189,6 +189,8 @@ Key implementation details:
 - `maude delete <name>` is a soft-delete — moves to `Projects/.deleted/`, not permanent
 - `maude <name>` runs `python3 maude.py --open <dir> [--fresh]` (the saved agent, model and thinking level, through `open_project`)
 
+**Browser bridge**: `light/bridge/` + `light/enable-bridge.ps1` let the sandbox ask Windows to open a web link while interop stays off (see `light/CLAUDE.md`, `docs/security.md`, design/plan.md B6). The sandbox is untrusted input: never loosen the helper's checks or pass anything but the parsed URL to Windows.
+
 ## Maude TUI (`maude tui`)
 
 A Textual-based full-screen TUI which is the default welcome experience for new terminal sessions. Launched by `maude-welcome.sh` on login, by `maude tui`, or in wizard-only mode via `maude github` (`python3 maude.py --github`).

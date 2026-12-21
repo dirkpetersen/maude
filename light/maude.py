@@ -3432,13 +3432,21 @@ def kiro_login(exe: str, env: dict, say=print, run=subprocess.run, which=shutil.
                 # drive this user cannot reach (/usr/local/bin/wslview with /mnt/c in the sandbox).
                 f = Path(shim) / "wslview"
                 # Never fails (kiro-wsl runs it under set -e): the link is printed (printable ASCII only, printf %s), then
-                # rundll32.exe is tried only with interop on, and any error is ignored.
+                # rundll32.exe is tried only with interop on, else the browser bridge (~/bin/wslview, only Maude's own);
+                # any error is ignored.
+                bridge = (home or Path.home()) / "bin" / "wslview"
+                try:
+                    with bridge.open("rb") as fh:
+                        ours = b"\n# maude-bridge" in fh.read(200)
+                except OSError:
+                    ours = False
                 f.write_text("#!/bin/sh\n"
                     "u=$(printf %s \"$1\" | LC_ALL=C tr -cd '!-~')\n"
                     "say() { printf 'Open this link in your Windows browser: %s\\n' \"$u\"\n"
                     "  printf 'If the page cannot connect, press Ctrl+C for a device code.\\n'; }\n"
                     "{ say > /dev/tty; } 2>/dev/null || say >&2\n"
-                    + ('%s url.dll,FileProtocolHandler "$u" >/dev/null 2>&1 || :\n' % shlex.quote(rundll) if rundll and interop else "")
+                    + ('%s url.dll,FileProtocolHandler "$u" >/dev/null 2>&1 || :\n' % shlex.quote(rundll) if rundll and interop
+                       else 'MAUDE_BRIDGE_QUIET=1 %s "$u" >/dev/null 2>&1 || :\n' % shlex.quote(str(bridge)) if ours else "")
                     + "exit 0\n")
                 f.chmod(0o755)
                 dirs = [shim, os.path.dirname(exe)]  # the script calls kiro-cli by name

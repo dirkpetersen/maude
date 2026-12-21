@@ -321,6 +321,26 @@ if (Test-WslDistro $DistroName) {
     Write-Host "$DistroName is not installed. Nothing to unregister." -ForegroundColor Gray
 }
 
+# Browser bridge (enable-bridge.ps1): removed when no other Maude distro uses it.
+$bridgeDir = Join-Path $env:LOCALAPPDATA "Maude\bridge"
+$bridgeConfig = Join-Path $bridgeDir "bridge.json"
+if ((Test-Path -LiteralPath $bridgeConfig) -and -not (Test-WslDistro $DistroName)) {
+    try {
+        $shares = (Get-Content -LiteralPath $bridgeConfig -Raw | ConvertFrom-Json).shares
+        $shares.PSObject.Properties.Remove($DistroName)
+        if (@($shares.PSObject.Properties).Count) {
+            ConvertTo-Json -InputObject @{ shares = $shares } | Set-Content -LiteralPath $bridgeConfig -Encoding UTF8
+        } else {
+            Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name MaudeBridge -ErrorAction SilentlyContinue
+            # Without bridge.json the running helper stops by itself.
+            Remove-Item -LiteralPath $bridgeDir -Recurse -Force
+            Write-Host "Browser bridge removed." -ForegroundColor Gray
+        }
+    } catch {
+        Write-Host "WARNING: could not remove the browser bridge in ${bridgeDir}: $_" -ForegroundColor Yellow
+    }
+}
+
 # ── Step 3 (user): Remove the install directory ──
 Write-Host "`n[3/4] Removing install directory..." -ForegroundColor Green
 

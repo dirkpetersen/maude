@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# maude-bridge: installed as ~/bin/xdg-open and ~/bin/wslview. Asks Windows to open a web link (interop stays off).
+# Writes a request file into ~/Maude/.maude/open/; the Windows helper (maude-bridge.ps1) checks it and opens the link.
+export LC_ALL=C
+name=${0##*/}
+# Dev mode (interop on): a system tool of the same name can really open things, so leave it to that one.
+binfmt=${MAUDE_BINFMT:-/proc/sys/fs/binfmt_misc}
+if [[ -e $binfmt/WSLInterop || -e $binfmt/WSLInterop-late ]]; then
+    for real in "/usr/local/bin/$name" "/usr/bin/$name"; do
+        [[ -x $real ]] && exec "$real" "$@"
+    done
+fi
+url=${1-}
+if [[ $# -ne 1 || ${#url} -gt 2048 || ! $url =~ ^[Hh][Tt][Tt][Pp][Ss]?://[!-~]+$ ]]; then
+    echo "$name: only one http:// or https:// link (printable ASCII, max 2048 bytes) can be opened here." >&2
+    exit 1
+fi
+[[ ${MAUDE_BRIDGE_QUIET-} ]] || printf 'Open this link in your Windows browser: %s\n' "$url" >&2
+
+share="$HOME/Maude" dir="$HOME/Maude/.maude/open"
+# The agent can write the share: never follow a link there.
+[[ -d $share && ! -L $share/.maude && ! -L $dir ]] || exit 0
+mkdir -p "$dir" 2>/dev/null && [[ ! -L $share/.maude && ! -L $dir ]] || exit 0
+# Requests nobody picked up (no Windows helper).
+find "$dir" -maxdepth 1 -type f -name 'req-*' -mmin +2 -delete 2>/dev/null
+agent=$(tr -cd 'A-Za-z0-9._-' 2>/dev/null < "/proc/$PPID/comm")
+esc=${url//\\/\\\\}
+esc=${esc//\"/\\\"}
+tmp=$(mktemp "$dir/req-XXXXXXXXXX" 2>/dev/null) || exit 0   # O_EXCL: never an existing file or link
+if printf '{"v":1,"url":"%s","agent":"%s","t":%s}\n' "$esc" "${agent:0:32}" "$(date +%s)" > "$tmp" 2>/dev/null; then
+    mv -f "$tmp" "$tmp.json" 2>/dev/null || rm -f "$tmp"
+else
+    rm -f "$tmp"
+fi
+exit 0

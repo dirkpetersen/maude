@@ -497,6 +497,8 @@ $filesToDownload = @(
     @{ Url = "$GH_RAW/light/maude-shell.sh";          Dest = "maude-shell.sh";                     Key = "light/maude-shell.sh" }
     @{ Url = "$GH_RAW/light/maude-backup.py";         Dest = "maude-backup.py";                    Key = "light/maude-backup.py" }
     @{ Url = "$GH_RAW/light/enable-backup.sh";        Dest = "enable-backup.sh";                   Key = "light/enable-backup.sh" }
+    @{ Url = "$GH_RAW/light/enable-bridge.ps1";       Dest = "enable-bridge.ps1";                  Key = "light/enable-bridge.ps1" }
+    @{ Url = "$GH_RAW/light/bridge/maude-bridge.ps1"; Dest = "maude-bridge.ps1";                   Key = "light/bridge/maude-bridge.ps1" }
     @{ Url = "$GH_RAW/light/welcome.sh";              Dest = "welcome.sh";                         Key = "light/welcome.sh" }
     @{ Url = "$GH_RAW/light/welcome-stub.sh";         Dest = "welcome-stub.sh";                    Key = "light/welcome-stub.sh" }
     @{ Url = "$GH_RAW/maude.png";                     Dest = "maude.png";                          Key = "maude.png" }
@@ -1260,6 +1262,14 @@ if ($wtExe) {
     Write-Host "Desktop shortcut created: $shortcutFile" -ForegroundColor Gray
 } else {
     Write-Host "wt.exe not found, skipping desktop shortcut." -ForegroundColor Yellow
+}
+
+# Browser bridge: sign-ins open the Windows browser (enable-bridge.ps1 -Remove turns it off).
+try {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $ScriptDir "enable-bridge.ps1") -DistroName $DistroName -ShareFolder $HostFolder -SourceFile (Join-Path $ScriptDir "maude-bridge.ps1") -SkipSandbox
+    if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE" }
+} catch {
+    Write-Host "WARNING: the browser bridge was not installed ($_). Links are printed instead." -ForegroundColor Yellow
 }
 
 Write-Host ""

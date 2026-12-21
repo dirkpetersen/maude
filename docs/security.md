@@ -21,6 +21,24 @@ The optional [backup](backup.md) writes your logins, SSH and GPG keys, API keys 
 - **The agent can damage it.** The sandbox writes the backup itself through a mount, so an agent in the sandbox can change or delete it, and a planted file can come back at the next restore. The agent can already read the same data in the sandbox. Old copies of the archive limit the damage, but they do not stop an agent that deletes everything.
 - **The old rule is gone.** Logins and keys no longer stay only in the sandbox once you switch the backup on.
 
+## Browser bridge (the sandbox can open web pages)
+
+Interop stays off and `/etc/wsl.conf` is not changed. Instead, `~/bin/xdg-open` and `~/bin/wslview` in the sandbox write a request file into `~/Maude/.maude/open/`. A small PowerShell helper on Windows (`%LOCALAPPDATA%\Maude\bridge\maude-bridge.ps1`, your user, started at logon) checks the request and opens the link in your browser. The link is also printed in the terminal.
+
+What it allows: **any program in the sandbox, also the AI agent, can ask Windows to open a web page.** It cannot run a program, open a file or open a non-web address. The helper accepts only `http` and `https` links, without user name or password, and allows at most 5 per minute. After three refusals it pauses for 10 minutes.
+
+- These open without a question: `claude.ai`, `platform.claude.com`, `console.anthropic.com`, `auth.openai.com`, `app.kiro.dev`, `github.com/login/...`, `<name>.awsapps.com`, `device.sso.<region>.amazonaws.com`, `*.signin.aws` (all `https` only), and the Web UI on `localhost:3210`.
+- Every other address shows a dialog. The default is "Do not open". "Always allow this host" is stored in `%LOCALAPPDATA%\Maude\bridge\bridge-allowed.json`, not on the share. Local and private network addresses ask every time.
+- Refusals are logged without the full address in `%LOCALAPPDATA%\Maude\bridge\bridge.log`.
+
+Risks that remain:
+
+- **Phishing.** An agent can open a real sign-in page with a code of its own (for example a device code page on AWS or GitHub). Approve a sign-in only when you started it.
+- **Data in the address.** An agent can put data into a link to an allowed host, and the browser sends it. The sandbox already has network access, so this adds little, but the request then comes from your browser with your sign-ins.
+- **A page you did not expect** can open in your browser, with your cookies.
+
+To remove it, run `enable-bridge.ps1 -Remove` (see the [install command](https://github.com/dirkpetersen/maude/blob/main/light/README.md#browser-bridge)). Uninstalling Maude removes it too. The sandbox then only prints links.
+
 ## AWS Kiro provider (Claude Code through a local gateway)
 
 Maude can start Claude Code with the provider **AWS Kiro**. It uses your `kiro-cli` login (sandbox only). Maude installs and runs the third-party [kiro-gateway](https://github.com/ankitcharolia/kiro-gateway) for this. Know these points before you use it:

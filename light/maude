@@ -777,6 +777,11 @@ update_all() {
         rc=1
     fi
 
+    if declare -F dev_bridge_shim >/dev/null && ! MAUDE_RAW="$GH_RAW" dev_bridge_shim; then
+        echo -e "${YELLOW}  ✗ could not update ~/bin/xdg-open (kept as is)${NC}"
+        rc=1
+    fi
+
     if declare -F update_skills >/dev/null; then
         _alloc_job skills
         ( update_skills ) > "${JOUT[skills]}" 2> "${JERR[skills]}" 8>&- &

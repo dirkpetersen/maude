@@ -226,6 +226,16 @@ This launches kanna and prints a URL (`http://127.0.0.1:3210`). Ctrl+click the l
 
 `~/Maude` is mounted from `%LOCALAPPDATA%\Maude\Data\Maude` on your Windows host. Use it to exchange files between Windows and the sandbox — documents, exports, data files, anything you need Claude to read or produce. The folder is pinned to Quick Access in File Explorer for easy access.
 
+### Browser bridge
+
+Sign-ins (Claude, Codex, Kiro, `gh`) open your Windows browser by themselves. The sandbox stays isolated: it can only ask Windows to open a web link, and unknown sites ask you first. New installs have it. For an existing sandbox, run from PowerShell (no admin needed):
+
+```powershell
+curl.exe --ssl-no-revoke -fSLo $env:TEMP\enable-bridge.ps1 https://raw.githubusercontent.com/dirkpetersen/maude/main/light/enable-bridge.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\enable-bridge.ps1
+```
+
+Test it inside the sandbox with `xdg-open https://claude.ai`. To remove it, run the same command with `-Remove` at the end. Details: [security](../docs/security.md).
+
 ### Updating mom
 
 There is no in-place upgrade path for mom — setup refuses to run on an existing distro, and a teardown + reinstall starts from scratch (picking up the pinned version) — so to upgrade mom in an existing Maude, run this from PowerShell (no admin needed — `wsl -u root` is root inside the distro):

@@ -15,6 +15,11 @@ export PYTHONDONTWRITEBYTECODE=1
 # missing under WSL. TERM stays xterm-256color (don't change it).
 export COLORTERM=truecolor
 
+# Programs that honour BROWSER open links through the Windows bridge (~/bin/xdg-open, only Maude's own).
+if [ -z "${BROWSER-}" ] && grep -qs '^# maude-bridge' "$HOME/bin/xdg-open"; then
+    export BROWSER="$HOME/bin/xdg-open"
+fi
+
 # Maude PS1: show user@_ instead of user@hostname
 PS1='${debian_chroot:+($debian_chroot)}\[\033[01;32m\]\u\[\033[00m\]@\[\033[01;34m\]_\[\033[00m\]:\[\033[01;34m\]\w\[\033[00m\]\$ '
 
