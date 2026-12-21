@@ -6841,6 +6841,11 @@ class CredsEntryScreen(ModalScreen[bool]):
         ~/.kiro/settings/permissions.yaml now."""
         on = self.query_one("#creds-kiro", Checkbox).value
         if on == self._kiro_at_open:
+            if not on:  # off: a managed file left behind (lost or reset settings.json) must not keep allowing all
+                try:
+                    apply_kiro_allow_all(False)
+                except OSError as err:
+                    raise OSError(f"the Kiro permission file ({err})") from None
             return
         try:
             note = apply_kiro_allow_all(on)
