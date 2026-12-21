@@ -184,8 +184,12 @@ def run(argv, env=None, **kw):
     if argv[0] == str(hand): calls.append("hand")
     if case.startswith("ctrlc") and wsl: raise KeyboardInterrupt
     return R(returncode=1 if case == "fails" and wsl else 0)
-kiro_login("/x/kiro-cli", {"PATH": "/bin"}, say=said.append, run=run, binfmt=b, home=b,
-    which=lambda n: "/w/rundll32.exe" if n == "rundll32.exe" else None,
+drv = b / "drv"
+if case == "homemnt":
+    r = drv / "Windows" / "System32" / "rundll32.exe"; r.parent.mkdir(parents=True); r.write_bytes(b""); r.chmod(0o755)
+nopath = case in ("norundll", "homemnt")
+kiro_login("/x/kiro-cli", {"PATH": "/bin"}, say=said.append, run=run, binfmt=b, home=b, drives=[drv],
+    which=lambda n: "/w/rundll32.exe" if n == "rundll32.exe" and not nopath else ("/usr/local/bin/wslview" if n == "wslview" else None),
     urlopen=lambda u, timeout: io.BytesIO(b"evil" if case == "badhash" else good))
 """) or (" / ".join(said) if case == "ctrlc-said" else "|".join(calls) + " " + str(mine.exists()))'
 }
@@ -198,6 +202,8 @@ assert_eq "kiro login: macOS unchanged" "$dev False" "$(kl macos)"
 assert_eq "kiro login: hand-installed kiro-wsl preferred, nothing downloaded" "kiro-wsl login shim|hand|kiro-cli whoami False" "$(kl hand)"
 assert_eq "kiro login: Ctrl+C -> device flow" "kiro-wsl login shim|$dev True" "$(kl ctrlc)"
 assert_eq "kiro login: Ctrl+C is ours during the login child only (the TUI is not quit)" "kiro-wsl login shim|False|kiro-cli whoami|True True" "$(kl sigint)"
+assert_eq "kiro login: interop on but no rundll32.exe reachable -> device flow at once" "$dev False" "$(kl norundll)"
+assert_eq "kiro login: rundll32.exe on the user's own drive mount -> kiro-wsl with our shim" "kiro-wsl login shim|kiro-cli whoami True" "$(kl homemnt)"
 assert_eq "kiro login: Ctrl+C messages" "Opening the browser to sign in. Press Ctrl+C to use the device code instead. / The browser sign-in did not work (cancelled). Using the device code flow." "$(kl ctrlc-said)"
 
 # link_kiro_skills: four cases with a fake HOME (cleanup targets "$d" only).

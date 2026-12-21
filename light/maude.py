@@ -3416,8 +3416,8 @@ def kiro_wsl_script(home: Path, urlopen=urllib.request.urlopen) -> str:
 
 
 def kiro_login(exe: str, env: dict, say=print, run=subprocess.run, which=shutil.which,
-               urlopen=urllib.request.urlopen, binfmt=Path("/proc/sys/fs/binfmt_misc"), home=None) -> None:
-    """Log kiro-cli in. Sandbox with Windows interop (dev mode): browser sign-in with kiro-wsl. Else, and when
+               urlopen=urllib.request.urlopen, binfmt=Path("/proc/sys/fs/binfmt_misc"), home=None, drives=None) -> None:
+    """Log kiro-cli in. Sandbox with Windows interop and a reachable rundll32.exe: browser sign-in with kiro-wsl. Else, and when
     that fails: the device code flow (no browser can open). The caller checks `whoami` if it must know."""
     def interactive(argv, env):
         # Ctrl+C must end only the login. From the TUI, asyncio's SIGINT handler would quit Maude. A no-op handler,
@@ -3427,18 +3427,22 @@ def kiro_login(exe: str, env: dict, say=print, run=subprocess.run, which=shutil.
             return run(argv, check=False, env=env)
         finally:
             signal.signal(signal.SIGINT, old)
-    rundll = which("rundll32.exe")
-    if (not is_native() and (which("wslview") or rundll)
+    # rundll32.exe opens the browser: on PATH, else the drive mounted for this user (~/mnt/c) or /mnt/c. Interop
+    # without a reachable drive (the sandbox: automount off) cannot open one, so the device flow comes at once.
+    rundll = which("rundll32.exe") or next((str(p) for p in (Path(d) / "Windows" / "System32" / "rundll32.exe" for d in
+              (drives if drives is not None else [(home or Path.home()) / "mnt" / "c", Path("/mnt/c")]))
+              if os.access(p, os.X_OK)), None)
+    if (not is_native() and rundll
             and any((binfmt / n).exists() for n in ("WSLInterop", "WSLInterop-late"))):
         try:
             script = kiro_wsl_script(home or Path.home(), urlopen)
             with tempfile.TemporaryDirectory() as shim:
-                dirs = [os.path.dirname(exe)]  # the script calls kiro-cli by name
-                if not which("wslview"):  # wslu is not installed in the sandbox
-                    f = Path(shim) / "wslview"
-                    f.write_text('#!/bin/sh\nexec %s url.dll,FileProtocolHandler "$1"\n' % shlex.quote(rundll))
-                    f.chmod(0o755)
-                    dirs.insert(0, shim)
+                # Our own wslview first, on the rundll32.exe found above: a wslview already on PATH may point at a
+                # drive this user cannot reach (/usr/local/bin/wslview with /mnt/c in the sandbox).
+                f = Path(shim) / "wslview"
+                f.write_text('#!/bin/sh\nexec %s url.dll,FileProtocolHandler "$1"\n' % shlex.quote(rundll))
+                f.chmod(0o755)
+                dirs = [shim, os.path.dirname(exe)]  # the script calls kiro-cli by name
                 path = os.pathsep.join(dirs + [env.get("PATH", os.defpath)])
                 say("Opening the browser to sign in. Press Ctrl+C to use the device code instead.")
                 ok = interactive([script, "login"], {**env, "PATH": path}).returncode == 0
