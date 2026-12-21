@@ -84,4 +84,19 @@ assert_eq "exit code" "0" "$rc"
 assert_contains "handler restored" "unit ok" "$out"
 if grep -q "skip textual" <<<"$out"; then skip "textual not installed"; else assert_contains "first Ctrl+C returns to a live TUI" "tui ok" "$out"; fi
 [ "$rc" = 0 ] || echo "$out"
+
+# run_child: Ctrl+C meant for the agent does not reach Maude (no KeyboardInterrupt, the child's exit code is kept)
+cat > "$d/c.py" <<'PY'
+import ast, os, signal, subprocess, sys
+ns = {"signal": signal, "subprocess": subprocess}
+for n in ast.parse(open(sys.argv[1], "rb").read()).body:
+    if getattr(n, "name", "") == "run_child":
+        exec(compile(ast.Module([n], []), "maude.py", "exec"), ns)
+signal.signal(signal.SIGINT, signal.default_int_handler)  # as inside console_sigint()
+r = ns["run_child"](["sh", "-c", "kill -INT $PPID; sleep 0.5; exit 3"])
+assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+print("child rc", r.returncode)
+PY
+out=$(timeout 30 python3 "$d/c.py" "$MAUDE_PY" 2>&1) || true
+assert_eq "Ctrl+C during an agent: Maude keeps waiting, exit code kept" "child rc 3" "$out"
 suite_summary

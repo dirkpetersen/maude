@@ -3921,7 +3921,20 @@ def _spawn(argv: list, env: dict, cwd) -> int:
     scrubbed environment (never None = inherit)."""
     if IS_WIN:
         return mx._run(argv, cwd=str(cwd), env=env)
-    return subprocess.run(argv, check=False, env=env, cwd=str(cwd)).returncode
+    return run_child(argv, check=False, env=env, cwd=str(cwd)).returncode
+
+
+def run_child(argv, **kw):
+    """subprocess.run for an interactive child (an agent, /login): Ctrl+C belongs to the child, so Maude ignores it
+    meanwhile (a no-op handler, not SIG_IGN: the child must not inherit an ignored signal). Main thread only."""
+    try:
+        old = signal.signal(signal.SIGINT, lambda *a: None)
+    except ValueError:  # not the main thread
+        return subprocess.run(argv, **kw)
+    try:
+        return subprocess.run(argv, **kw)
+    finally:
+        signal.signal(signal.SIGINT, old)
 
 
 def _timed(label: str):
@@ -6390,7 +6403,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                 print("Starting Claude Code for /login: your browser opens, finish signing in "
                       "there.\nExit Claude Code when done.", flush=True)
                 try:
-                    subprocess.run([exe, "/login"], cwd=self._login_cwd())
+                    run_child([exe, "/login"], cwd=self._login_cwd())
                 except KeyboardInterrupt:
                     pass  # user Ctrl+C'd out of claude: not an error
                 except OSError as err:
@@ -6413,7 +6426,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                   "into a Windows browser, then paste the code back here.\n"
                   "Exit Claude Code when done.", flush=True)
             try:
-                subprocess.run([str(claude_bin), "/login"], cwd=self._login_cwd())
+                run_child([str(claude_bin), "/login"], cwd=self._login_cwd())
             except KeyboardInterrupt:
                 pass  # user Ctrl+C'd out of claude — not an error
             except OSError as err:
