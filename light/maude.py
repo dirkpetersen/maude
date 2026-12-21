@@ -9256,6 +9256,22 @@ class MaudeApp(App):
         width: 7;
     }
 
+    /* The Home/Work switch: space below it, and a light box, so it is clear where to click (owner). */
+    #creds-box #use-split {
+        margin-bottom: 1;
+        width: auto;
+    }
+
+    #creds-box #use-split > .toggle--button {
+        background: #8a7070;
+        color: #8a7070;
+    }
+
+    #creds-box #use-split.-on > .toggle--button {
+        color: #72c09a;
+        text-style: bold;
+    }
+
     /* A table of boxes: an unticked one is empty, not an X in another colour. */
     #creds-box Checkbox.use-col {
         background: #242424;
