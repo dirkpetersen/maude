@@ -3878,6 +3878,22 @@ def workhome_notice_text(result: dict | None) -> str:
     return t + "\n\nTo change the tag of a project, select it and press t. New projects ask Home or Work."
 
 
+@contextlib.contextmanager
+def console_sigint():
+    """Inside App.suspend(): asyncio's SIGINT handler would swallow the first Ctrl+C and quit the TUI
+    later; the default handler raises KeyboardInterrupt here. Children still get Ctrl+C from the tty."""
+    try:
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+    except (ValueError, OSError):  # not the main thread
+        old = None
+    try:
+        yield
+    finally:
+        if old is not None:
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(signal.SIGINT, old)
+
+
 def _pause(msg: str) -> None:
     """Wait for Enter with a message (the TUI is suspended). Never raises."""
     try:
@@ -6370,7 +6386,7 @@ class CredsEntryScreen(ModalScreen[bool]):
             if exe == "claude" and not plat_tool("claude"):
                 self._set_status("[bold red]Claude Code was not found. Install it first, then try again.[/]")
                 return
-            with self.app.suspend():
+            with self.app.suspend(), console_sigint():
                 print("Starting Claude Code for /login: your browser opens, finish signing in "
                       "there.\nExit Claude Code when done.", flush=True)
                 try:
@@ -6392,7 +6408,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                 "[bold red]~/.local/bin/claude not found — "
                 "is Claude Code installed?[/]")
             return
-        with self.app.suspend():
+        with self.app.suspend(), console_sigint():
             print("Starting Claude Code for /login — copy the OAuth URL "
                   "into a Windows browser, then paste the code back here.\n"
                   "Exit Claude Code when done.", flush=True)
@@ -7345,18 +7361,21 @@ class GitSetupWizard(ModalScreen[bool]):
         elif plat_tool("git") and plat_tool("gh"):
             return
         try:
-            with self.app.suspend():
-                if IS_MAC:
-                    mac_ensure_tool("git")
-                    mac_ensure_tool("gh")
-                    if not (_mac_find("git") and _mac_find("gh")):  # let the user read why
-                        _pause("Press Enter to go back to Maude. ")
-                else:
-                    mx.reset_offers()
-                    mx.offer_git()
-                    mx.offer_gh()
-                    if not (plat_tool("git") and plat_tool("gh")):  # let the user read why
-                        _pause("Press Enter to go back to Maude. ")
+            with self.app.suspend(), console_sigint():
+                try:
+                    if IS_MAC:
+                        mac_ensure_tool("git")
+                        mac_ensure_tool("gh")
+                        if not (_mac_find("git") and _mac_find("gh")):  # let the user read why
+                            _pause("Press Enter to go back to Maude. ")
+                    else:
+                        mx.reset_offers()
+                        mx.offer_git()
+                        mx.offer_gh()
+                        if not (plat_tool("git") and plat_tool("gh")):  # let the user read why
+                            _pause("Press Enter to go back to Maude. ")
+                except KeyboardInterrupt:  # Ctrl+C at a prompt: back to the wizard
+                    pass
         except Exception as err:  # never take the wizard down
             self._log(f"Could not run the installer offer: {err}")
         self.app.call_after_refresh(self._rerender_current_step)
@@ -9796,7 +9815,7 @@ class MaudeApp(App):
         try:
             if needs_fix:
                 # Reinstall can take ~2 minutes: show the message and bun output.
-                with self.suspend():
+                with self.suspend(), console_sigint():
                     try:
                         subprocess.run(["bash", "-c", src + "ensure_kanna_ready"], check=False)
                     except KeyboardInterrupt:
@@ -10304,7 +10323,7 @@ class MaudeApp(App):
         self.push_screen(AgentUpdateScreen(question), answered)
 
     def _run_project(self, path: Path, fresh: bool, update_answer: bool | None) -> None:
-        with self.suspend():
+        with self.suspend(), console_sigint():
             try:
                 page = open_project(path, self._model, fresh=fresh, tool=self._tool, provider=self._provider,
                                     tag=eff_tag(project_tag(path), self._usage), update_answer=update_answer)
@@ -10484,7 +10503,10 @@ def print_claude_env() -> int:
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--open":
-        sys.exit(headless_open(sys.argv[2:]))
+        try:
+            sys.exit(headless_open(sys.argv[2:]))
+        except KeyboardInterrupt:
+            sys.exit(130)
     if len(sys.argv) > 1 and sys.argv[1] == "--claude-env":
         sys.exit(print_claude_env())
     if len(sys.argv) > 1 and sys.argv[1] == "--github":
