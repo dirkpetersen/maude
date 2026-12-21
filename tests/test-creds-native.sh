@@ -30,7 +30,7 @@ want = {"PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "current_platform
         "active_anthropic_key", "with_active_anthropic_key", "anthropic_key_file", "read_secret", "_one_line",
         "ANTHROPIC_ACTIVE_SETTING", "load_settings", "_parse_settings", "_decode_state", "SETTINGS_FILE",
         "SETTINGS_DEFAULTS", "_ACTIVE_OFF_VARS", "_ACTIVE_UNSET_VARS", "KEY_AGENTS",
-        "claude_backend", "claude_env_extra", "claude_state", "claude_model_ids", "FOUNDRY_VERSIONS", "FOUNDRY_ONE_M", "FOUNDRY_FILE", "foundry_older_on", "foundry_file_read", "foundry_bind", "foundry_ids", "foundry_id", "foundry_fallbacks", "apply_env",
+        "claude_backend", "claude_env_extra", "claude_state", "claude_provider_state", "claude_model_ids", "FOUNDRY_VERSIONS", "FOUNDRY_ONE_M", "FOUNDRY_FILE", "foundry_older_on", "foundry_file_read", "foundry_bind", "foundry_ids", "foundry_id", "foundry_fallbacks", "apply_env",
         "CLAUDE_IDS", "CLAUDE_PREFIXED_BACKENDS", "BEDROCK_ID_PREFIX", "BYPASS_ENV", "claude_bypass_on", "seed_claude_json", "_edit_claude_json", "own_key_env",
         "claude_launch", "MODEL_AUTO", "CLAUDE_ALIASES", "CLAUDE_ID_RE", "claude_model_ok", "effort_args", "effort_for",
         "EFFORTS", "EFFORT_AGENTS", "DEFAULT_TOOL",
@@ -125,11 +125,20 @@ for plat, tag in (("darwin", "mac"), ("win32", "win")):
     inactive.unlink()
     rc.unlink()
     out(f"{tag}.mig.none", f"{ns['migrate_parked_clauderc']()},{rc.exists()},{inactive.exists()}")
-    # a parked Bedrock setup is effective again after the move (plat_claude_env runs the migration)
+    # a realistic parked file (both families saved, Bedrock was the default): plat_claude_env runs the migration
+    inactive.write_text('export CLAUDE_CODE_USE_FOUNDRY="1"\nexport ANTHROPIC_FOUNDRY_BASE_URL="https://f/anthropic"\n'
+                        'export ANTHROPIC_FOUNDRY_API_KEY="fk"\nexport CLAUDE_CODE_USE_BEDROCK="1"\n')
+    pe = ns["plat_claude_env"]()  # hand-run claude, maude web, reviewer CLIs: the moved file now says Foundry
+    out(f"{tag}.mig.env.foundry", f"{pe.get('ANTHROPIC_BASE_URL')},{pe.get('CLAUDE_CODE_USE_BEDROCK')}")
+    out(f"{tag}.mig.env.state", f"{rc.exists()},{inactive.exists()}")
+    st = ns["claude_state"]()  # a project stored with provider bedrock stays Bedrock, with no Foundry variable
+    be, bx = ns["claude_env_extra"](ns["claude_provider_state"]("bedrock", st, {"bedrock"}, {}, {}))
+    out(f"{tag}.mig.env.bedrock", f"{bx.get('CLAUDE_CODE_USE_BEDROCK')},{bx.get('ANTHROPIC_BASE_URL')},"
+        f"{bx.get('CLAUDE_CODE_USE_FOUNDRY')},{any(k.startswith('ANTHROPIC_FOUNDRY') and v for k, v in bx.items())}")
+    rc.unlink()  # a Bedrock-only parked file is Bedrock after the move
     inactive.write_text('export CLAUDE_CODE_USE_BEDROCK="1"\nexport ANTHROPIC_FOUNDRY_API_KEY="fk"\n')
     pe = ns["plat_claude_env"]()
     out(f"{tag}.env.bedrock", sorted(pe.items()))
-    out(f"{tag}.mig.env.state", f"{rc.exists()},{inactive.exists()}")
     (home / ".aws" / "config").write_text("[profile bedrock]\nregion = us-west-2\n")
     out(f"{tag}.env.bedrock.live", sorted(k for k, v in ns["plat_claude_env"]().items() if k.startswith("CLAUDE_CODE_USE") or k == "AWS_PROFILE"))
     rc.write_text('export ANTHROPIC_FOUNDRY_API_KEY="fk"\n')  # no Bedrock flag: ~/.aws/config alone is not enough
@@ -438,7 +447,9 @@ for t in mac win; do
     assert_eq "$t: parked only: state after the move" "True,False,True,0o600" "$(val $t.mig.moved.state)"
     assert_eq "$t: both files -> nothing moved, nothing changed" "False,True,export PARKED='1'" "$(val $t.mig.both)"
     assert_eq "$t: no files -> nothing happens" "False,False,False" "$(val $t.mig.none)"
-    assert_eq "$t: after the migration the live Bedrock clauderc is used" "True,False" "$(val $t.mig.env.state)"
+    assert_eq "$t: after the migration the file is live" "True,False" "$(val $t.mig.env.state)"
+    assert_eq "$t: moved Foundry+Bedrock file: Foundry for the hand-run claude / claude-env" "https://f/anthropic,0" "$(val $t.mig.env.foundry)"
+    assert_eq "$t: a project stored with Bedrock stays Bedrock, no Foundry variable" "1,None,0,False" "$(val $t.mig.env.bedrock)"
     assert_eq "$t: live clauderc with Bedrock flag" "['AWS_PROFILE', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_FOUNDRY']" "$(val $t.env.bedrock.live)"
     assert_eq "$t: ~/.aws/config alone (no Bedrock flag saved) does not select Bedrock" "{'ANTHROPIC_FOUNDRY_API_KEY': 'fk'}" "$(val $t.env.aws.noflag)"
     b="$(val $t.env.bedrock)"
