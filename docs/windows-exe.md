@@ -25,7 +25,7 @@ Open Project runs these commands (working directory is the project folder):
 | Tool | Command |
 |---|---|
 | Claude Code | `claude --model <alias> --continue`; if that exits non-zero, `claude --model <alias>`. With Clear History only `claude --model <alias>` |
-| Kiro CLI | `kiro-cli chat [--model <id>] --resume` (then without `--resume` if that fails); fresh: without `--resume` |
+| Kiro CLI | `kiro-cli chat [--trust-all-tools, only with the Settings box "Kiro: allow all actions" ticked] [--model <id>] --resume` (then without `--resume` if that fails); fresh: without `--resume` |
 | OpenCode, Crush | `opencode [--model <p/m>] --continue`, `crush [--model <p/m>] --continue` (fresh: no `--continue`) |
 | Codex, Antigravity, Grok CLI, GitHub Copilot CLI | see the Agents table in [TUI](tui.md); `auto` passes no model flag |
 
