@@ -6,7 +6,8 @@ name=${0##*/}
 # Dev mode (interop on): a system tool of the same name can really open things, so leave it to that one.
 binfmt=${MAUDE_BINFMT:-/proc/sys/fs/binfmt_misc}
 if [[ -e $binfmt/WSLInterop || -e $binfmt/WSLInterop-late ]]; then
-    for real in "/usr/local/bin/$name" "/usr/bin/$name"; do
+    for dir in ${MAUDE_REAL_DIRS:-/usr/local/bin /usr/bin}; do
+        real=$dir/$name
         [[ -x $real ]] && exec "$real" "$@"
     done
 fi

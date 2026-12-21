@@ -8,8 +8,17 @@ S="$R/light/bridge/xdg-open"; P="$R/light/bridge/maude-bridge.ps1"
 suite_header "browser bridge"
 
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+# Nothing here may reach a real wslview, xdg-open or Windows program: a private PATH with only the tools needed, and the
+# pass-through of the script pointed at fakes.
+mkdir -p "$d/path" "$d/real" "$d/nobinfmt" "$d/interop"; : > "$d/interop/WSLInterop"
+for t in bash sh env cat chmod cp mv rm ln ls mkdir mktemp find date tr wc head grep sed python3 curl; do
+    p=$(command -v "$t") && ln -s "$p" "$d/path/$t"
+done
+export PATH="$d/path" MAUDE_BINFMT="$d/nobinfmt" MAUDE_REAL_DIRS="$d/real"
+unset BROWSER WSL_INTEROP
+assert_eq "no real opener or Windows program on PATH" "" "$(command -v wslview xdg-open rundll32.exe powershell.exe cmd.exe wsl.exe)"
 h="$d/home"; o="$h/Maude/.maude/open"; mkdir -p "$h/Maude"
-run() { env HOME="$h" MAUDE_BINFMT="$d/nobinfmt" bash "$S" "$@"; }
+run() { env HOME="$h" bash "$S" "$@"; }
 count() { find "$o" -type f -name '*.json' 2>/dev/null | wc -l | tr -d ' '; }
 
 assert_exit_zero "bash -n" bash -n "$S"
@@ -45,8 +54,11 @@ h="$d/h3"; mkdir -p "$h"
 assert_exit_zero "no share: exit 0" run https://a.example
 assert_exit_nonzero "no share: nothing created" test -e "$h/Maude"
 
-# dev mode (interop on) with a system tool present is left to that tool: only the pass-through condition is checked here.
-assert_contains "pass-through only with interop" 'WSLInterop' "$(cat "$S")"
+# dev mode (interop on) with a system tool present is left to that tool (here a fake one).
+printf '#!/bin/sh\necho "fake $1"\n' > "$d/real/xdg-open"; chmod +x "$d/real/xdg-open"
+cp "$S" "$d/xdg-open"
+assert_eq "interop on: the system tool is used" "fake https://a.example" "$(env HOME="$h" MAUDE_BINFMT="$d/interop" bash "$d/xdg-open" https://a.example)"
+assert_contains "interop off: the bridge is used" "Open this link" "$(env HOME="$h" bash "$d/xdg-open" https://a.example 2>&1)"
 
 # Installer: Maude's own files only.
 h="$d/h4"; mkdir -p "$h/bin"; printf '#!/bin/sh\necho mine\n' > "$h/bin/wslview"
@@ -56,14 +68,14 @@ assert_eq "user's own wslview untouched" "mine" "$(sh "$h/bin/wslview")"
 assert_eq "no temp files left in ~/bin" "wslview xdg-open " "$(ls -A "$h/bin" | tr '\n' ' ')"
 
 # The Kiro sign-in shim (maude.py kiro_login) uses the bridge and keeps its printed lines.
-h="$d/h5"; o="$h/Maude/.maude/open"; mkdir -p "$h/Maude" "$h/bin" "$h/.local/bin" "$d/nobinfmt"
+h="$d/h5"; o="$h/Maude/.maude/open"; mkdir -p "$h/Maude" "$h/bin" "$h/.local/bin"
 cp "$S" "$h/bin/wslview"; chmod +x "$h/bin/wslview"
 printf '#!/bin/sh\nwslview https://app.kiro.dev/signin\n' > "$h/.local/bin/kiro-wsl"; chmod +x "$h/.local/bin/kiro-wsl"
 # MAUDE_BINFMT must reach the shim: without it a machine with interop would pass through to a real wslview.
 code='is_native = lambda: False
-kiro_login("/x/kiro-cli", {"PATH": "/usr/bin:/bin", "HOME": os.environ["HOME"], "MAUDE_BINFMT": os.environ["MAUDE_BINFMT"]}, home=Path(os.environ["HOME"]),
+kiro_login("/x/kiro-cli", {k: os.environ[k] for k in ("PATH", "HOME", "MAUDE_BINFMT", "MAUDE_REAL_DIRS")}, home=Path(os.environ["HOME"]),
            binfmt=Path(os.environ["HOME"]) / "nobinfmt", which=lambda n: None, drives=[], device_flow=False)'
-out=$(env HOME="$h" MAUDE_BINFMT="$d/nobinfmt" python3 -I "$R/tests/maude-extract.py" "$R/light/maude.py" "$code" 2>&1)
+out=$(env HOME="$h" python3 -I "$R/tests/maude-extract.py" "$R/light/maude.py" "$code" 2>&1)
 assert_contains "kiro: link printed" "Open this link in your Windows browser: https://app.kiro.dev/signin" "$out"
 assert_eq "kiro: printed once" "1" "$(grep -c 'Open this link' <<<"$out")"
 assert_eq "kiro: request written" "1" "$(count)"
@@ -72,8 +84,19 @@ assert_eq "kiro: request written" "1" "$(count)"
 code=$(grep -v '^ *#' "$P")
 assert_eq "no cmd.exe / Invoke-Expression / iex / Start-Process" "" "$(grep -iE 'cmd\.exe|cmd /c|Invoke-Expression|\biex\b|Start-Process' <<<"$code")"
 assert_eq "the opened process gets no arguments" "" "$(grep -E '\.Arguments' <<<"$code")"
-for need in 'FileName = \$Uri.AbsoluteUri' 'ReparsePoint' 'Length -gt 4096' 'TryCreate' 'UserInfo' 'Local\\MaudeBridge' '\[IO.File\]::Delete' 'PausedUntil' 'bridge-allowed.json'; do
+for need in 'FileName = \$Uri.AbsoluteUri' 'ReparsePoint' '\$n -gt 4096' 'TryCreate' 'UserInfo' 'Local\\MaudeBridge' '\[IO.File\]::Delete' 'PausedUntil' 'bridge-allowed.json'; do
     assert_eq "helper has: $need" "yes" "$(grep -q -- "$need" <<<"$code" && echo yes)"
 done
+# Review findings: only the exact device page opens by itself; no reset by auto-opened links; updates replace the helper.
+assert_eq "no sign-in host list" "" "$(grep -E 'SignInHosts|SignInPatterns|claude\.ai|awsapps' <<<"$code")"
+for need in "AbsolutePath -ceq '/login/device'" 'WaitOne(15000)' 'Day.Count -lt 50' 'IO.FileShare]::Read' 'Test-BridgeInside \$Dir \$Share'; do
+    assert_eq "helper has: $need" "yes" "$(grep -qF -- "${need//\\/}" <<<"$code" && echo yes)"
+done
+assert_eq "refusals reset only after the dialog" "1" "$(grep -c 'Refusals = 0$' <<<"$code")"
+E="$R/light/enable-bridge.ps1"; T="$R/light/teardown-wsl-maude.ps1"
+for need in 'Stop-BridgeHelper' 'ValidatePattern' 'is inside the share' 'bridge.json is damaged'; do
+    assert_eq "installer has: $need" "yes" "$(grep -qF -- "$need" "$E" && echo yes)"
+done
+assert_eq "teardown says what another account keeps" "yes" "$(grep -qF 'were NOT removed' "$T" && echo yes)"
 
 suite_summary

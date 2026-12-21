@@ -10,6 +10,7 @@
 [CmdletBinding()]
 param(
     [string]$DistroName = 'Maude',
+    [ValidatePattern('^(?!.*\.\.)[A-Za-z0-9._/-]+\z')]
     [string]$Ref = 'main',
     [string]$ShareFolder = '',   # default: the folder the sandbox mounts (its /etc/fstab)
     [string]$SourceFile = '',    # setup-wsl-maude.ps1: its verified copy of maude-bridge.ps1
@@ -23,7 +24,16 @@ $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 
 $shares = @{}
 if (Test-Path -LiteralPath $config) {
-    (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).shares.PSObject.Properties | ForEach-Object { $shares[$_.Name] = $_.Value }
+    try { (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).shares.PSObject.Properties | ForEach-Object { $shares[$_.Name] = $_.Value } }
+    catch { Write-Warning "bridge.json is damaged and is replaced. Run enable-bridge.ps1 again for other distros." }
+}
+$script = Join-Path $dir 'maude-bridge.ps1'
+
+# The old helper may sit in a dialog: stop it, so that an update or removal really replaces it.
+function Stop-BridgeHelper {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.IndexOf($script, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }
 }
 
 function Save-Config {
@@ -37,7 +47,7 @@ if ($Remove) {
         Write-Host "Bridge removed for $DistroName. Still on for: $($shares.Keys -join ', ')"
     } else {
         Remove-ItemProperty -Path $runKey -Name MaudeBridge -ErrorAction SilentlyContinue
-        # Without bridge.json the running helper stops by itself.
+        Stop-BridgeHelper
         if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
         Write-Host 'The Maude browser bridge is removed. The sandbox now only prints links.'
     }
@@ -56,9 +66,12 @@ if (-not $ShareFolder) {
     if (-not $ShareFolder) { throw "No Maude share found in /etc/fstab of '$DistroName'. Pass -ShareFolder." }
 }
 if (-not (Test-Path -LiteralPath $ShareFolder -PathType Container)) { throw "Share folder not found: $ShareFolder" }
+# The sandbox writes the share: the helper must never live in it.
+if (([IO.Path]::GetFullPath($dir) + '\').StartsWith([IO.Path]::GetFullPath($ShareFolder).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw "The helper folder $dir is inside the share $ShareFolder. Nothing was installed."
+}
 
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-$script = Join-Path $dir 'maude-bridge.ps1'
 if ($SourceFile) {
     Copy-Item -LiteralPath $SourceFile -Destination $script -Force
 } else {
@@ -67,8 +80,7 @@ if ($SourceFile) {
     Move-Item -LiteralPath "$script.new" -Destination $script -Force
 }
 
-# Stop an older helper (it exits when bridge.json is gone), then write the config again.
-if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config -Force; Start-Sleep -Seconds 3 }
+Stop-BridgeHelper
 $shares[$DistroName] = $ShareFolder
 Save-Config
 
@@ -79,7 +91,6 @@ Set-ItemProperty -Path $runKey -Name MaudeBridge -Value "`"$sys\conhost.exe`" $h
 Start-Process -FilePath "$sys\conhost.exe" -ArgumentList $helperArgs
 
 if (-not $SkipSandbox) {
-    if ($Ref -notmatch '^[A-Za-z0-9._/-]+$') { throw "Bad -Ref." }
     $sh = "export MAUDE_RAW=https://raw.githubusercontent.com/dirkpetersen/maude/$Ref/light; d=`$(mktemp -d) && curl --max-time 30 -fsSLo `$d/dev-setup.sh `$MAUDE_RAW/lib/dev-setup.sh && . `$d/dev-setup.sh && dev_bridge_shim"
     # base64: PowerShell 5.1 damages quotes inside native arguments.
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($sh))

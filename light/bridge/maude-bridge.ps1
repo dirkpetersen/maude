@@ -12,13 +12,8 @@ param([string]$Dir = $PSScriptRoot)
 # The exact line that light/bridge/xdg-open writes. Anything else is refused (strict, no JSON parser quirks).
 $script:RequestPattern = '^\{"v":1,"url":"((?:[^"\\\x00-\x1f]|\\["\\])*)","agent":"([A-Za-z0-9._-]{0,32})","t":([0-9]{1,12})\}\n?\z'
 
-# Sign-in hosts that open without a question (https, default port). Collected from docs, not yet from real sign-ins.
-$script:SignInHosts = @('claude.ai', 'platform.claude.com', 'console.anthropic.com', 'auth.openai.com', 'app.kiro.dev')
-$script:SignInPatterns = @(
-    '^[a-z0-9-]+\.awsapps\.com\z'
-    '^device\.sso\.[a-z]{2}(-[a-z]+)+-[0-9]\.amazonaws\.com\z'   # a real region, so an S3 bucket host does not match
-    '^([a-z0-9-]+\.)+signin\.aws\z'
-)
+# Only these open without a question. Every other sign-in host also has authorize endpoints that can hand a token to
+# a listener in the sandbox without a click, so it asks (the dialog offers "always allow").
 $script:WebUiPort = 3210
 
 function Test-BridgeUrl([string]$Url) {
@@ -54,12 +49,8 @@ function Get-BridgePolicy([Uri]$Uri, [string[]]$Allowed = @()) {
         return 'askonce'
     }
     if (Test-BridgeLocalHost $h) { return 'askonce' }
-    if ($Uri.Scheme -eq 'https' -and $Uri.IsDefaultPort) {
-        if ($script:SignInHosts -contains $h) { return 'open' }
-        foreach ($p in $script:SignInPatterns) { if ($h -match $p) { return 'open' } }
-        # A browser reads %2e%2e as "..", which would leave /login/.
-        if ($h -eq 'github.com' -and $Uri.AbsolutePath -cmatch '^/login/' -and $Uri.AbsolutePath -notmatch '%2e') { return 'open' }
-    }
+    # The GitHub device page: the user still has to type a code. Exact path, no query.
+    if ($Uri.Scheme -eq 'https' -and $Uri.IsDefaultPort -and $h -eq 'github.com' -and $Uri.AbsolutePath -ceq '/login/device' -and -not $Uri.Query) { return 'open' }
     if ($Allowed -contains $Uri.GetLeftPart([UriPartial]::Authority).ToLowerInvariant()) { return 'open' }
     return 'ask'
 }
@@ -68,14 +59,41 @@ function Test-BridgeLink([string]$Path) {
     return [bool]((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
 }
 
+function Test-BridgeFolder([string]$Share) {
+    # True when <share>\.maude\open is a real folder, with no link on the way.
+    $maude = Join-Path $Share '.maude'
+    $open = Join-Path $maude 'open'
+    if (-not (Test-Path -LiteralPath $open -PathType Container)) { return $false }
+    return (-not (Test-BridgeLink $maude) -and -not (Test-BridgeLink $open))
+}
+
+function Test-BridgeInside([string]$Path, [string]$Folder) {
+    $p = [IO.Path]::GetFullPath($Path).TrimEnd('\') + '\'
+    return $p.StartsWith([IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-BridgeShares([string]$Config) {
+    # distro -> share folder; empty when the file is missing or corrupt.
+    $shares = @{}
+    try { (Get-Content -LiteralPath $Config -Raw -ErrorAction Stop | ConvertFrom-Json).shares.PSObject.Properties | ForEach-Object { $shares[$_.Name] = [string]$_.Value } }
+    catch { }
+    return $shares
+}
+
 function Read-BridgeRequest([string]$Path, [long]$Now) {
     # Returns @{Url;Agent}, or a string with the reason for the refusal. Does not delete.
+    $stream = $null
     try {
-        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
-        if ($item.PSIsContainer -or (Test-BridgeLink $Path)) { return 'not a regular file' }
-        if ($item.Length -gt 4096) { return 'file too large' }
-        $text = [IO.File]::ReadAllText($Path, (New-Object Text.UTF8Encoding($false, $true)))
+        # One handle, no sharing for write or delete: what is checked is what is read, and never more than 4097 bytes.
+        $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        if (Test-BridgeLink $Path) { return 'not a regular file' }
+        $bytes = New-Object byte[] 4097
+        $n = 0
+        while ($n -lt 4097 -and ($r = $stream.Read($bytes, $n, 4097 - $n)) -gt 0) { $n += $r }
+        if ($n -gt 4096) { return 'file too large' }
+        $text = (New-Object Text.UTF8Encoding($false, $true)).GetString($bytes, 0, $n)
     } catch { return 'cannot read' }
+    finally { if ($stream) { $stream.Dispose() } }
     if (-not ($text -cmatch $script:RequestPattern)) { return 'bad format' }
     $url = $Matches[1] -replace '\\(["\\])', '$1'
     $agent = $Matches[2]
@@ -83,12 +101,14 @@ function Read-BridgeRequest([string]$Path, [long]$Now) {
     return @{ Url = $url; Agent = $agent }
 }
 
-function New-BridgeState { return @{ Opens = @(); Refusals = 0; PausedUntil = 0 } }
+function New-BridgeState { return @{ Opens = @(); Day = @(); Refusals = 0; PausedUntil = 0 } }
 
 function Test-BridgeRate($State, [long]$Now) {
     if ($Now -lt $State.PausedUntil) { return $false }
     $State.Opens = @($State.Opens | Where-Object { $_ -gt $Now - 60 })
-    return ($State.Opens.Count -lt 5)
+    $State.Day = @($State.Day | Where-Object { $_ -gt $Now - 86400 })
+    # 5 a minute and 50 a day, for opened links and dialogs together.
+    return ($State.Opens.Count -lt 5 -and $State.Day.Count -lt 50)
 }
 
 function Add-BridgeRefusal($State, [long]$Now) {
@@ -161,17 +181,18 @@ function Open-BridgeUri([Uri]$Uri) {
 }
 
 function Invoke-BridgeShare([string]$Share, $State, [switch]$DryRun) {
-    $maude = Join-Path $Share '.maude'
-    $open = Join-Path $maude 'open'
-    if (-not (Test-Path -LiteralPath $open -PathType Container)) { return }
-    if ((Test-BridgeLink $maude) -or (Test-BridgeLink $open)) { return }
+    if (-not (Test-BridgeFolder $Share)) { return }
+    # The sandbox must never be able to write the helper or its allow list.
+    if (Test-BridgeInside $Dir $Share) { Write-BridgeLog 'refused: the helper is inside the share'; return }
+    $open = Join-Path $Share '.maude\open'
     $files = @(Get-ChildItem -LiteralPath $open -Filter '*.json' -File -Force | Sort-Object LastWriteTimeUtc -Descending)
     $n = 0
     foreach ($f in $files) {
         $n++
         $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         $req = if ($n -le 3) { Read-BridgeRequest $f.FullName $now } else { 'dropped' }
-        # Delete in every case, before anything else happens with it.
+        # Delete in every case, before anything else happens with it. Not through a folder that turned into a link.
+        if (-not (Test-BridgeFolder $Share)) { return }
         try { [IO.File]::Delete($f.FullName) } catch { Write-BridgeLog 'cannot delete a request'; continue }
         if ($n -gt 3 -or -not (Test-BridgeRate $State $now)) { Write-BridgeLog 'dropped: too many requests or paused'; continue }
         # Left over from a time without the helper: no sign of an attack, so it does not count towards the pause.
@@ -180,14 +201,16 @@ function Invoke-BridgeShare([string]$Share, $State, [switch]$DryRun) {
         $uri = Test-BridgeUrl $req.Url
         if ($uri -is [string]) { Write-BridgeLog "refused: $uri"; Add-BridgeRefusal $State $now; continue }
         $State.Opens += $now
+        $State.Day += $now
         $policy = Get-BridgePolicy $uri (Get-BridgeAllowed)
         if ($DryRun) { "$policy $($uri.AbsoluteUri)"; continue }
         if ($policy -ne 'open') {
             $answer = Show-BridgeDialog $uri $req.Agent ($policy -eq 'ask')
             if ($answer -eq 'no') { Write-BridgeLog "not opened by the user: $($uri.Host)"; Add-BridgeRefusal $State $now; continue }
+            # Only a click on Open ends a row of refusals: links that open by themselves must not.
+            $State.Refusals = 0
             if ($answer -eq 'always') { Add-BridgeAllowed $uri.GetLeftPart([UriPartial]::Authority).ToLowerInvariant() }
         }
-        $State.Refusals = 0
         try { Open-BridgeUri $uri } catch { Write-BridgeLog "could not open: $($uri.Host)" }
     }
 }
@@ -195,14 +218,13 @@ function Invoke-BridgeShare([string]$Share, $State, [switch]$DryRun) {
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 $mutex = New-Object Threading.Mutex($false, 'Local\MaudeBridge')
-try { if (-not $mutex.WaitOne(0)) { return } } catch [Threading.AbandonedMutexException] { }
+try { if (-not $mutex.WaitOne(15000)) { return } } catch [Threading.AbandonedMutexException] { }
 $state = New-BridgeState
 $config = Join-Path $Dir 'bridge.json'
 # enable-bridge.ps1 -Remove deletes bridge.json: that stops this helper.
 while (Test-Path -LiteralPath $config) {
     try {
-        $shares = (Get-Content -LiteralPath $config -Raw | ConvertFrom-Json).shares
-        foreach ($p in $shares.PSObject.Properties) { Invoke-BridgeShare ([string]$p.Value) $state }
+        foreach ($share in @((Get-BridgeShares $config).Values)) { Invoke-BridgeShare $share $state }
     } catch { Write-BridgeLog "error: $($_.Exception.GetType().Name)" }
     Start-Sleep -Seconds 1
 }

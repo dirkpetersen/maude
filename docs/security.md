@@ -27,7 +27,8 @@ Interop stays off and `/etc/wsl.conf` is not changed. Instead, `~/bin/xdg-open` 
 
 What it allows: **any program in the sandbox, also the AI agent, can ask Windows to open a web page.** It cannot run a program, open a file or open a non-web address. The helper accepts only `http` and `https` links, without user name or password, and allows at most 5 per minute. After three refusals it pauses for 10 minutes.
 
-- These open without a question: `claude.ai`, `platform.claude.com`, `console.anthropic.com`, `auth.openai.com`, `app.kiro.dev`, `github.com/login/...`, `<name>.awsapps.com`, `device.sso.<region>.amazonaws.com`, `*.signin.aws` (all `https` only), and the Web UI on `localhost:3210`.
+- Only these open without a question: `https://github.com/login/device` (exactly this page) and the Web UI on `localhost:3210`. Other sign-in sites also have pages that can give a token to a program in the sandbox without a click, so they ask. "Always allow this host" covers all their pages: choose it only if you accept that.
+- At most 50 links and dialogs a day.
 - Every other address shows a dialog. The default is "Do not open". "Always allow this host" is stored in `%LOCALAPPDATA%\Maude\bridge\bridge-allowed.json`, not on the share. Local and private network addresses ask every time.
 - Refusals are logged without the full address in `%LOCALAPPDATA%\Maude\bridge\bridge.log`.
 

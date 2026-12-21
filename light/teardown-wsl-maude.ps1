@@ -324,15 +324,25 @@ if (Test-WslDistro $DistroName) {
 # Browser bridge (enable-bridge.ps1): removed when no other Maude distro uses it.
 $bridgeDir = Join-Path $env:LOCALAPPDATA "Maude\bridge"
 $bridgeConfig = Join-Path $bridgeDir "bridge.json"
+if ($Admin -and -not (Test-Path -LiteralPath $bridgeConfig)) {
+    Write-Host "No browser bridge found for the account '$env:USERNAME'. If Maude was installed by another account, its" -ForegroundColor Yellow
+    Write-Host "%LOCALAPPDATA%\Maude\bridge folder, the MaudeBridge logon entry and the running helper were NOT removed:" -ForegroundColor Yellow
+    Write-Host "run enable-bridge.ps1 -Remove as that user." -ForegroundColor Yellow
+}
 if ((Test-Path -LiteralPath $bridgeConfig) -and -not (Test-WslDistro $DistroName)) {
     try {
-        $shares = (Get-Content -LiteralPath $bridgeConfig -Raw | ConvertFrom-Json).shares
-        $shares.PSObject.Properties.Remove($DistroName)
-        if (@($shares.PSObject.Properties).Count) {
+        # A damaged bridge.json counts as empty.
+        $shares = $null
+        try { $shares = (Get-Content -LiteralPath $bridgeConfig -Raw | ConvertFrom-Json).shares } catch { }
+        if ($shares) { $shares.PSObject.Properties.Remove($DistroName) }
+        if ($shares -and @($shares.PSObject.Properties).Count) {
             ConvertTo-Json -InputObject @{ shares = $shares } | Set-Content -LiteralPath $bridgeConfig -Encoding UTF8
         } else {
             Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name MaudeBridge -ErrorAction SilentlyContinue
-            # Without bridge.json the running helper stops by itself.
+            $bridgeScript = Join-Path $bridgeDir 'maude-bridge.ps1'
+            Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+                Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.IndexOf($bridgeScript, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
             Remove-Item -LiteralPath $bridgeDir -Recurse -Force
             Write-Host "Browser bridge removed." -ForegroundColor Gray
         }

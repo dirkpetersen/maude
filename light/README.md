@@ -228,7 +228,7 @@ This launches kanna and prints a URL (`http://127.0.0.1:3210`). Ctrl+click the l
 
 ### Browser bridge
 
-Sign-ins (Claude, Codex, Kiro, `gh`) open your Windows browser by themselves. The sandbox stays isolated: it can only ask Windows to open a web link, and unknown sites ask you first. New installs have it. For an existing sandbox, run from PowerShell (no admin needed):
+Sign-ins (Claude, Codex, Kiro, `gh`) reach your Windows browser without copying links. Most sites ask you first (you can choose "Always allow this host"). The sandbox stays isolated: it can only ask Windows to open a web link. New installs have it. For an existing sandbox, run from PowerShell (no admin needed):
 
 ```powershell
 curl.exe --ssl-no-revoke -fSLo $env:TEMP\enable-bridge.ps1 https://raw.githubusercontent.com/dirkpetersen/maude/main/light/enable-bridge.ps1; powershell -ExecutionPolicy Bypass -File $env:TEMP\enable-bridge.ps1
