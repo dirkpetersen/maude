@@ -342,7 +342,7 @@ if ((Test-Path -LiteralPath $bridgeConfig) -and -not (Test-WslDistro $DistroName
             $bridgeScript = Join-Path $bridgeDir 'maude-bridge.ps1'
             Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
                 Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.IndexOf($bridgeScript, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
-                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Wait-Process -Id $_.ProcessId -Timeout 10 -ErrorAction SilentlyContinue }
             Remove-Item -LiteralPath $bridgeDir -Recurse -Force
             Write-Host "Browser bridge removed." -ForegroundColor Gray
         }
