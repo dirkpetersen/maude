@@ -54,10 +54,12 @@ h="$d/h3"; mkdir -p "$h"
 assert_exit_zero "no share: exit 0" run https://a.example
 assert_exit_nonzero "no share: nothing created" test -e "$h/Maude"
 
-# dev mode (interop on) with a system tool present is left to that tool (here a fake one).
-printf '#!/bin/sh\necho "fake $1"\n' > "$d/real/xdg-open"; chmod +x "$d/real/xdg-open"
+# dev mode (interop on): only a system wslview (Windows opener) takes over, never a system xdg-open (Linux browser).
+printf '#!/bin/sh\necho "linux $1"\n' > "$d/real/xdg-open"; chmod +x "$d/real/xdg-open"
 cp "$S" "$d/xdg-open"
-assert_eq "interop on: the system tool is used" "fake https://a.example" "$(env HOME="$h" MAUDE_BINFMT="$d/interop" bash "$d/xdg-open" https://a.example)"
+assert_contains "interop on, no wslview: the bridge is used, not the Linux opener" "Open this link" "$(env HOME="$h" MAUDE_BINFMT="$d/interop" bash "$d/xdg-open" https://a.example 2>&1)"
+printf '#!/bin/sh\necho "fake $1"\n' > "$d/real/wslview"; chmod +x "$d/real/wslview"
+assert_eq "interop on: the system wslview is used" "fake https://a.example" "$(env HOME="$h" MAUDE_BINFMT="$d/interop" bash "$d/xdg-open" https://a.example)"
 assert_contains "interop off: the bridge is used" "Open this link" "$(env HOME="$h" bash "$d/xdg-open" https://a.example 2>&1)"
 
 # Installer: Maude's own files only.

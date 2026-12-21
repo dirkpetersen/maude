@@ -3,11 +3,11 @@
 # Writes a request file into ~/Maude/.maude/open/; the Windows helper (maude-bridge.ps1) checks it and opens the link.
 export LC_ALL=C
 name=${0##*/}
-# Dev mode (interop on): a system tool of the same name can really open things, so leave it to that one.
+# Dev mode (interop on): a system wslview opens the Windows browser. Never the system xdg-open (a Linux browser).
 binfmt=${MAUDE_BINFMT:-/proc/sys/fs/binfmt_misc}
 if [[ -e $binfmt/WSLInterop || -e $binfmt/WSLInterop-late ]]; then
     for dir in ${MAUDE_REAL_DIRS:-/usr/local/bin /usr/bin}; do
-        real=$dir/$name
+        real=$dir/wslview
         [[ -x $real ]] && exec "$real" "$@"
     done
 fi
