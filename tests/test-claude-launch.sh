@@ -48,7 +48,7 @@ def out(k, v):
 
 def st(platform="linux-sandbox", rc=None, logged_in=False, aws="", key="", bypass=False, environ=None):
     return {"exe": "/h/.local/bin/claude", "rc": rc or {}, "environ": environ or {"PATH": "/usr/bin"}, "logged_in": logged_in,
-            "aws": aws, "parked": False, "key": key, "platform": platform, "bypass": bypass}
+            "aws": aws, "key": key, "platform": platform, "bypass": bypass}
 
 
 def models(env):
@@ -148,7 +148,7 @@ for plat in ("linux-sandbox", "windows", "macos"):
     argv, env = L(st(platform=plat, logged_in=True, key="sk-ant-api03-abc", rc=FOUNDRY), "opus", "")
     out(f"k.{plat}", f'{env["ANTHROPIC_API_KEY"]} {"ANTHROPIC_BASE_URL" in env} {env["CLAUDE_CODE_USE_FOUNDRY"]} {env.get("ANTHROPIC_DEFAULT_OPUS_MODEL", "-")} {argv[1:3]}')
 
-# ── Windows/macOS login-only (no clauderc, nothing parked, no key): nothing pinned, alias kept ──
+# ── Windows/macOS login-only (no clauderc, no key): nothing pinned, alias kept ──
 for plat in ("windows", "macos"):
     argv, env = L(st(platform=plat, logged_in=True), "opus", "")
     out(f"n.login.{plat}", f'{argv[1:3]} {models(env)} {"ANTHROPIC_MODEL" in env}')

@@ -192,7 +192,7 @@ for row in \
   IFS='|' read -r args want <<< "$row"
   assert_eq "detect_claude_backend($args)" "$want" "$(py "detect_claude_backend($args)")"
 done
-assert_eq "parked Bedrock counts as bedrock" "bedrock" "$(py "detect_claude_backend({}, False, parked_bedrock=True)")"
+assert_eq "a saved Bedrock flag in clauderc counts as bedrock" "bedrock" "$(py "detect_claude_backend({'CLAUDE_CODE_USE_BEDROCK': '1'}, False)")"
 assert_eq "a saved Anthropic key counts" "anthropic" "$(py "detect_claude_backend({}, False, anthropic_key=True)")"
 assert_eq "the environment counts too" "anthropic" "$(py "detect_claude_backend({}, False, {'ANTHROPIC_API_KEY': 'k'})")"
 assert_eq "sandbox: a bedrock profile in ~/.aws/config alone means bedrock" "bedrock" "$(py "detect_claude_backend({}, False, aws_config='[profile bedrock]\\n')")"
