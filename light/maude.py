@@ -1108,7 +1108,7 @@ AGENT_UPDATES_FILE = STATE_DIR / "agent-updates.json"  # {"<agent>": <epoch seco
 AGENT_UPDATE_SECS = 7 * 86400  # a non-Claude agent is offered an update at most once per 7 days, when it is opened
 AGENT_MODELS_FILE = STATE_DIR / "agent-models.json"  # {"<agent>": "<model id>"}: the model last used per agent
 SETTINGS_FILE = STATE_DIR / "settings.json"
-SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False, "foundry_older_models": True}  # claude_bypass: sandbox only; native_only_approved is no longer used (kept so an old file loads)
+SETTINGS_DEFAULTS = {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False, "kiro_device_flow": False, "foundry_older_models": True}  # claude_bypass: sandbox only; native_only_approved is no longer used (kept so an old file loads)
 # Settings > Work/Home: which agents and AI platforms may be used for Home and for Work projects. Stored in
 # settings.json as "usage": {"agents": {name: {"home": bool, "work": bool}}, "platforms": {id: {...}}}.
 # Not enforced yet. (key, label) rows in table order.
@@ -3400,9 +3400,13 @@ def kiro_wsl_script(home: Path, urlopen=urllib.request.urlopen) -> str:
 
 
 def kiro_login(exe: str, env: dict, say=print, run=subprocess.run, which=shutil.which,
-               urlopen=urllib.request.urlopen, binfmt=Path("/proc/sys/fs/binfmt_misc"), home=None, drives=None) -> None:
-    """Log kiro-cli in. Sandbox with Windows interop and a reachable rundll32.exe: browser sign-in with kiro-wsl. Else, and when
-    that fails: the device code flow (no browser can open). The caller checks `whoami` if it must know."""
+               urlopen=urllib.request.urlopen, binfmt=Path("/proc/sys/fs/binfmt_misc"), home=None, drives=None,
+               device_flow=None) -> None:
+    """Log kiro-cli in. Sandbox: browser sign-in with kiro-wsl (the browser on Windows reaches the WSL localhost callback;
+    our wslview shim prints the link and, when rundll32.exe is reachable, opens it too). The Settings box "device code"
+    (kiro_device_flow), a failed or cancelled kiro-wsl, and Windows/macOS: the device code flow. The caller checks `whoami`."""
+    if device_flow is None:
+        device_flow = load_settings().get("kiro_device_flow") is True
     def interactive(argv, env):
         # Ctrl+C must end only the login. From the TUI, asyncio's SIGINT handler would quit Maude. A no-op handler,
         # not SIG_IGN: the child would inherit an ignored signal and could not be stopped.
@@ -3416,19 +3420,19 @@ def kiro_login(exe: str, env: dict, say=print, run=subprocess.run, which=shutil.
     rundll = which("rundll32.exe") or next((str(p) for p in (Path(d) / "Windows" / "System32" / "rundll32.exe" for d in
               (drives if drives is not None else [(home or Path.home()) / "mnt" / "c", Path("/mnt/c")]))
               if os.access(p, os.X_OK)), None)
-    if (not is_native() and rundll
-            and any((binfmt / n).exists() for n in ("WSLInterop", "WSLInterop-late"))):
+    if not is_native() and not device_flow:
         try:
             script = kiro_wsl_script(home or Path.home(), urlopen)
             with tempfile.TemporaryDirectory() as shim:
                 # Our own wslview first, on the rundll32.exe found above: a wslview already on PATH may point at a
                 # drive this user cannot reach (/usr/local/bin/wslview with /mnt/c in the sandbox).
                 f = Path(shim) / "wslview"
-                f.write_text('#!/bin/sh\nexec %s url.dll,FileProtocolHandler "$1"\n' % shlex.quote(rundll))
+                say_line = 'echo "Open this link in your Windows browser: $1" > /dev/tty 2>/dev/null || echo "Open this link in your Windows browser: $1" >&2\n'
+                f.write_text("#!/bin/sh\n" + say_line + ('exec %s url.dll,FileProtocolHandler "$1"\n' % shlex.quote(rundll) if rundll else "exit 0\n"))
                 f.chmod(0o755)
                 dirs = [shim, os.path.dirname(exe)]  # the script calls kiro-cli by name
                 path = os.pathsep.join(dirs + [env.get("PATH", os.defpath)])
-                say("Opening the browser to sign in. Press Ctrl+C to use the device code instead.")
+                say("Signing in with the browser. Press Ctrl+C to use the device code instead.")
                 ok = interactive([script, "login"], {**env, "PATH": path}).returncode == 0
             if ok and run([exe, "whoami"], capture_output=True, env=env).returncode == 0:
                 return
@@ -3947,7 +3951,7 @@ def _warn_shadow(binary: str, exe: str, which=shutil.which, home=None) -> None:
           + (f" ({hint})" if hint else "") + f" so a hand-typed '{binary}' is the same version.")
 
 
-def _agent_exe(tool: str, update_answer: bool | None) -> str:
+def _agent_exe_raw(tool: str, update_answer: bool | None) -> str:
     """Make sure the agent's binary exists (offer the install, maybe the weekly update) and return what to run,
     or "" when the user declined or it failed (the caller then waits for Enter). Not for Claude Code."""
     if tool == PPLX_AGENT:
@@ -3989,6 +3993,56 @@ def _agent_exe(tool: str, update_answer: bool | None) -> str:
     exe = sandbox_agent_path(binary) or binary
     if binary in LOCAL_BIN_AGENTS:
         _warn_shadow(binary, exe)
+    return exe
+
+
+# Kiro CLI older than this cannot sign in with a work email. Same value in light/lib/cli-tools.sh (tests/test-kiro-min.sh).
+KIRO_MIN_VERSION = "3.12.0"
+
+
+def kiro_version(exe: str, run=subprocess.run):
+    """(major, minor, patch) from `<exe> --version` ("kiro-cli 3.8.2"), or None when unknown or unparsable."""
+    try:
+        r = run([exe, "--version"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+        m = re.fullmatch(r"kiro-cli (\d+)\.(\d+)\.(\d+)", (r.stdout or "").strip())
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def kiro_min_check(exe: str, upgrade, ask=input, say=print, run=subprocess.run) -> None:
+    """Ask to update a Kiro CLI older than KIRO_MIN_VERSION; upgrade() runs the installer. Never blocks, never
+    touches the weekly update stamp. Unknown version: nothing."""
+    v = kiro_version(exe, run)
+    need = tuple(int(x) for x in KIRO_MIN_VERSION.split("."))
+    if v is None or v >= need:
+        return
+    old = ".".join(map(str, v))
+    try:
+        yes = ask(f"Kiro CLI {old} is too old (Maude needs {KIRO_MIN_VERSION} or newer, for sign-in with your work email). "
+                  "Update it now? [Y/n] ").strip().lower() in ("", "y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        yes = False
+    if yes:
+        try:
+            upgrade()
+        except Exception as err:  # a failed update never stops Kiro from starting
+            say(f"The Kiro CLI update failed: {err}")
+    if kiro_version(exe, run) is None or kiro_version(exe, run) < need:
+        say(f"Sign-in with a work email needs Kiro CLI {KIRO_MIN_VERSION} or newer.")
+
+
+def _agent_exe(tool: str, update_answer: bool | None) -> str:
+    """_agent_exe_raw, plus the Kiro CLI minimum version check on every platform."""
+    exe = _agent_exe_raw(tool, update_answer)
+    if tool == "Kiro CLI" and exe:
+        if IS_WIN:
+            up = lambda: mx.ensure_tool("Kiro CLI", mx.find_tool, refresh=mx.refresh_path, force=True)
+        elif IS_MAC:
+            up = lambda: mac_ensure_tool(AGENT_BIN[tool], force=True)
+        else:
+            up = lambda: sandbox_agent_run(tool)
+        kiro_min_check(exe, up)
     return exe
 
 
@@ -6536,6 +6590,9 @@ class CredsEntryScreen(ModalScreen[bool]):
             self._kiro_at_open = load_settings().get("kiro_allow_all") is True
             yield Checkbox("Kiro: allow all actions without asking (permissions.yaml)",
                            id="creds-kiro", value=self._kiro_at_open)
+            self._kirodev_at_open = load_settings().get("kiro_device_flow") is True
+            yield Checkbox("Kiro: sign in with a device code (no browser)", id="creds-kirodev",
+                           value=self._kirodev_at_open)
         with Vertical(id="creds-pane-keys", classes="creds-pane"):
             yield Label("Platform:")
             yield Select([(label, key) for key, label in USAGE_PLATFORMS if key in KEY_PLATFORMS],
@@ -6633,6 +6690,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                 self._save_usage()
                 self._save_bypass()
                 self._save_kiro()
+                self._save_kiro_device()
                 self._save_foundry_older()
             except OSError as err:
                 # Everything above is already applied: say so.
@@ -6713,6 +6771,17 @@ class CredsEntryScreen(ModalScreen[bool]):
         if not save_settings(s):
             raise OSError("the Foundry setting (could not write ~/.maude/settings.json)")
         self._older_at_open = on
+
+    def _save_kiro_device(self) -> None:
+        """Store the Kiro "device code" tick (only when it changed)."""
+        on = self.query_one("#creds-kirodev", Checkbox).value
+        if on == self._kirodev_at_open:
+            return
+        s = load_settings()
+        s["kiro_device_flow"] = on
+        if not save_settings(s):
+            raise OSError("the Kiro sign-in setting (could not write ~/.maude/settings.json)")
+        self._kirodev_at_open = on
 
     def _save_kiro(self) -> None:
         """All platforms: store the Kiro "allow all" tick (only when it changed) and write or remove the managed

@@ -799,6 +799,12 @@ update_all() {
         ( update_pplx ) > "${JOUT[pplx]}" 2> "${JERR[pplx]}" 8>&- &
         JPID[pplx]=$!
     fi
+    # kiro-cli older than the minimum (work-email sign-in): updated only when installed.
+    if declare -F update_kiro_if_old >/dev/null; then
+        _alloc_job kiromin
+        ( update_kiro_if_old ) > "${JOUT[kiromin]}" 2> "${JERR[kiromin]}" 8>&- &
+        JPID[kiromin]=$!
+    fi
     # AWS Kiro gateway: refreshed only when it is already installed (the TUI offers the first install).
     if [[ -f "$HOME/.local/share/maude/kiro-gateway/.maude-ok" ]] && declare -F update_kiro_gateway >/dev/null; then
         _alloc_job kirogw
@@ -1021,6 +1027,15 @@ update_all() {
         rc=1
     fi
     echo ""
+    if [[ -n "${JPID[kiromin]:-}" && -s "${JOUT[kiromin]}" ]]; then
+        echo -e "${BOLD}Updating Kiro CLI...${NC}"
+        while IFS= read -r _rline; do
+            [[ -z "$_rline" ]] && continue
+            if [[ "${JRC[kiromin]:-1}" -eq 0 ]]; then echo -e "${GREEN}  ✓ ${_rline}${NC}"; else echo -e "${YELLOW}  ${_rline}${NC}"; fi
+        done < "${JOUT[kiromin]}"
+        [[ "${JRC[kiromin]:-1}" -ne 0 ]] && rc=1
+        echo ""
+    fi
     if [[ -n "${JPID[kirogw]:-}" ]]; then
         echo -e "${BOLD}Updating the AWS Kiro gateway...${NC}"
         while IFS= read -r _rline; do

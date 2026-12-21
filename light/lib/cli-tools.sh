@@ -22,6 +22,21 @@ update_kiro() {
     return $rc
 }
 
+# Kiro CLI older than this cannot sign in with a work email. Same value as KIRO_MIN_VERSION in maude.py (tests/test-kiro-min.sh checks).
+KIRO_MIN_VERSION="3.12.0"
+
+# update_kiro_if_old: only when kiro-cli is installed and older than the minimum (never installs a missing one).
+update_kiro_if_old() {
+    local bin="$HOME/.local/bin/kiro-cli" out v
+    [[ -x "$bin" ]] || return 0
+    out=$(timeout 10 "$bin" --version 2>/dev/null </dev/null) || return 0
+    [[ "$out" =~ ^kiro-cli\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 0
+    v="${BASH_REMATCH[1]}"
+    [[ "$v" != "$KIRO_MIN_VERSION" && "$(printf '%s\n%s\n' "$v" "$KIRO_MIN_VERSION" | sort -V | head -n1)" == "$v" ]] || return 0
+    echo "kiro-cli $v is older than $KIRO_MIN_VERSION; updating"
+    MAUDE_AGENT_UPGRADE=1 update_kiro
+}
+
 update_crush() {
     local bin="$HOME/.local/bin/crush"
     if [[ -x "$bin" && -z "${MAUDE_AGENT_UPGRADE:-}" ]]; then echo "cli: installed (the TUI offers updates when you open it)"; return 0; fi

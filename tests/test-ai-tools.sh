@@ -156,7 +156,7 @@ assert_eq "no retry for Crush"                 "False" "$(py 'agent_retry_fresh(
 assert_eq "exit note, model passed"            "Kiro CLI exited with code 3. A model (claude-opus-5.5) was passed: if that is the problem, try Model: auto. Press Enter to go back. " "$(py 'agent_exit_note("Kiro CLI","claude-opus-5.5",3)')"
 assert_eq "exit note, auto"                    "Codex exited with code 1. Press Enter to go back. " "$(py 'agent_exit_note("Codex","auto",1)')"
 
-# kiro_login: browser sign-in (kiro-wsl) only in the sandbox with interop; fakes, no network, $HOME is under "$d".
+# kiro_login: browser sign-in (kiro-wsl) in the sandbox unless the device code box is ticked; fakes, no network, $HOME is under "$d".
 kl() {
   local k; k=$(mktemp -d "$d/kl.XXXX")
   py 'exec("""
@@ -173,11 +173,13 @@ if case == "hand":
     hand.parent.mkdir(parents=True); hand.write_bytes(b"own"); hand.chmod(0o755)
 if case == "nointerop": (b / "WSLInterop").unlink()
 if case == "macos": IS_MAC = True
+shimtxt = []
 def run(argv, env=None, **kw):
     wsl = os.path.basename(argv[0]).startswith("kiro-wsl")
     a = ("kiro-wsl" if wsl else os.path.basename(argv[0])) + " " + " ".join(argv[1:])
     if wsl:
         d0 = env["PATH"].split(os.pathsep)[0]
+        shimtxt.append(open(os.path.join(d0, "wslview")).read())
         a += " shim" if os.access(os.path.join(d0, "wslview"), os.X_OK) else " noshim"
     calls.append(a)
     if case == "sigint": calls.append(str(signal.getsignal(signal.SIGINT) is signal.default_int_handler))
@@ -187,14 +189,17 @@ def run(argv, env=None, **kw):
 drv = b / "drv"
 if case == "homemnt":
     r = drv / "Windows" / "System32" / "rundll32.exe"; r.parent.mkdir(parents=True); r.write_bytes(b""); r.chmod(0o755)
-nopath = case in ("norundll", "homemnt")
-kiro_login("/x/kiro-cli", {"PATH": "/bin"}, say=said.append, run=run, binfmt=b, home=b, drives=[drv],
+nopath = case in ("norundll", "homemnt", "nointerop", "shimprint")
+kiro_login("/x/kiro-cli", {"PATH": "/bin"}, say=said.append, device_flow=(True if case == "device" else False), run=run, binfmt=b, home=b, drives=[drv],
     which=lambda n: "/w/rundll32.exe" if n == "rundll32.exe" and not nopath else ("/usr/local/bin/wslview" if n == "wslview" else None),
     urlopen=lambda u, timeout: io.BytesIO(b"evil" if case == "badhash" else good))
-""") or (" / ".join(said) if case == "ctrlc-said" else "|".join(calls) + " " + str(mine.exists()))'
+""") or (" / ".join(said) if case == "ctrlc-said" else ("%s %s" % ("Open this link in your Windows browser:" in shimtxt[0], "FileProtocolHandler" in shimtxt[0]) if case.startswith("shim") else "|".join(calls) + " " + str(mine.exists())))'
 }
 dev="kiro-cli login --use-device-flow"
-assert_eq "kiro login: interop off -> device flow" "$dev False" "$(kl nointerop)"
+assert_eq "kiro login: no interop -> still kiro-wsl with a shim" "kiro-wsl login shim|kiro-cli whoami True" "$(kl nointerop)"
+assert_eq "kiro login: box ticked -> device flow only" "$dev False" "$(kl device)"
+assert_eq "kiro login: shim without rundll32.exe prints the link, opens nothing" "True False" "$(kl shimprint)"
+assert_eq "kiro login: shim with rundll32.exe prints the link and opens it" "True True" "$(kl shimopen)"
 assert_eq "kiro login: interop on -> kiro-wsl with a wslview shim" "kiro-wsl login shim|kiro-cli whoami True" "$(kl ok)"
 assert_eq "kiro login: kiro-wsl fails -> device flow" "kiro-wsl login shim|$dev True" "$(kl fails)"
 assert_eq "kiro login: wrong hash -> not written, not run" "$dev False" "$(kl badhash)"
@@ -202,9 +207,9 @@ assert_eq "kiro login: macOS unchanged" "$dev False" "$(kl macos)"
 assert_eq "kiro login: hand-installed kiro-wsl preferred, nothing downloaded" "kiro-wsl login shim|hand|kiro-cli whoami False" "$(kl hand)"
 assert_eq "kiro login: Ctrl+C -> device flow" "kiro-wsl login shim|$dev True" "$(kl ctrlc)"
 assert_eq "kiro login: Ctrl+C is ours during the login child only (the TUI is not quit)" "kiro-wsl login shim|False|kiro-cli whoami|True True" "$(kl sigint)"
-assert_eq "kiro login: interop on but no rundll32.exe reachable -> device flow at once" "$dev False" "$(kl norundll)"
+assert_eq "kiro login: no rundll32.exe reachable -> kiro-wsl with a printing shim" "kiro-wsl login shim|kiro-cli whoami True" "$(kl norundll)"
 assert_eq "kiro login: rundll32.exe on the user's own drive mount -> kiro-wsl with our shim" "kiro-wsl login shim|kiro-cli whoami True" "$(kl homemnt)"
-assert_eq "kiro login: Ctrl+C messages" "Opening the browser to sign in. Press Ctrl+C to use the device code instead. / The browser sign-in did not work (cancelled). Using the device code flow." "$(kl ctrlc-said)"
+assert_eq "kiro login: Ctrl+C messages" "Signing in with the browser. Press Ctrl+C to use the device code instead. / The browser sign-in did not work (cancelled). Using the device code flow." "$(kl ctrlc-said)"
 
 # link_kiro_skills: four cases with a fake HOME (cleanup targets "$d" only).
 source "${SCRIPT_DIR}/../light/lib/cli-tools.sh"

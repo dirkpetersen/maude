@@ -74,10 +74,10 @@ def reset():
 
 # ── settings.json ──
 ns = load("win32")
-check("settings.default", ns["load_settings"]() == {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False, "foundry_older_models": True}, ns["load_settings"]())
+check("settings.default", ns["load_settings"]() == {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False, "kiro_device_flow": False, "foundry_older_models": True}, ns["load_settings"]())
 s = ns["load_settings"](); s["native_only_approved"] = False; s["x"] = 1
 check("settings.save", ns["save_settings"](s) is True)
-check("settings.roundtrip", ns["load_settings"]() == {"native_only_approved": False, "claude_bypass": False, "kiro_allow_all": False, "foundry_older_models": True, "x": 1}, ns["load_settings"]())
+check("settings.roundtrip", ns["load_settings"]() == {"native_only_approved": False, "claude_bypass": False, "kiro_allow_all": False, "kiro_device_flow": False, "foundry_older_models": True, "x": 1}, ns["load_settings"]())
 check("settings.mode0600", mode(sj) == "0o600", mode(sj))
 reset()
 
@@ -150,7 +150,7 @@ rc.unlink()
 check("lin.gate.flag_off_not_counted", ns["credentials_configured"]() is False)
 sj.parent.mkdir(parents=True, exist_ok=True); sj.write_text("[" * 200000 + "]" * 200000)
 ns = load("win32")
-check("settings.deep_json_defaults", ns["load_settings"]() == {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False, "foundry_older_models": True})
+check("settings.deep_json_defaults", ns["load_settings"]() == {"native_only_approved": True, "claude_bypass": False, "kiro_allow_all": False, "kiro_device_flow": False, "foundry_older_models": True})
 reset()
 # _write_private is atomic: 0600 even over a wider file, no temp left, a symlinked target is written through
 ns = load("win32")

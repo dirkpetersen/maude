@@ -131,3 +131,7 @@ On Azure Foundry a model works only when you deployed it. Maude asks for the new
 ## Updates
 
 The TUI downloads a new `maude.py` from GitHub once per day, at or after noon. The new version runs at the next start.
+
+Kiro CLI must be version 3.12.0 or newer, so that it can sign in with a work email. Maude checks this before each Kiro use and asks to update an older version. `maude update` updates an installed old version. A missing Kiro CLI is not installed by `maude update`.
+
+Kiro CLI signs in with your browser by default. Maude prints a link that you open in Windows. If the browser sign-in does not work, tick "Kiro: sign in with a device code (no browser)" in Settings.
