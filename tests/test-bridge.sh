@@ -81,7 +81,7 @@ assert_eq "kiro: printed once" "1" "$(grep -c 'Open this link' <<<"$out")"
 assert_eq "kiro: request written" "1" "$(count)"
 
 # Static checks of the Windows helper.
-code=$(grep -v '^ *#' "$P")
+code=$(tr -d '\r' < "$P" | grep -v '^ *#')  # .ps1 is checked out with CRLF
 assert_eq "no cmd.exe / Invoke-Expression / iex / Start-Process" "" "$(grep -iE 'cmd\.exe|cmd /c|Invoke-Expression|\biex\b|Start-Process' <<<"$code")"
 assert_eq "the opened process gets no arguments" "" "$(grep -E '\.Arguments' <<<"$code")"
 for need in 'FileName = \$Uri.AbsoluteUri' 'ReparsePoint' '\$n -gt 4096' 'TryCreate' 'UserInfo' 'Local\\MaudeBridge' '\[IO.File\]::Delete' 'PausedUntil' 'bridge-allowed.json'; do
