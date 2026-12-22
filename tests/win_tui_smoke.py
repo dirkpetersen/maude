@@ -1201,14 +1201,120 @@ try:
             (await wait_query(pilot, lambda: app, "#btn-togithub")).press(); await pilot.pause(); await pilot.pause()
             await wait_until(pilot, lambda: isinstance(app.screen, maude.PushToGithubScreen))
             assert isinstance(app.screen, maude.PushToGithubScreen), app.screen
-            help_ = await wait_query(pilot, lambda: app.screen, "#push-help")
-            await wait_until(pilot, lambda: "not authenticated" in str(help_.render()))
+            # gh is asked in a worker: the screen is rebuilt when the answer is there
+            await wait_until(pilot, lambda: "not authenticated" in str(app.screen.query_one("#push-help", Label).render()))
             assert "not authenticated" in str(app.screen.query_one("#push-help", Label).render())
             (await wait_query(pilot, lambda: app.screen, "#btn-push-cancel")).press(); await pilot.pause()
             await wait_until(pilot, lambda: len(app.screen_stack) == 1)
             assert len(app.screen_stack) == 1, app.screen_stack
+    # the wizard's slow calls run in a thread: buttons off while busy, the screen stays alive, a result that arrives
+    # after Escape is ignored, an exception is a message
+    async def check_git_busy():
+        gate, calls = threading.Event(), []
+        def slow_user(name):
+            calls.append(threading.current_thread() is threading.main_thread())
+            gate.wait(20)
+            if name == "boom":
+                raise RuntimeError("no network")
+            return {"login": name, "name": "N", "email": "e@x", "html_url": "u"}
+        def slow_auth():
+            calls.append(threading.current_thread() is threading.main_thread())
+            gate.wait(20)
+            return False
+        old = maude.fetch_github_user, maude.gh_is_authed
+        maude.fetch_github_user, maude.gh_is_authed = slow_user, slow_auth
+        try:
+            async with maude.MaudeApp().run_test(size=(140, 45)) as pilot:
+                app = pilot.app
+                await wait_table(pilot)
+                async def start(name):
+                    gate.clear()
+                    app.push_screen(maude.GitSetupWizard())
+                    await wait_query(pilot, lambda: app.screen, "#wiz-username")
+                    scr = app.screen
+                    scr.query_one("#wiz-username").value = name
+                    scr.query_one("#wiz-lookup").press()
+                    assert await wait_until(pilot, lambda: scr.query_one("#wiz-next").disabled), "not busy"
+                    return scr
+                from textual.widgets import Log
+                scr = await start("boom")
+                gate.set()
+                assert await wait_until(pilot, lambda: not scr.query_one("#wiz-next").disabled)
+                assert any("no network" in ln for ln in scr.query_one("#wiz-log", Log).lines)
+                assert scr.query_one("#wiz-back").disabled, "Back stays off on step 1"
+                await pilot.press("escape")
+                await start("late")
+                await pilot.press("escape")
+                assert await wait_until(pilot, lambda: len(app.screen_stack) == 1)
+                gate.set()
+                await pilot.pause(0.3)
+                scr = await start("ok")
+                gate.set()
+                assert await wait_until(pilot, lambda: scr.full_name == "N" and not scr.query_one("#wiz-next").disabled)
+                gate.clear()
+                scr.query_one("#wiz-next").press(); await pilot.pause()
+                assert await wait_until(pilot, lambda: scr.step == 1)
+                scr.query_one("#wiz-skip").press()
+                assert await wait_until(pilot, lambda: scr.query_one("#wiz-skip").disabled), "gh check not in a thread"
+                assert not scr.query("#wiz-gh-auth")
+                gate.set()
+                if maude.gh_exe():
+                    assert await wait_until(pilot, lambda: len(scr.query("#wiz-gh-auth")) == 1)
+                assert await wait_until(pilot, lambda: not scr.query_one("#wiz-skip").disabled)
+                assert calls and not any(calls), "a slow call ran on the UI thread"
+                await pilot.press("escape")
+        finally:
+            maude.fetch_github_user, maude.gh_is_authed = old
+
+    # every exit stops the Web UI this TUI started, without freeing the port by force; a dead or absent one is left
+    async def check_kanna_exit():
+        stopped = []
+        old = maude.stop_kanna
+        maude.stop_kanna = lambda proc, free_port=True: stopped.append((proc, free_port))
+        class Proc:
+            def __init__(self, rc): self.rc = rc
+            def poll(self): return self.rc
+        try:
+            for proc, leave in ((Proc(None), "q"), (Proc(1), "q"), (None, "q"), (Proc(None), "reload")):
+                stopped.clear()
+                async with maude.MaudeApp().run_test(size=(140, 45)) as pilot:
+                    await wait_table(pilot)
+                    pilot.app._kanna_proc = proc
+                    if leave == "q":
+                        await pilot.press("q")
+                    else:
+                        pilot.app.exit(42)
+                    await pilot.pause()
+                assert stopped == ([(proc, False)] if proc and proc.rc is None else []), stopped
+        finally:
+            maude.stop_kanna = old
+
+    # Windows path forms (real ntpath: Windows runner only) and a share entry that links to the network
+    if os.name == "nt":
+        root = maude.PROJECTS_DIR / "g"
+        def local(form):
+            g = Path(form)
+            return maude._win_local(g if g.is_absolute() else root / g, root)
+        other = "E:" if root.drive.upper() != "E:" else "F:"
+        for form in (r"\\host\share", "//host/share/x", r"\\?\UNC\host\share", r"\\.\pipe\x", "\\\\?\\" + root.drive + r"\x",
+                     other + "rel", other + r"\x"):
+            assert not local(form), form
+        for form in (root.drive + "rel", r"\rooted", "/rooted", r"..\..\x", "../..\\x/y", r"..\..\..\..\..\..\..\..\..\..\..\host\share", "sub"):
+            assert local(form), form
+    bad = maude.PROJECTS_DIR / "netlink"
+    try:
+        os.symlink("//evil/share", bad, target_is_directory=True)
+    except OSError:
+        bad = None  # no right to create links on this Windows account
+    if bad:
+        listed = {p["name"] for p in maude.list_projects()}
+        assert "netlink" not in listed and listed, listed
+        bad.unlink()
+
     try:
         asyncio.run(check_git_screens())
+        asyncio.run(check_git_busy())
+        asyncio.run(check_kanna_exit())
     finally:
         maude.plat_tool, maude.gh_is_authed = old_pt, old_auth
     # Native credential gate: `claude auth status` runs off the UI thread; only an explicit "not logged in" shows

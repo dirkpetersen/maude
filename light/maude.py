@@ -9,6 +9,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shlex
@@ -1337,8 +1338,8 @@ def kill_port(port: int) -> None:
     )
 
 
-def stop_kanna(proc: subprocess.Popen | None) -> None:
-    """Kill kanna and the rest of its process group, then free the port."""
+def stop_kanna(proc: subprocess.Popen | None, free_port: bool = True) -> None:
+    """Kill kanna and the rest of its process group, then free the port (unless free_port is False)."""
     if proc is not None and proc.poll() is None:
         try:
             pgid = os.getpgid(proc.pid)
@@ -1355,7 +1356,8 @@ def stop_kanna(proc: subprocess.Popen | None) -> None:
                     break
                 except subprocess.TimeoutExpired:
                     continue
-    kill_port(KANNA_PORT)
+    if free_port:
+        kill_port(KANNA_PORT)
 
 
 def kanna_env() -> dict[str, str]:
@@ -1547,12 +1549,47 @@ def parse_git_origin_url(text: str) -> str | None:
     return url
 
 
+def _win_local(path: Path, root: Path, depth: int = 0) -> bool:
+    """Windows: False if opening `path` could reach a network share or a device (which sends the user's login hash
+    there): a drive or \\\\server root other than that of `root`, directly or through a symlink. Only lstat/readlink,
+    from the top down, so nothing is followed before it is checked. `root` and its parents are not looked at (the
+    share may sit behind a junction, a link or OneDrive; the sandbox cannot write there)."""
+    def drive(s):
+        return ntpath.splitdrive(s)[0].lower()
+    full = os.path.normpath(str(path))
+    if drive(full) != drive(str(root)):
+        return False
+    p = Path(full)
+    top = Path(os.path.normpath(str(root)))
+    for part in [*reversed(p.parents), p]:
+        if part == top or part in top.parents:
+            continue
+        try:
+            st = os.lstat(part)
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except (OSError, ValueError):
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            if depth >= 8:
+                return False
+            target = os.readlink(part)
+            if target.startswith("\\\\?\\") and target[5:6] == ":":
+                target = target[4:]
+            return _win_local(Path(os.path.join(part.parent, target)) / p.relative_to(part), root, depth + 1)
+    return True
+
+
 def _git_config_path(project_path: Path) -> Path | None:
     """Path of the config file git reads for the project: <p>/.git/config, or for a `.git` FILE
     (worktree/submodule: `gitdir: <path>`) the target dir's config (worktrees: its commondir's)."""
+    def ok(p):  # these files are writable by a sandbox agent: check each path before it is touched
+        return not IS_WIN or _win_local(p, project_path)
     dotgit = project_path / ".git"
+    if not ok(dotgit):
+        return None
     if stat.S_ISDIR(os.stat(dotgit).st_mode):
-        return dotgit / "config"
+        return dotgit / "config" if ok(dotgit / "config") else None
     text = _read_small(dotgit)
     first = text.split("\n")[0].strip() if text else ""
     if not first.lower().startswith("gitdir:"):
@@ -1561,13 +1598,15 @@ def _git_config_path(project_path: Path) -> Path | None:
     if not gitdir.is_absolute():
         gitdir = project_path / gitdir
     cd = gitdir / "commondir"
+    if not ok(cd):
+        return None
     if os.path.lexists(cd):
         ctext = _read_small(cd)
         if not ctext or not ctext.strip():
             return None
         common = Path(ctext.strip())
         gitdir = common if common.is_absolute() else gitdir / common
-    return gitdir / "config"
+    return gitdir / "config" if ok(gitdir / "config") else None
 
 
 _SMALL_FILE_MAX = 1 << 20  # 1 MB: git config/.git/commondir files are tiny
@@ -1610,17 +1649,28 @@ def git_origin_from_config(project_path: Path) -> str | None:
 def git_remote_origin_url(project_path: Path) -> str:
     """Return `git config --get remote.origin.url` for the project, or ''.
     Reads .git/config directly (a git subprocess costs ~100 ms each on Windows); asks git only
-    when that cannot be parsed."""
+    when that cannot be parsed. Windows: nothing is opened that could reach a network path (_win_local), and
+    git reads only that one config file, without includes."""
+    if IS_WIN and not _win_local(project_path / ".git", project_path):
+        return ""
     if not (project_path / ".git").exists():
         return ""
     fast = git_origin_from_config(project_path)
     if fast is not None:
         return fast
+    cmd, cwd = [git_exe(), "-C", str(project_path), "config", "--get", "remote.origin.url"], None
+    if IS_WIN:
+        try:
+            cfg = _git_config_path(project_path)
+        except Exception:
+            cfg = None
+        if cfg is None:
+            return ""
+        # not `-C <project>`: git would follow .git/commondir/include.path itself
+        cmd = [git_exe(), "config", "--file", str(cfg), "--no-includes", "--get", "remote.origin.url"]
+        cwd = str(Path.home())
     try:
-        r = subprocess.run(
-            [git_exe(), "-C", str(project_path), "config", "--get", "remote.origin.url"],
-            capture_output=True, text=True, timeout=5,
-        )
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=5, cwd=cwd)
         return r.stdout.strip() if r.returncode == 0 else ""
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return ""
@@ -1735,7 +1785,8 @@ def list_projects(extra: tuple = ()) -> list[dict]:
     Never walks a project: the date is the last content_mtime() the walker found, or the folder's own mtime."""
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     projects = []
-    dirs = [(p, False) for p in PROJECTS_DIR.iterdir()]
+    # Windows: an entry that is a link to a network path is dropped before anything (is_dir, realpath) follows it
+    dirs = [(p, False) for p in PROJECTS_DIR.iterdir() if not IS_WIN or _win_local(p, PROJECTS_DIR)]
     if IS_WIN or IS_MAC:
         # A registry entry must not duplicate a share row: compare fully resolved paths
         # (realpath expands 8.3 short names and drops trailing separators).
@@ -4798,15 +4849,23 @@ def _leave_cwd(path: Path) -> None:
         pass
 
 
-def soft_delete(project_path: Path) -> None:
-    """Move project to .deleted/ and forget its Home/Work record."""
+def soft_delete(project_path: Path) -> Path:
+    """Move project to .deleted/ and forget its Home/Work record. An older deleted copy is never touched: the new
+    one then gets a time stamp in its name. Returns where the folder went."""
+    if DELETED_DIR.is_symlink() or getattr(os.path, "isjunction", lambda p: False)(DELETED_DIR):
+        raise OSError(f"{DELETED_DIR} is a link. Remove the link, then delete again.")
     _leave_cwd(project_path)
     DELETED_DIR.mkdir(parents=True, exist_ok=True)
     dest = DELETED_DIR / project_path.name
-    if dest.exists():
-        shutil.rmtree(dest)
+    if os.path.lexists(dest):
+        stamped = f"{project_path.name}.{time.strftime('%Y%m%d-%H%M%S')}"
+        dest, n = DELETED_DIR / stamped, 1
+        while os.path.lexists(dest):
+            n += 1
+            dest = DELETED_DIR / f"{stamped}-{n}"
     shutil.move(str(project_path), dest)
     forget_project(project_path)
+    return dest
 
 
 # ── Git Setup Wizard helpers ──────────────────────────────────────────────
@@ -5688,84 +5747,108 @@ def _strip_sentinel_block(text: str) -> str:
                 inside = False
             continue
         out.append(line)
-    return "".join(out)
+    return text if inside else "".join(out)  # BEGIN without END: change nothing
 
 
 def _strip_legacy_keychain_block(text: str) -> str:
-    """Remove the older unmarked block.
-
-    The legacy block looked like:
-        # Maude: ssh-agent via keychain
-        if command -v keychain ...; then
-            if [[ -f "$HOME/.ssh/id_ed25519" ]]; then
-                eval "$(keychain ... id_ed25519)"
-            fi
-        fi
-    Two nested `if`s, two `fi`s. The earlier stripper exited on the
-    first `fi`, leaving the outer one orphaned and breaking bash. We
-    track if/fi depth so we close cleanly even with nested blocks.
-    """
+    """Remove the older unmarked block: the marker comment followed by exactly one of the two `if` blocks Maude
+    used to write (nested with id_ed25519, later single). Anything else after the marker is the user's: the text
+    is returned unchanged."""
     if KEYCHAIN_LEGACY_MARKER not in text:
         return text
-    out: list[str] = []
-    skipping = False
-    depth = 0
-    for line in text.splitlines(keepends=True):
-        stripped = line.strip()
-        if not skipping and KEYCHAIN_LEGACY_MARKER in line:
-            skipping = True
-            depth = 0
-            continue
-        if skipping:
-            if stripped.startswith("if "):
-                depth += 1
-            elif stripped == "fi":
-                depth -= 1
-                if depth <= 0:
-                    skipping = False
-                    continue   # also drop this closing fi
-            continue
-        out.append(line)
-    return "".join(out)
-
-
-def _strip_orphan_fi_before_keychain(text: str) -> str:
-    """Remove a stray `fi` line that sits right before a Maude keychain
-    block. This is the artefact left behind by the older buggy stripper
-    that didn't count nesting; we clean it up on the way through."""
+    head = "if command -v keychain >/dev/null 2>&1; then"
+    bodies = (
+        [head, 'if [[ -f "$HOME/.ssh/id_ed25519" ]]; then',
+         'eval "$(keychain --quiet --eval --agents ssh id_ed25519)"', "fi", "fi"],
+        [head, 'eval "$(keychain --quiet --eval --agents ssh)"', "fi"],
+    )
     lines = text.splitlines(keepends=True)
     out: list[str] = []
     i = 0
-    n = len(lines)
-    while i < n:
-        if lines[i].strip() == "fi":
-            j = i + 1
-            while j < n and lines[j].strip() == "":
-                j += 1
-            if j < n and (KEYCHAIN_BEGIN in lines[j]
-                          or KEYCHAIN_LEGACY_MARKER in lines[j]):
-                # Skip this orphan fi (and absorb the leading whitespace
-                # if any).
-                i += 1
-                continue
-        out.append(lines[i])
-        i += 1
+    while i < len(lines):
+        if KEYCHAIN_LEGACY_MARKER not in lines[i]:
+            out.append(lines[i])
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        for body in bodies:
+            if [ln.strip() for ln in lines[j:j + len(body)]] == body:
+                i = j + len(body)
+                break
+        else:
+            return text
     return "".join(out)
 
 
-def _normalise_keychain_pipeline(text: str) -> str:
-    """Strip our blocks and the orphan-fi artefact in the right order.
+def _bash_ok(text: str) -> bool | None:
+    """Does `bash -n` accept the text? None when bash cannot be asked."""
+    try:
+        r = subprocess.run(["bash", "-n"], input=text.encode("utf-8", "surrogateescape"),
+                           capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.returncode == 0
+
+
+def _strip_orphan_fi_before_keychain(text: str) -> str:
+    """Remove the stray `fi` line(s) that an older buggy stripper left above a Maude keychain block. A `fi` is an
+    orphan only if `bash -n` fails with it and passes without it; anything else is the user's own."""
+    if _bash_ok(text) is not False:
+        return text
+    lines = text.splitlines(keepends=True)
+    drop: set[int] = set()
+    for i, line in enumerate(lines):
+        if KEYCHAIN_BEGIN in line or KEYCHAIN_LEGACY_MARKER in line:
+            j = i - 1
+            while j >= 0 and lines[j].strip() in ("", "fi"):
+                if lines[j].strip() == "fi":
+                    drop.add(j)
+                    new = "".join(ln for k, ln in enumerate(lines) if k not in drop)
+                    if _bash_ok(new):
+                        return new
+                j -= 1
+    return text
+
+
+def _normalise_keychain_pipeline(text: str) -> str | None:
+    """Strip our blocks and the orphan-fi artefact in the right order. None = a block has no end: the caller must
+    change nothing (appending a new block would make the next run delete everything in between).
 
     Orphan-fi cleanup runs *first* — while every keychain marker is
     still in place — because the stripper anchors the orphan against
-    the marker it sits above. If we stripped a sentinel block first,
-    the orphan would no longer have anything to anchor on and would
-    survive. Same logic for the legacy stripper.
+    the marker it sits above.
     """
     text = _strip_orphan_fi_before_keychain(text)
     text = _strip_sentinel_block(text)
+    if KEYCHAIN_BEGIN in text:
+        return None
     text = _strip_legacy_keychain_block(text)
-    return text
+    return None if KEYCHAIN_LEGACY_MARKER in text else text
+
+
+def _read_bashrc(rc: Path) -> str:
+    return rc.read_bytes().decode("utf-8", "surrogateescape") if rc.exists() else ""
+
+
+def _write_bashrc(rc: Path, old: str, new: str) -> bool:
+    """Atomic replace, keeping the mode; a symlinked file is written through. False (nothing changed) when the new
+    text would break a file that bash accepted. Raises OSError when the write fails."""
+    if _bash_ok(old) and _bash_ok(new) is False:
+        return False
+    real = Path(os.path.realpath(rc))
+    mode = stat.S_IMODE(os.stat(real).st_mode) if real.exists() else 0o644
+    fd, tmp = tempfile.mkstemp(dir=str(real.parent), prefix=".bashrc.tmp-")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(new.encode("utf-8", "surrogateescape"))
+        os.chmod(tmp, mode)
+        os.replace(tmp, real)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return True
 
 
 def fix_bashrc_orphan_fi() -> tuple[bool, str]:
@@ -5776,12 +5859,14 @@ def fix_bashrc_orphan_fi() -> tuple[bool, str]:
     """
     rc = Path.home() / ".bashrc"
     try:
-        text = rc.read_text() if rc.exists() else ""
+        text = _read_bashrc(rc)
     except OSError as err:
         return False, f"could not read ~/.bashrc: {err}"
 
     had_block = (KEYCHAIN_BEGIN in text) or (KEYCHAIN_LEGACY_MARKER in text)
     new_text = _normalise_keychain_pipeline(text)
+    if new_text is None:
+        return False, "~/.bashrc has a Maude keychain block without an end; left unchanged."
     if had_block:
         if not new_text.endswith("\n"):
             new_text += "\n"
@@ -5790,7 +5875,8 @@ def fix_bashrc_orphan_fi() -> tuple[bool, str]:
     if new_text == text:
         return False, "~/.bashrc is already clean."
     try:
-        rc.write_text(new_text)
+        if not _write_bashrc(rc, text, new_text):
+            return False, "~/.bashrc left unchanged: the repair would have broken it."
         return True, "~/.bashrc fixed (orphan fi removed, block normalised)."
     except OSError as err:
         return False, f"could not write ~/.bashrc: {err}"
@@ -5805,11 +5891,13 @@ def add_keychain_to_bashrc() -> bool:
     """
     rc = Path.home() / ".bashrc"
     try:
-        text = rc.read_text() if rc.exists() else ""
+        text = _read_bashrc(rc)
     except OSError:
         return False
 
     new_text = _normalise_keychain_pipeline(text)
+    if new_text is None:
+        return False
     if not new_text.endswith("\n"):
         new_text += "\n"
     new_text += KEYCHAIN_BLOCK.lstrip("\n")
@@ -5817,8 +5905,7 @@ def add_keychain_to_bashrc() -> bool:
     if new_text == text:
         return True
     try:
-        rc.write_text(new_text)
-        return True
+        return _write_bashrc(rc, text, new_text)
     except OSError:
         return False
 
@@ -7490,6 +7577,8 @@ class GitSetupWizard(ModalScreen[bool]):
         self.gpg_passphrase = ""
         self.gpg_uploaded = False
         self._dismissed = False
+        self._jobs = 0          # running background jobs
+        self._held: list = []   # buttons they disabled
 
     # ── Top-level layout ────────────────────────────────────────────
 
@@ -7551,7 +7640,42 @@ class GitSetupWizard(ModalScreen[bool]):
         skip_btn.display = skip
         self.query_one("#wiz-next",  Button).label = next_label
 
+    def _run_bg(self, work, done, status: str = "") -> None:
+        """Run `work(log)` in a thread with the buttons disabled, then `done(result)` on the UI thread. The result is
+        ignored if the wizard was closed meanwhile; an exception becomes a log line."""
+        if not self._jobs:
+            self._held = [b for b in self.query(Button) if not b.disabled]
+            for b in self._held:
+                b.disabled = True
+        self._jobs += 1
+        if status:
+            self._log(status)
+
+        def finish(result, error) -> None:
+            self._jobs -= 1
+            if self not in self.app.screen_stack:
+                return
+            if not self._jobs:
+                for b in self._held:
+                    b.disabled = False
+            if error:
+                self._log(f"  ! unexpected error: {error}")
+            else:
+                done(result)
+
+        def job() -> None:
+            result = error = None
+            try:
+                result = work(lambda m: self.app.call_from_thread(self._log, m))
+            except Exception as err:
+                error = err
+            self.app.call_from_thread(finish, result, error)
+
+        self.run_worker(job, thread=True)
+
     def _log(self, msg: str) -> None:
+        if not self.query("#wiz-log"):  # closed while a background job was still running
+            return
         log = self.query_one("#wiz-log", Log)
         log.write_line(msg)
         # auto_scroll=True on the Log already calls scroll_end after each
@@ -7575,8 +7699,8 @@ class GitSetupWizard(ModalScreen[bool]):
             self._render_ssh(body)
             self._set_buttons(back=True, skip=True, next_label="Next")
         elif self.step == 2:
-            self._render_gh_auth(body)
             self._set_buttons(back=True, skip=True, next_label="Next")
+            self._render_gh_auth(body)  # last: it disables the buttons while it checks
         elif self.step == 3:
             self._render_final(body)
             self._set_buttons(back=True, skip=False, next_label="Finish")
@@ -7693,7 +7817,18 @@ class GitSetupWizard(ModalScreen[bool]):
 
     # Step 3: Authenticate the gh CLI
     def _render_gh_auth(self, body: Container) -> None:
-        already = gh_is_authed()
+        status = Label("Checking GitHub sign-in…")
+        body.mount(status)
+
+        def done(already: bool) -> None:
+            if status.is_attached:  # not replaced by a newer render
+                status.remove()
+                self._fill_gh_auth(body, already)
+                self._focus_step_default()
+
+        self._run_bg(lambda log: gh_is_authed(), done)
+
+    def _fill_gh_auth(self, body: Container, already: bool) -> None:
         if not gh_exe():
             if IS_WIN:
                 hint = ("Close this wizard and open it again: Maude offers to install it for you "
@@ -7806,12 +7941,16 @@ class GitSetupWizard(ModalScreen[bool]):
         self._do_github_lookup()
 
     def _do_github_lookup(self) -> None:
+        if self._jobs:
+            return
         username = self.query_one("#wiz-username", Input).value.strip()
         if not username:
             self._log("Enter a GitHub username first.")
             return
-        self._log(f"Looking up github.com/{username}…")
-        info = fetch_github_user(username)
+        self._run_bg(lambda log: fetch_github_user(username), lambda info: self._show_github_user(username, info),
+                     f"Looking up github.com/{username}…")
+
+    def _show_github_user(self, username: str, info: dict | None) -> None:
         if info is None:
             self._log(f"User '{username}' not found. Create one at "
                       "https://github.com/signup")
@@ -7842,19 +7981,23 @@ class GitSetupWizard(ModalScreen[bool]):
     # ── Step 2 actions ──────────────────────────────────────────────
 
     @on(Button.Pressed, "#wiz-ssh-gen")
-    async def on_ssh_gen(self) -> None:
+    def on_ssh_gen(self) -> None:
         p1 = self.query_one("#wiz-ssh-pass",  Input).value
         p2 = self.query_one("#wiz-ssh-pass2", Input).value
         if p1 != p2:
             self._log("Passphrases do not match.")
             return
-        self._log("Generating ed25519 SSH key…")
-        ok, msg = generate_ssh_key(p1, comment=self.email or self.username or "maude")
-        self._log(msg)
-        if ok:
-            self.ssh_key_path   = str(SSH_KEY_PATH)
-            self.ssh_passphrase = p1   # carry over so Verify can unlock the key
-            await self._render_step()  # re-render to show the pubkey
+        comment = self.email or self.username or "maude"
+
+        def done(result) -> None:
+            ok, msg = result
+            self._log(msg)
+            if ok:
+                self.ssh_key_path   = str(SSH_KEY_PATH)
+                self.ssh_passphrase = p1   # carry over so Verify can unlock the key
+                self._rerender_current_step()  # re-render to show the pubkey
+
+        self._run_bg(lambda log: generate_ssh_key(p1, comment=comment), done, "Generating ed25519 SSH key…")
 
     @on(Button.Pressed, "#wiz-ssh-verify")
     def on_ssh_verify(self) -> None:
@@ -7864,11 +8007,14 @@ class GitSetupWizard(ModalScreen[bool]):
             self.ssh_passphrase = self.query_one("#wiz-ssh-pass-verify", Input).value
         except Exception:
             pass
-        self._log("Running: ssh -T git@github.com …")
-        ok, msg = verify_ssh_github(self.ssh_passphrase)
-        self._log(msg)
-        if ok:
-            self._log("[green]✓ SSH auth to GitHub works.[/]")
+        def done(result) -> None:
+            ok, msg = result
+            self._log(msg)
+            if ok:
+                self._log("[green]✓ SSH auth to GitHub works.[/]")
+
+        passphrase = self.ssh_passphrase
+        self._run_bg(lambda log: verify_ssh_github(passphrase), done, "Running: ssh -T git@github.com …")
 
     async def _advance_if_ssh_ready(self) -> None:
         if not self.ssh_key_path:
@@ -7893,8 +8039,7 @@ class GitSetupWizard(ModalScreen[bool]):
         self.query_one("#wiz-gh-auth", Button).disabled = True
         # Only a missing scope is fixed with `gh auth refresh -s`; an explicit Re-authenticate is a full login
         # (refresh cannot switch accounts).
-        self._use_refresh = is_native() and self._need_scope and gh_is_authed()
-        self._need_scope = False
+        self._use_refresh, self._need_scope = is_native() and self._need_scope, False  # worker checks the login
         self._log("─────────────── How this works ───────────────")
         if is_native():
             self._log("1. gh prints a one-time code below (e.g. ABCD-1234)")
@@ -7922,6 +8067,7 @@ class GitSetupWizard(ModalScreen[bool]):
         pub      = SSH_KEY_PATH.with_suffix(".pub")
         pub_tmp  = pub.with_suffix(".pub.maude-tmp")
         moved    = False
+        self._use_refresh = self._use_refresh and gh_is_authed()
         native   = is_native()  # Windows/macOS: gh is recent (--skip-ssh-key) and opens a real browser
         if pub.exists() and not native:
             try:
@@ -7959,7 +8105,7 @@ class GitSetupWizard(ModalScreen[bool]):
                 )
             except FileNotFoundError as err:
                 self.app.call_from_thread(self._log, f"gh failed to launch: {err}")
-                self.app.call_from_thread(self._gh_auth_done, 1)
+                self.app.call_from_thread(self._gh_auth_done, 1, gh_is_authed())
                 return
             # gh prints the one-time code, then "Press Enter to open browser".
             # Send a newline so it proceeds past that prompt to the polling
@@ -7987,94 +8133,105 @@ class GitSetupWizard(ModalScreen[bool]):
                     pub_tmp.rename(pub)
                 except OSError:
                     pass
-        self.app.call_from_thread(self._gh_auth_done, rc)
+        self.app.call_from_thread(self._gh_auth_done, rc, gh_is_authed())
 
-    def _gh_auth_done(self, returncode: int) -> None:
+    def _gh_auth_done(self, returncode: int, authed: bool) -> None:
+        if self not in self.app.screen_stack:
+            return
         try:
             self.query_one("#wiz-gh-auth", Button).disabled = False
         except Exception:
             pass
-        if gh_is_authed():
+        # Refresh the step afterwards so the button label flips to "Re-authenticate".
+        def refresh() -> None:
+            self.app.call_after_refresh(self._rerender_current_step)
+
+        if authed:
             self._log("[green]✓ gh CLI authenticated.[/]")
-            self._provision_signing_now()
+            self._run_bg(self._provision_signing, lambda _: refresh())
         else:
             self._log(f"gh auth did not complete (exit code: {returncode}).")
-        # Refresh the step so the button label flips to "Re-authenticate".
-        self.app.call_after_refresh(self._rerender_current_step)
+            refresh()
 
     def _rerender_current_step(self) -> None:
         # Schedule the async re-render from sync context.
         self.run_worker(self._render_step, exclusive=False)
 
-    def _provision_signing_now(self) -> None:
-        """Sandbox: silent GPG signing key. Windows/macOS: register the SSH key as a signing key."""
+    def _provision_signing(self, log) -> None:
+        """Worker thread. Sandbox: silent GPG signing key. Windows/macOS: register the SSH key as a signing key."""
         if is_native():
-            self._provision_ssh_signing_now()
+            self._provision_ssh_signing_now(log)
         else:
-            self._provision_gpg_now()
+            self._provision_gpg_now(log)
 
-    def _provision_ssh_signing_now(self) -> None:
+    def _provision_ssh_signing_now(self, log) -> None:
         """Windows/macOS: upload the SSH public key to GitHub as a signing key (no GPG)."""
         if not self.ssh_key_path:
-            self._log("No SSH key chosen in step 2; skipping the signing key.")
+            log("No SSH key chosen in step 2; skipping the signing key.")
             return
         pub = read_ssh_pubkey(self.ssh_key_path)
         if not pub:
-            self._log(f"Could not read {self.ssh_key_path}.pub; skipping the signing key.")
+            log(f"Could not read {self.ssh_key_path}.pub; skipping the signing key.")
             return
-        self._log("Registering your SSH key on GitHub as a signing key…")
+        log("Registering your SSH key on GitHub as a signing key…")
         ok, msg = gh_upload_key("ssh-signing-key", pub, "Maude (TUI) signing")
         if ok:
-            self._log("✓ " + msg)
+            log("✓ " + msg)
             self.signing_uploaded = True
         else:
-            self._log("✗ " + msg)
+            log("✗ " + msg)
             if "scope" in msg.lower():
                 self._need_scope = True  # the next press only adds the scope (gh auth refresh)
-                self._log("Click 'Re-authenticate' above — this adds the "
+                log("Click 'Re-authenticate' above — this adds the "
                           f"{GH_SIGNING_SCOPE} scope, which lets the upload succeed.")
 
-    def _provision_gpg_now(self) -> None:
+    def _provision_gpg_now(self, log) -> None:
         """Silent ed25519 GPG signing key + auto-upload via gh."""
         if not shutil.which("gpg"):
-            self._log("gpg is not installed; skipping signing key. "
+            log("gpg is not installed; skipping signing key. "
                       "Install with `mom install -y gnupg` and re-run.")
             return
         if not self.gpg_key_id:
             existing_id = existing_gpg_key(self.email)
             if existing_id:
-                self._log(f"Reusing existing GPG key for {self.email}: {existing_id}")
+                log(f"Reusing existing GPG key for {self.email}: {existing_id}")
                 self.gpg_key_id = existing_id
             else:
-                self._log("Generating ed25519 GPG signing key (no passphrase)…")
+                log("Generating ed25519 GPG signing key (no passphrase)…")
                 key_id, msg = generate_gpg_key(self.full_name, self.email, "")
-                self._log(msg)
+                log(msg)
                 if not key_id:
                     return
                 self.gpg_key_id = key_id
-        self._log("Uploading GPG public key via gh…")
+        log("Uploading GPG public key via gh…")
         pub = export_gpg_pubkey(self.gpg_key_id)
         if not pub:
-            self._log("Could not export GPG public key.")
+            log("Could not export GPG public key.")
             return
         ok, msg = gh_upload_key("gpg-key", pub, "Maude (TUI)")
         if ok:
-            self._log("✓ " + msg)
+            log("✓ " + msg)
             self.gpg_uploaded = True
         else:
-            self._log("✗ " + msg)
+            log("✗ " + msg)
             if "scope" in msg.lower() or "scopes" in msg.lower():
-                self._log("Click 'Re-authenticate' above — the wizard now")
-                self._log("requests write:gpg_key, which will let the upload succeed.")
+                log("Click 'Re-authenticate' above — the wizard now")
+                log("requests write:gpg_key, which will let the upload succeed.")
 
     async def _advance_if_gh_authed(self) -> None:
         # If authed, ensure the GPG key is generated AND uploaded. Both
         # paths are idempotent, so it's safe to call again after a
         # re-auth that granted the missing scope.
         done = self.signing_uploaded if is_native() else (self.gpg_key_id and self.gpg_uploaded)
-        if gh_is_authed() and not done:
-            self._provision_signing_now()
-        await self._advance()
+        if done:
+            await self._advance()
+            return
+
+        def work(log) -> None:
+            if gh_is_authed():
+                self._provision_signing(log)
+
+        self._run_bg(work, lambda _: self.run_worker(self._advance()), "Checking GitHub sign-in…")
 
     # ── Step 4: finalise ────────────────────────────────────────────
 
@@ -8091,19 +8248,21 @@ class GitSetupWizard(ModalScreen[bool]):
             git_config_set("commit.gpgsign",  "true")
             self._log(f"  user.signingkey = {self.gpg_key_id}, commit.gpgsign = true")
 
-        self._log("Installing keychain via mom (if missing)…")
-        ok, msg = install_keychain_via_mom()
-        self._log(msg)
+        def work(log) -> None:
+            ok, msg = install_keychain_via_mom()
+            log(msg)
+            log("Wiring keychain into ~/.bashrc…")
+            if add_keychain_to_bashrc():
+                log("  ✓ ~/.bashrc updated.")
+            else:
+                log("  ! could not update ~/.bashrc (read-only, or an unfinished Maude block: left unchanged).")
 
-        self._log("Wiring keychain into ~/.bashrc…")
-        if add_keychain_to_bashrc():
-            self._log("  ✓ ~/.bashrc updated.")
-        else:
-            self._log("  ! could not update ~/.bashrc (already present or read-only).")
+        def done(_) -> None:
+            self._log("[green]✓ Setup complete.[/]")
+            self._dismissed = True
+            self.dismiss(True)
 
-        self._log("[green]✓ Setup complete.[/]")
-        self._dismissed = True
-        self.dismiss(True)
+        self._run_bg(work, done, "Installing keychain via mom (if missing)…")
 
     def _finish_native(self) -> None:
         """Windows/macOS tail of step 4. The slow parts (ssh-add, the signing test) run in a worker
@@ -8126,6 +8285,8 @@ class GitSetupWizard(ModalScreen[bool]):
         self.app.call_from_thread(self._finish_native_done)
 
     def _finish_native_done(self) -> None:
+        if self not in self.app.screen_stack:
+            return
         self._log("[green]✓ Setup complete.[/]")
         self._dismissed = True
         self.dismiss(True)
@@ -8200,12 +8361,9 @@ class PushToGithubScreen(ModalScreen[bool]):
     def __init__(self, project_path: Path) -> None:
         super().__init__()
         self.project_path = project_path
-        self.gh_authed    = gh_is_authed()
-        self.gh_login     = gh_user_login() if self.gh_authed else ""
-        self.default_url  = (
-            f"git@github.com:{self.gh_login or 'YOUR-USER'}/"
-            f"{project_path.name}.git"
-        )
+        self.gh_authed: bool | None = None  # None = still checking (a worker asks gh)
+        self.gh_login     = ""
+        self.default_url  = ""
         self._busy = False
 
     def action_cancel(self) -> None:
@@ -8215,6 +8373,12 @@ class PushToGithubScreen(ModalScreen[bool]):
     def compose(self) -> ComposeResult:
         with Container(id="push-box"):
             yield Label("Push project to GitHub", id="push-title")
+            if self.gh_authed is None:
+                yield Label("Checking GitHub sign-in…", id="push-help")
+                yield Label("", id="push-status")
+                with Horizontal(id="push-buttons"):
+                    yield Button("Cancel", variant="primary", id="btn-push-cancel")
+                return
             if not self.gh_authed:
                 yield Label(
                     "gh CLI is not authenticated.\n\n"
@@ -8248,13 +8412,27 @@ class PushToGithubScreen(ModalScreen[bool]):
                 yield Button("Cancel", variant="primary", id="btn-push-cancel")
 
     def on_mount(self) -> None:
-        if self.gh_authed:
-            try:
-                self.query_one("#push-url", Input).focus()
-            except Exception:
-                pass
+        self.run_worker(self._check_gh, thread=True)
 
-    def _set_status(self, text: str) -> None:
+    def _check_gh(self) -> None:
+        try:
+            authed = gh_is_authed()
+            login = gh_user_login() if authed else ""
+        except Exception as err:
+            self.app.call_from_thread(self._set_status, Text(f"Could not ask gh: {err}"))
+            return
+        self.app.call_from_thread(self._gh_checked, authed, login)
+
+    async def _gh_checked(self, authed: bool, login: str) -> None:
+        if self not in self.app.screen_stack:
+            return
+        self.gh_authed, self.gh_login = authed, login
+        self.default_url = f"git@github.com:{login or 'YOUR-USER'}/{self.project_path.name}.git"
+        await self.recompose()
+        if authed and self.query("#push-url"):
+            self.query_one("#push-url", Input).focus()
+
+    def _set_status(self, text) -> None:
         try:
             self.query_one("#push-status", Label).update(text)
         except Exception:
@@ -9790,6 +9968,11 @@ class MaudeApp(App):
     def on_unmount(self) -> None:
         if (stop := getattr(self, "_walk_stop", None)) is not None:
             stop.set()
+        # Every exit (Quit, Command Line, Reload) ends the Web UI this TUI started. Only its own process group:
+        # the port may belong to `maude web` or to another TUI by now.
+        proc = getattr(self, "_kanna_proc", None)
+        if proc is not None and proc.poll() is None:
+            stop_kanna(proc, free_port=False)
 
     def _show_walked_dates(self) -> None:
         if self._dates_dirty and len(self.screen_stack) == 1:  # not under a dialog
@@ -10622,11 +10805,11 @@ class MaudeApp(App):
             self._refresh_table()
         elif path:
             try:
-                soft_delete(path)
+                dest = soft_delete(path)
             except OSError as e:  # e.g. folder in use by a shell opened via Command Line
                 self.notify(f"Could not delete '{path.name}': {e}", severity="error")
                 return
-            self.notify(f"'{path.name}' moved to .deleted/")
+            self.notify(f"'{path.name}' moved to .deleted/{dest.name if dest.name != path.name else ''}")
             self._refresh_table()
 
 
