@@ -269,7 +269,7 @@ Done when: Owner PC: an existing sandbox migrates, Claude Code opens the project
 **A7. Teardown.** `teardown-wsl-maude.ps1`, before the unregister (`:177-190`): if the distro is registered, run `maude-backup.py save --final` as the Maude user through `wsl.exe`
 (starts the distro), `save --budget 60` under a 2 minute limit (no `--final`). Round 2 rules: backup enabled and the save fails: ask "Remove the sandbox anyway?" (default no; not interactive: go on);
 backup not enabled or no tool (old sandbox): say what is lost and print the enable command, go on. The backup folder is NEVER removed by default; `-DeleteBackup` asks (default no) and deletes only
-`%LOCALAPPDATA%\Maude\Home\<distro>` with its marker. The save and the questions run in the normal user's process before the self-elevation (`-BackupHandled` for the child). No `-KeepBackup`.
+`%LOCALAPPDATA%\Maude\Home\<distro>` with its marker. The save and the questions run in the normal user's process and so do all other user steps with `-Admin`; only the Defender step is elevated. No `-KeepBackup`.
 `-IncludeTemplate` never touches `Home\`. Done when: Owner PC: teardown with "keep" leaves `Home\Maude`; with "delete" removes it; a sandbox without mount does not fail the teardown.
 Tests: `tests/test-scripts-syntax.sh` covers `bash -n` only; add a text check that the teardown never mentions removal of `Home` without the switch. PowerShell is not tested by CI (no Pester today).
 

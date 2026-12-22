@@ -82,4 +82,4 @@ A sandbox that was moved is created again as a local folder. Setup restores logi
 
 ## Teardown
 
-Teardown saves first and repeats the save until it is complete. If the save fails, nothing is removed. `-SkipBackup` removes the sandbox anyway. With a local `~/.claude` and no working backup, teardown says that the Claude chats will be lost and asks.
+Teardown saves first and repeats the save until it is complete. If the save fails, nothing is removed. `-SkipBackup` removes the sandbox anyway. If the backup is not switched on, teardown says what will be lost and asks before it removes anything. Without a terminal it stops.

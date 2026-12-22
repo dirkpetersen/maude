@@ -55,8 +55,10 @@ if ($Remove) {
 }
 
 if (-not $ShareFolder) {
-    $fstab = & wsl.exe -d $DistroName -u root -e cat /etc/fstab
+    # base64: PowerShell 5.1 decodes native output with the OEM code page and damages non-ASCII names.
+    $b64 = & wsl.exe -d $DistroName -u root -e base64 -w0 /etc/fstab
     if ($LASTEXITCODE -ne 0) { throw "WSL distro '$DistroName' is not registered." }
+    $fstab = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("$b64")) -split "`n"
     foreach ($line in $fstab) {
         $f = ($line -replace "`0", '').Trim() -split '\s+'
         if ($f.Count -ge 3 -and $f[1] -match '^/home/[^/]+/Maude$' -and $f[2] -eq 'drvfs') {

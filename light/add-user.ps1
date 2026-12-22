@@ -65,7 +65,7 @@ if (-not $settingsPath) {
     return
 }
 Copy-Item -LiteralPath $settingsPath -Destination "$settingsPath.bak" -Force
-$json = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
+$json = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $new = [PSCustomObject][ordered]@{
     guid        = $ProfileGuid
     name        = $profileName

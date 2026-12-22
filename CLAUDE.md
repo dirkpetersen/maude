@@ -163,7 +163,7 @@ The `light/` directory contains the WSL2 sandbox implementation:
 | Script | Runs as | Purpose |
 |--------|---------|---------|
 | `setup-wsl-maude.ps1` | Admin (PowerShell) | 7-step orchestrator: WSL, WT, host folder, template, import, bootstrap |
-| `teardown-wsl-maude.ps1` | PowerShell (self-elevates) | Unregister distro, remove WT profile + shortcut, optionally remove template |
+| `teardown-wsl-maude.ps1` | PowerShell (`-Admin` elevates only the Defender step) | Unregister distro, remove WT profile + shortcut, optionally remove template |
 | `root-bootstrap.sh` | root (inside WSL) | User creation, wsl.conf, fstab mount, mom-inst (.deb), PATH, welcome stub + user-owned welcome copy, Claude Code |
 | `dev-mode.sh` | root (inside WSL) | Opt-in dev mode: standard WSL behavior (Windows drives, interop, Windows PATH) + sudo with password for the Maude user; removes sandbox isolation |
 | `add-user.sh` + `add-user.ps1` | root (inside WSL) / PowerShell (normal user) | Opt-in second Linux user in the same distro (`add-user.ps1 -UserName dp`): sudo with password, Windows drives mounted for that user only (`uid/gid/umask=077` fstab lines), plus a static "Ubuntu (<VERSION_ID>)" Windows Terminal profile. `wsl.conf` is not changed |

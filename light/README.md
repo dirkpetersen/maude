@@ -133,7 +133,7 @@ This removes the Maude distro, Windows Terminal profile, desktop shortcut, and Q
 ... teardown-wsl-maude.ps1 -IncludeTemplate
 ```
 
-For full machine cleanup (also removes the Windows Defender exclusion the admin phase added — requires elevation):
+For full machine cleanup (also removes the Windows Defender exclusion the admin phase added — run it as your normal user, it asks for elevation for that step only):
 
 ```powershell
 ... teardown-wsl-maude.ps1 -Admin -IncludeTemplate
@@ -421,7 +421,7 @@ Maude Light could be ported to macOS using [Lima](https://github.com/lima-vm/lim
 | File | Runs as | Purpose |
 |------|---------|---------|
 | `setup-wsl-maude.ps1` | Two phases (PowerShell) | `-Admin` (elevated): WSL install, distro import, root bootstrap. *(no flag, unelevated)*: host folder, WT profile, shortcut, user bootstrap |
-| `teardown-wsl-maude.ps1` | Admin (PowerShell) | Unregister distro, remove WT profile + shortcut, optionally remove template |
+| `teardown-wsl-maude.ps1` | PowerShell (`-Admin` elevates only the Defender step) | Unregister distro, remove WT profile + shortcut, optionally remove template |
 | `root-bootstrap.sh` | root (inside WSL) | User creation, wsl.conf, fstab mount, mom, PATH, welcome screen |
 | `dev-mode.sh` | root (inside WSL) | Opt-in dev mode: standard WSL behavior + sudo with password; removes sandbox isolation |
 | `maude-bootstrap.sh` | maude user (inside WSL) | shell settings, AWS CLI, Node.js (`lib/dev-setup.sh`), `~/bin/claude` (`claude.sh`), Bun, kanna-code, skills, reviewer CLIs (Codex, Grok, OpenCode), Kiro CLI, Crush, Antigravity (`agy`), GitHub Copilot CLI (`copilot`); these agents are updated weekly when you open them in the TUI, not by `maude update`, Claude Code config |

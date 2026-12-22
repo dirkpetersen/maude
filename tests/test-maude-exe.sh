@@ -138,6 +138,9 @@ assert_eq "onedrive plain+folders" 'C:\X\Maude C:\U\OneDrive - Co\Maude C:\U\One
 F='C:\Users\bob\AppData\Local\Maude\Data\Maude /home/maude/Maude drvfs defaults,uid=1000,gid=1000 0 0'
 assert_eq "fstab default" 'C:\Users\bob\AppData\Local\Maude\Data\Maude' "$(py "m.parse_fstab_share(r'''$F''')")"
 assert_eq "fstab 040 spaces" 'C:\Users\bob\OneDrive - Co\Maude' "$(py "m.parse_fstab_share('# x\nC:\\\\Users\\\\bob\\\\OneDrive\\\\040-\\\\040Co\\\\Maude /home/maude/Maude drvfs defaults 0 0\n')")"
+F134='C:\Users\134104523\AppData\Local\Maude\Data\Maude /home/maude/Maude drvfs defaults 0 0'
+assert_eq "fstab 134 backslash" 'C:\Users\104523\AppData\Local\Maude\Data\Maude' "$(py "m.parse_fstab_share(r'''$F134''')")"
+assert_eq "fstab one pass" 'C:\a\040b c' "$(py "m.parse_fstab_share(r'''C:\a\134040b\040c /home/maude/Maude drvfs defaults 0 0''')")"
 assert_eq "fstab other mounts ignored" None "$(py "m.parse_fstab_share('C:\\\\ /mnt/c drvfs defaults 0 0\nLABEL=x / ext4 defaults 0 1\n')")"
 assert_eq "fstab garbage" None "$(py "m.parse_fstab_share('\\x00 junk\n\n  \nfoo')")"
 assert_eq "fstab empty" None "$(py "m.parse_fstab_share('')")"

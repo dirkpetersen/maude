@@ -35,7 +35,7 @@ Copy-Item -LiteralPath $settingsPath -Destination $backup -Force
 Write-Host "Backup:   $backup" -ForegroundColor Gray
 
 # 4. Parse (tolerate // line comments if present).
-$raw = Get-Content -LiteralPath $settingsPath -Raw
+$raw = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8
 try { $json = $raw | ConvertFrom-Json }
 catch {
     $stripped = ($raw -split "`n" | Where-Object { $_.TrimStart() -notlike '//*' }) -join "`n"
