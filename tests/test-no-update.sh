@@ -180,4 +180,23 @@ new='"tui-disabled" "perplexity-mcp" "no-update"'
 assert_eq "new readers: all three moved" ".maude/no-update .maude/perplexity-mcp .maude/tui-disabled " "$(mig .maude/tui-disabled "$new")"
 assert_eq "old welcome.sh: Autostart flag stays" ".maude-tui-disabled .maude/no-update .maude/perplexity-mcp " "$(mig .maude-tui-disabled "$new")"
 assert_eq "old maude.py: nothing moves" ".maude-no-update .maude-perplexity .maude-tui-disabled " "$(mig .maude/tui-disabled old)"
+mkdir -p "$m/.maude"; : > "$m/.maude/tui-disabled"
+( HOME="$m"; MAUDE_LIB_DIR="$m/lib"; MAUDE_PY="$m/maude.py"; MAUDE_BACKUP_PY="$m/none"; echo "$new" > "$MAUDE_PY"; echo .maude/tui-disabled > "$m/lib/welcome.sh"; _move_flags "$m/nostub" )
+assert_eq "both places set: only the new one stays" "new" "$([[ -f "$m/.maude/tui-disabled" ]] && echo -n new; [[ -f "$m/.maude-tui-disabled" ]] && echo -n old)"
+# ── python: with an old login script, Autostart off is also written to the place that script reads ──
+if python3 -c "import textual" 2>/dev/null; then
+    auto() { # $1 = login script text
+        local h="$d/auto"; rm -rf "$h"; mkdir -p "$h/.local/lib/maude"; echo "$1" > "$h/.local/lib/maude/welcome.sh"
+        echo '. ~/.local/lib/maude/welcome.sh' > "$h/stub"
+        HOME="$h" MAUDE_NO_UPDATE=1 python3 -c "
+import sys; sys.path.insert(0, '$R/light')
+import maude
+real = maude._login_knows_new
+maude._login_knows_new = lambda: real('$h/stub')
+maude.set_flag(maude.DISABLE_FLAGS, True)
+print([p.exists() for p in maude.DISABLE_FLAGS])"
+    }
+    assert_eq "old login script: both places" "[True, True]" "$(auto .maude-tui-disabled)"
+    assert_eq "new login script: only ~/.maude" "[True, False]" "$(auto .maude/tui-disabled)"
+fi
 suite_summary

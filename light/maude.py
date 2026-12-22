@@ -1074,10 +1074,23 @@ def flag_on(flags) -> bool:
     return any(p.exists() for p in flags)
 
 
+def _login_knows_new(login="/etc/profile.d/maude-welcome.sh") -> bool:
+    """False = the installed login script is older than ~/.maude/tui-disabled and reads only the old place."""
+    try:
+        text = Path(login).read_text(errors="replace")
+        if ".local/lib/maude/welcome.sh" in text:  # the thin stub loads the user's copy
+            text = (Path.home() / ".local/lib/maude/welcome.sh").read_text(errors="replace")
+        return ".maude/tui-disabled" in text
+    except OSError:
+        return True  # no login script: nothing starts by itself
+
+
 def set_flag(flags, on: bool) -> None:
     if on:
         flags[0].parent.mkdir(mode=0o700, exist_ok=True)
         flags[0].touch()
+        if flags is DISABLE_FLAGS and SANDBOXED and not _login_knows_new():
+            flags[1].touch()  # `maude update` removes it when the login script is new
     else:
         for p in flags:
             p.unlink(missing_ok=True)
