@@ -1496,17 +1496,21 @@ def bring_back(new, done):
     return n, failed, clash
 
 
-def backup_missing(done):
+def backup_missing(done, twins=None):
     """Files below ~/.claude (or ALT) that the tool saves but the backup does not hold with the same checksum."""
     arch = archives()
     mem = arch[0][1]["members"] if arch else {}
     mir = jload(DEST / "mirror.json", {}).get("files", {})
-    out, fold = [], {}
+    out = []
+    # As mirror_sync: the name already saved wins over one that differs only by case.
+    fold = {r.casefold(): r for r, v in mir.items() if not v.get("gone") and P(r).exists()}
     for root in A + M:
         for r, st in walk(root) if root == ".claude" or root.startswith(".claude/") else []:
             if not stat.S_ISREG(st.st_mode) or r == ".claude/" + LOCAL_MARK or (root == ".claude" and in_a(r)):
                 continue
             if root not in A and fold.setdefault(r.casefold(), r) != r:
+                if twins is not None:
+                    twins.append(r)
                 continue                      # a name that differs only by case: the mirror keeps one of them (a problem line says so)
             want = done.get(r[8:])
             got = (mem if root in A else mir).get(r)
@@ -1781,7 +1785,11 @@ def cmd_forget(a):
     if cmd_save(save_args(), lk) != 0:
         print("The backup is not up to date (maude backup status). Nothing was deleted.")
         return 1
-    miss = backup_missing({r: (None, file_sha(c / r)) for r, v in scan(c).items() if v[0] == stat.S_IFREG})
+    twins = []
+    miss = backup_missing({r: (None, file_sha(c / r)) for r, v in scan(c).items() if v[0] == stat.S_IFREG}, twins)
+    if twins:
+        print("Nothing was deleted. These files are not in the backup, because their name differs only by case from a saved file. Rename or delete them, then run this again: %s" % ", ".join(twins[:5]))
+        return 1
     if miss:
         print("The backup does not hold these files with the same content, nothing was deleted: %s" % ", ".join(miss[:5]))
         return 1

@@ -55,7 +55,9 @@ if declare -F dev_setup_all >/dev/null; then dev_setup_all || true; FAILED+="${D
 # ── Install Bun + kanna-code ──────────────────────────────────────────
 if ! command -v bun >/dev/null 2>&1; then
     echo "Installing Bun..."
-    curl -fsSL https://bun.sh/install | bash || failed Bun
+    _bun=$(mktemp)   # not a pipe: without pipefail a failed curl would look like success
+    if ! { curl -fsSL https://bun.sh/install -o "$_bun" && head -n1 "$_bun" | grep -q '^#!' && bash "$_bun"; }; then failed Bun; fi
+    rm -f "$_bun"
     export BUN_INSTALL="$HOME/.bun"
     export PATH="$BUN_INSTALL/bin:$PATH"
 fi
@@ -207,6 +209,9 @@ unset _upd_stamp
 
 if [[ -n "$FAILED" ]]; then
     echo "WARNING: these parts failed:$FAILED"
-    echo "Run 'maude update' to retry. It does not install Bun, AWS CLI or Node.js: run the setup again for these."
+    echo "'maude update' retries textual, the libraries, kanna-code (needs Bun), statusline.sh, skills and pplx."
+    echo "Maude offers to install a missing agent when you open it. MAUDE.md comes back when you open a project."
+    echo "Bun, AWS CLI, Node.js and the shell settings: only a reinstall (teardown, then setup) brings them back."
 fi
 echo "=== User bootstrap complete ==="
+[[ -z "$FAILED" ]]   # exit 1 makes setup-wsl-maude.ps1 warn; it goes on

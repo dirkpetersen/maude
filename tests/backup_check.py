@@ -1913,6 +1913,20 @@ finally:
     m.sqlite3.connect = real_connect
 check("a locked database does not fall into the plain copy", ok)
 
+# backup_missing picks the same case twin as the save: the saved one
+root = env()
+seed()
+w(".claude/projects/p/a.jsonl", "first")
+(m.HOME / ".claude" / m.LOCAL_MARK).touch()
+run("save")
+w(".claude/projects/p/A.jsonl", "second")
+tick(minutes=10)
+run("save")
+done_ = {r: (None, m.file_sha(m.HOME / ".claude" / r)) for r in ("projects/p/a.jsonl", "projects/p/A.jsonl", "settings.json", ".credentials.json", m.LOCAL_MARK)}
+twins_ = []
+miss_ = m.backup_missing(done_, twins_)
+check("the unsaved case twin is named as a twin, not as missing", twins_ == [".claude/projects/p/A.jsonl"] and not any("jsonl" in x for x in miss_))
+
 # a name that differs only by case from a saved file must not overwrite its copy
 root = env()
 seed()

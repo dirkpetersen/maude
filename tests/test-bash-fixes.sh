@@ -77,11 +77,13 @@ B="$R/light/maude-bootstrap.sh"
   sed -n '/^_sl=/,/^unset _sl$/p' "$B"; sed -n '/^if \[\[ -n "\$FAILED" \]\]/,$p' "$B"; } > "$d/boot.sh"
 mkdir -p "$d/m/.claude"; echo mine > "$d/m/.claude/statusline.sh"
 out=$(HOME="$d/m" PATH="$d/bin:$PATH" FAKE_BODY="$page" bash "$d/boot.sh" 2>&1); rc=$?
-assert_eq "bootstrap goes on" "0" "$rc"
+assert_eq "bootstrap reaches the end and exits 1" "1" "$rc"
 assert_contains "summary names the part" "these parts failed: statusline.sh" "$out"
 assert_contains "... and reaches the end" "User bootstrap complete" "$out"
 assert_eq "old statusline.sh kept" "mine" "$(cat "$d/m/.claude/statusline.sh")"
-for l in "textual<9' || failed textual" 'kanna-code@0.88.0 || failed kanna-code' 'bash || failed Bun'; do
+{ echo 'set -e'; sed -n '/^FAILED=""$/,/^failed() /p' "$B"; sed -n '/^    _bun=\$(mktemp)/,/^    rm -f "\$_bun"$/p' "$B"; echo 'echo "F=$FAILED"'; } > "$d/bun.sh"
+assert_contains "a failed Bun download is reported" "F= Bun" "$(PATH="$d/bin:$PATH" FAKE_BODY= bash "$d/bun.sh" 2>&1)"
+for l in "textual<9' || failed textual" 'kanna-code@0.88.0 || failed kanna-code'; do
     assert_exit_zero "guarded: ${l##* }" grep -qF "${l#textual}" "$B"
 done
 
