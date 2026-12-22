@@ -845,7 +845,7 @@ def claude_launch(st: dict, model: str, resume: str = "") -> tuple[list, dict]:
     env = apply_env(st["environ"], extra)
     argv = [st["exe"]]
     cm = (st.get("custom") or {}).get("model", "")
-    primary = env.get("ANTHROPIC_DEFAULT_SONNET_MODEL", "") if backend == "foundry" else ""  # no --model: Claude Code's default on Foundry is Sonnet 5.5 (model-config docs)
+    primary = env.get("ANTHROPIC_DEFAULT_SONNET_MODEL", "") if backend == "foundry" else ""  # no --model: Claude Code's default on Foundry is Sonnet 5.6 (model-config docs)
     if st.get("kiro"):
         mid = kiro_model_id(model)
         argv += ["--model", mid]
@@ -2008,10 +2008,10 @@ MODELS_FALLBACK_JSON = r'''{
     }},
     "Kiro CLI": {"models": [
       {"label": "fable", "id": "claude-fable-5.1"},
-      {"label": "opus", "id": "claude-opus-5.6"},
-      {"label": "opus 5.5", "id": "claude-opus-5.5"},
-      {"label": "sonnet", "id": "claude-sonnet-5.6"},
-      {"label": "son 5.5", "id": "claude-sonnet-5.5"},
+      {"label": "opus", "id": "claude-opus-5.5"},
+      {"label": "opus 5.6", "id": "claude-opus-5.6"},
+      {"label": "sonnet", "id": "claude-sonnet-5.5"},
+      {"label": "son 5.6", "id": "claude-sonnet-5.6"},
       {"label": "haiku", "id": "claude-haiku-5.5"},
       {"label": "6.2 astra", "id": "gpt-6.2-astra"},
       {"label": "grok 4.7", "id": "grok-4.7"}
