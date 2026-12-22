@@ -35,25 +35,21 @@ projs = [home / "Maude" / "Projects" / n for n in ("a", "b", "c")]
 for p in projs:
     p.mkdir(parents=True)
 old_argv, old_env = maude.claude_launch(maude.claude_state(), "opus", "continue")   # what Maude launched before the update
-res = maude.migrate_workhome(lambda: projs)
-check("migration ran", bool(res) and res["tag"] == "work" and res["count"] == 3, res)
-recs = maude.load_projects()
-check("all three projects are Work with provider foundry",
-      all(recs[maude._project_key(p)].get("tag") == "work" and recs[maude._project_key(p)].get("provider") == "foundry"
-          for p in projs), recs)
-usage, custom = maude.load_usage(), maude.load_custom()
-tag, prov = "work", "foundry"
-check("no question: the saved choice is valid",
-      maude.valid_choice(tag, "Claude Code", prov, usage, custom) == ("Claude Code", "foundry"))
-blk = maude.launch_block("Claude Code", prov, tag, ctx0())
-check("no launch block", blk == ("", ""), blk)
-argv, env = maude.launch_spec("Claude Code", prov, "opus", tag, False, ctx0(), "continue")
-check("same argv as before the update", argv == old_argv, (argv, old_argv))
+# split off, then on: the choice of an untagged project is the same, and nothing is tagged
+choice = lambda split: maude.default_choice(maude.eff_tag(None, {**maude.load_usage(), "split": split}),
+                                            {**maude.load_usage(), "split": split}, maude.load_custom())
+check("same default agent and provider before and after switching split on", choice(False) == choice(True) == ("Claude Code", "foundry"),
+      (choice(False), choice(True)))
+for split in (False, True):
+    u = {**maude.load_usage(), "split": split}
+    check("untagged, split %s: a stored choice and model stay" % split,
+          maude.valid_choice(maude.eff_tag(None, u), "Codex", "openai", u, maude.load_custom()) == ("Codex", "openai"))
+argv, env = maude.launch_spec("Claude Code", "foundry", "opus", None, False, ctx0(), "continue")
+check("same argv untagged", argv == old_argv, (argv, old_argv))
 keys = ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_MODEL",
         "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_FOUNDRY_API_KEY")
-check("same backend env as before the update", all(env.get(k) == old_env.get(k) for k in keys),
-      {k: (env.get(k), old_env.get(k)) for k in keys})
-check("the migration is one-time", maude.migrate_workhome(lambda: projs) is None)
+check("same backend env untagged", all(env.get(k) == old_env.get(k) for k in keys), {k: (env.get(k), old_env.get(k)) for k in keys})
+check("no tag was made", not any(maude.project_tag(p) for p in projs))
 
 # B: keys of a platform that is not allowed never reach any agent.
 os.environ.update(AWS_ACCESS_KEY_ID="AK", OPENAI_API_KEY="oa", ANTHROPIC_FOUNDRY_API_KEY="fk2", PERPLEXITY_API_KEY="pp",
@@ -109,28 +105,9 @@ check("kiro box does not turn Claude bypass on", not maude.claude_bypass_on({"ki
 check("--trust-all-tools for Kiro only, and always in the sandbox",
       [a for a in maude.AGENTS if "--trust-all-tools" in maude.tool_command(a, "auto", False)] == ([] if maude.is_native() else ["Kiro CLI"]))
 
-# D: review fixes. 2a/2b: Foundry user whose last agent was Kiro; never lower a tick; the notice names the raised ticks.
 for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
     if f.exists():
         f.unlink()
-maude.save_tool("Kiro CLI")
-maude.save_settings({"usage": {"agents": {"Codex": {"home": True, "work": False}, "Claude Code": {"home": True, "work": False}}}})   # a user tick that must stay; Claude Code saved unticked for Work
-projs2 = [home / "Maude" / "Projects" / n for n in ("k1", "k2")]
-for p in projs2:
-    p.mkdir(parents=True)
-res2 = maude.migrate_workhome(lambda: projs2)
-u = maude.load_usage()
-check("2a: Claude Code and Foundry are ticked for Work", u["agents"]["Claude Code"]["work"] and u["platforms"]["foundry"]["work"], u["agents"]["Claude Code"])
-check("2a: a user tick is never lowered", u["agents"]["Codex"] == {"home": True, "work": False} and u["agents"]["Claude Code"]["home"])
-check("2a: the saved choice is allowed", maude.launch_block("Claude Code", "foundry", "work", ctx0()) == ("", ""))
-check("2b: the result lists the raised ticks", ["agents", "Claude Code", "work"] in res2["raised"], res2)
-txt = maude.workhome_notice_text(res2)
-check("2b: the notice names them", "In Settings > Work/Home, Claude Code is now ticked for Work so your projects keep working." in txt, txt)
-check("2b: several raised ticks read as a list", "Claude Code and Azure Foundry are now ticked for Work so your projects keep working."
-      in maude.workhome_notice_text({"count": 1, "tag": "work", "backend": "foundry", "raised": [["agents", "Claude Code", "work"], ["platforms", "foundry", "work"]]}))
-check("2e: the result is stored for a later TUI start", maude.load_settings().get("workhome_migration", {}).get("count") == 2
-      and maude.workhome_notice_text(maude.load_settings()["workhome_migration"]) == txt)
-check("2b: nothing raised, no extra sentence", "now ticked" not in maude.workhome_notice_text({"count": 1, "tag": "home", "backend": "login", "raised": []}))
 
 # 2c: a custom endpoint in clauderc without a key is configured; header auth survives
 rc.write_text("export ANTHROPIC_BASE_URL='https://proxy.example/v1'\nexport ANTHROPIC_CUSTOM_HEADERS='X-Auth: t'\n")
@@ -426,7 +403,7 @@ check("only AWS Kiro ticked for Work: never AWS Kiro natively", maude.default_ch
 # --open with a record that has a tag but no agent (a tag synced from the share): the same rule, whatever backend is in use
 _oo, _launched = maude.open_project, []
 maude.open_project = lambda path, model, **k: _launched.append((k.get("tool"), k.get("provider"), k.get("tag"))) or ""
-maude.save_settings({"workhome_notice": 1, "projects_migrated": 1})
+maude.save_settings({"workhome_notice": 1})
 _olb, _oapp, _tui = maude.launch_block, maude.MaudeApp, []
 class _FakeApp:
     def __init__(self, select=None, **k): _tui.append(select)
@@ -472,48 +449,6 @@ crash = ("import sys; sys.path.insert(0, sys.argv[1]); import maude\n"
 r = _sp.run([sys.executable, "-c", crash, sys.argv[1]], capture_output=True, text=True, timeout=120)
 outp = r.stdout + r.stderr
 check("crash screen shows the error but no local values", "boom" in outp and "sk-LEAKCHECK" not in outp, outp[-400:])
-
-# H: migration: the global last-used agent (maude-tool) says nothing about a project. Every untagged project gets
-# Claude Code, the tag and provider of the Claude backend; a Home tick is never raised for Kiro / GH Copilot.
-def run_h(backend_state, names):
-    for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
-        if f.exists():
-            f.unlink()
-    maude.save_tool("Kiro CLI")
-    ph = [home / "Maude" / "Projects" / n for n in names]
-    for p in ph:
-        p.mkdir(parents=True, exist_ok=True)
-    res = maude.migrate_workhome(lambda: ph, backend_state)
-    recs = maude.load_projects()
-    return res, [recs[maude._project_key(p)] for p in ph], maude.load_usage()
-
-
-stf = dict(maude.claude_state(), logged_in=False, rc={"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
-                                                     "ANTHROPIC_FOUNDRY_API_KEY": "fk"}, key="")
-res_h, recs_h, uh = run_h(stf, ["h1", "h2", "h3"])
-check("H: global Kiro + Foundry: all Work, Claude Code, provider foundry",
-      all(r.get("tag") == "work" and r.get("agent") == "Claude Code" and r.get("provider") == "foundry" for r in recs_h), recs_h)
-check("H: Kiro Home tick not raised", not uh["agents"]["Kiro CLI"]["home"] and not uh["agents"]["GitHub Copilot CLI"]["home"], uh["agents"]["Kiro CLI"])
-check("H: result has no forced count and the notice names Foundry", res_h["count"] == 3 and "forced" not in res_h
-      and "tag Work because you use Azure Foundry" in maude.workhome_notice_text(res_h))
-stl = dict(maude.claude_state(), logged_in=True, rc={}, key="")
-res_h, recs_h, uh = run_h(stl, ["l1", "l2"])
-check("H: global Kiro + login: all Home, Claude Code, provider login",
-      all(r.get("tag") == "home" and r.get("agent") == "Claude Code" and r.get("provider") == "anthropic" for r in recs_h), recs_h)
-check("H: Kiro / Copilot Home ticks stay off", not uh["agents"]["Kiro CLI"]["home"] and not uh["agents"]["GitHub Copilot CLI"]["home"])
-old_forced = maude.workhome_notice_text({"count": 3, "forced": 1, "tag": "home", "backend": "login", "raised": []})
-check("H: an old stored record with forced still gives a notice", "Your 3 existing projects got the tag Home" in old_forced, old_forced)
-# a record that already has an agent keeps it
-for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
-    if f.exists():
-        f.unlink()
-pk = home / "Maude" / "Projects" / "keep"
-pk.mkdir(parents=True, exist_ok=True)
-maude.save_project(str(pk), agent="Codex")
-maude.migrate_workhome(lambda: [pk], stl)
-check("H: a record with an agent keeps it", maude.load_projects()[maude._project_key(pk)].get("agent") == "Codex")
-maude.save_tool("Claude Code")
-
 
 # H2: global maude-tool = Kiro, Foundry in clauderc, a new Work project without a saved agent: the TUI shows Claude Code
 # with Foundry (default ticks), whatever backend is detected.
@@ -607,7 +542,6 @@ check("K4: a keyless custom Anthropic endpoint gets the dummy key", ce.get("ANTH
 _, ce = maude.claude_env_extra({"platform": "macos", "custom": {"url": "https://c.example", "key": "tok", "model": ""}, "bypass": False})
 check("K4: a custom key stays the Bearer token", ce.get("ANTHROPIC_AUTH_TOKEN") == "tok" and ce.get("ANTHROPIC_API_KEY") is None, ce)
 real_mac = maude.IS_MAC
-_st = maude.load_settings(); _st.pop("projects_migrated", None); maude.save_settings(_st)  # earlier sections ran the migration
 maude.IS_MAC = True
 try:
     kp.parent.mkdir(parents=True, exist_ok=True)
@@ -621,18 +555,12 @@ try:
           and "--trust-all-tools" in maude.tool_command("Kiro CLI", "auto", False, True)
           and "--trust-all-tools" in maude.launch_spec("Kiro CLI", "login", "auto", "work", False, dict(ctx0(), kiro_allow_all=True))[0]
           and "--trust-all-tools" not in maude.launch_spec("Kiro CLI", "login", "auto", "work", False, ctx0())[0])
-    check("K9: native with no detected backend does not mark the migration done",
-          maude.migrate_workhome([], {"rc": {}, "logged_in": False, "environ": {}, "key": "", "aws": ""}) is None
-          and maude.load_settings().get("projects_migrated") != 1)
     check("Kd: macOS keys treat NFC and NFD names as one", maude._pkey("/p/\u00e9A") == maude._pkey("/p/e\u0301a"))
     check("Ka: natively only the Perplexity CLI keeps the Perplexity key",
           "perplexity" not in maude.launch_keep("login", "work", usage, "Codex") and "perplexity" in maude.launch_keep("perplexity", "work", usage, "Perplexity CLI"))
 finally:
     maude.IS_MAC = real_mac
 check("Ka: in the sandbox every agent still gets it (pplx is a tool)", "perplexity" in maude.launch_keep("login", "work", usage, "Codex"))
-check("K9: the sandbox migration still marks itself done",
-      maude.migrate_workhome([], {"rc": {}, "logged_in": False, "environ": {}, "key": "", "aws": ""}) is not None
-      and maude.load_settings().get("projects_migrated") == 1)
 # K7: project names
 vp = home / "vp"
 vp.mkdir(exist_ok=True)
@@ -657,7 +585,7 @@ finally:
 
 
 # M: a fresh sandbox (no ~/.maude settings or records) on a share that already holds .maude/usage.json and tags.json
-# (made by maude.exe without a sandbox): ticks and tags are read as they are, and the migration changes neither file.
+# (made by maude.exe without a sandbox): ticks and tags are read as they are.
 import json
 for f in (maude.SETTINGS_FILE, maude.PROJECTS_FILE):
     if f.exists():
@@ -673,15 +601,9 @@ um = maude.usage_defaults()
 um["agents"]["Codex"]["work"] = False
 (sh / "usage.json").write_text(json.dumps(um))
 (sh / "tags.json").write_text(json.dumps({"m1": "work", "m2": "home"}))
-before = ((sh / "usage.json").read_bytes(), (sh / "tags.json").read_bytes())
 maude.seed_share(maude.load_settings())
 check("M: shared ticks and tags are read by a fresh sandbox",
       maude.load_usage()["agents"]["Codex"]["work"] is False and [maude.project_tag(str(q)) for q in pm] == ["work", "home"])
-maude.migrate_workhome(lambda: pm, stl)
-check("M: migration leaves the tags and ticks unchanged",
-      maude.load_usage() == um and [maude.project_tag(str(q)) for q in pm] == ["work", "home"]
-      and ((sh / "usage.json").read_bytes(), (sh / "tags.json").read_bytes()) == before)
-
 
 # N: Claude Code + anthropic, no usable key, a claude.ai login = start with the login
 def anth_ctx(login, key="", rc=None):
@@ -779,7 +701,7 @@ check("P5: a true answer is cached for the session", maude._LOGIN_OK[0] and maud
 maude._LOGIN_OK[0] = False; os.environ.pop("ANTHROPIC_API_KEY", None); (_cl / ".credentials.json.sealed").unlink()
 
 # S: split off (the real default). No tag is made, nothing is asked, --open opens an untagged folder directly.
-maude.save_settings({"usage": {"split": False}, "projects_migrated": 0})
+maude.save_settings({"usage": {"split": False}})
 if maude.usage_share_file():
     maude.usage_share_file().unlink(missing_ok=True)
 check("S1: split reads off from the saved ticks", maude.load_usage()["split"] is False)
@@ -787,8 +709,7 @@ sf = home / "Maude" / "Projects" / "splitfolder"; sf.mkdir(parents=True, exist_o
 maude.forget_project(sf)
 maude.clauderc_path().parent.mkdir(parents=True, exist_ok=True)
 maude.clauderc_path().write_text("export CLAUDE_CODE_USE_FOUNDRY='1'\nexport ANTHROPIC_FOUNDRY_BASE_URL='https://f.example/anthropic'\nexport ANTHROPIC_FOUNDRY_API_KEY='fk'\n")
-check("S2: migration with split off tags nothing and is not marked done",
-      maude.migrate_workhome(lambda: [sf]) is None and maude.project_tag(sf) is None and maude.load_settings().get("projects_migrated") != 1)
+check("S2: split off makes no tag", maude.project_tag(sf) is None)
 opened, real_open, real_app = [], maude.open_project, maude.MaudeApp
 maude.open_project = lambda *a, **k: opened.append((a, k)) or ""
 def _no_tui(*a, **k):
@@ -806,7 +727,7 @@ maude.save_project(sf, tag="work")
 check("S5: a stored tag stays and decides nothing while split is off",
       maude.project_tag(sf) == "work" and maude.eff_tag("work", maude.load_usage()) is None
       and maude.valid_choice("work", "Claude Code", "anthropic", maude.load_usage(), maude.load_custom()) == ("Claude Code", "anthropic"))
-maude.save_settings({"usage": {"split": True}, "projects_migrated": 1})
+maude.save_settings({"usage": {"split": True}})
 if maude.usage_share_file():
     maude.usage_share_file().unlink(missing_ok=True)  # headless_open seeded it from the split-off settings
 check("S6: split on again: the stored tag decides again",
@@ -814,5 +735,19 @@ check("S6: split on again: the stored tag decides again",
       and maude.valid_choice("work", "Claude Code", "anthropic", maude.load_usage(), maude.load_custom())[1] != "anthropic",
       (maude.load_usage()["split"], maude.eff_tag("work", maude.load_usage()), maude.valid_choice("work", "Claude Code", "anthropic", maude.load_usage(), maude.load_custom())))
 maude.clauderc_path().unlink(missing_ok=True)
+
+# T: the first switch-on removes the tags, local and shared; an unseeded side does not bring its old ones back.
+tp = home / "Maude" / "Projects" / "cleared"; tp.mkdir(exist_ok=True)
+maude.save_project(tp, tag="home", agent="Codex", model="m")
+check("T1: the tag is in the shared file", (maude._share_tags() or {}).get("cleared") == "home", maude._share_tags())
+check("T2: clear_all_tags empties both and keeps the choice", maude.clear_all_tags() and maude._share_tags() == {}
+      and maude.project_tag(tp) is None and maude.load_projects()[maude._project_key(tp)] == {"agent": "Codex", "model": "m"})
+for mark, want in (("cleared", None), (True, "home")):
+    maude.write_usage_share({}, maude.TAGS_SHARE)
+    maude.write_usage_share({**maude.load_usage(), maude.SPLIT_MARK: mark})
+    maude.save_settings({})
+    maude._write_private(maude.PROJECTS_FILE, json.dumps({"version": 1, "projects": {maude._project_key(tp): {"tag": "home"}}}).encode())
+    maude.seed_tags_share()
+    check("T3: seeding with marker %r gives tag %r" % (mark, want), maude.project_tag(tp) == want, maude.project_tag(tp))
 
 sys.exit(1 if fails else 0)

@@ -74,7 +74,9 @@ Every project is **Home** or **Work**. The Projects table shows it in the Featur
 
 When Maude starts an agent, it checks the ticks again, removes the keys of every platform that is not the provider of this launch, and passes the Perplexity key only if the tag allows Perplexity. OpenCode, Crush, Codex and Grok get only the key of the selected provider, and their Model column lists the models of that provider. Codex can also use AWS Bedrock and Azure Foundry: it takes the credentials that Claude Code uses (the `bedrock` AWS profile, or the Foundry URL and key), and Maude passes the provider settings as command-line overrides without a secret; see [Codex with AWS Bedrock and Azure Foundry](codex-cloud-providers.md). Crush reads a config that Maude writes in `~/.maude/crush/<provider>/`. If the key for the provider is missing, Maude does not start the agent and opens Settings on that provider.
 
-After the update, existing projects get a tag once: Work if you use Azure Foundry or AWS Bedrock, Home if you use a Claude login or an Anthropic key. The agent, model and sign-in stay the same and nobody is asked. A one-time message explains this on all platforms. The Perplexity MCP checkbox is hidden.
+All projects start untagged. Maude does not tag a project by itself. Press `t` or right-click a project to set Home or Work. Maude also asks when you open an untagged project. An untagged project can use everything that Home or Work allow. A tag change does not change the "Last modified" date or the order of the list.
+
+The first time you turn the Home/Work option on, Maude removes all old tags. The agent, provider and model of each project stay the same. Later, tags that you set are kept when you turn the option off and on. A one-time message explains this on all platforms. The Perplexity MCP checkbox is hidden.
 
 ## Project menu
 

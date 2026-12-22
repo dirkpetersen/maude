@@ -113,7 +113,7 @@ try:
             (share / ".maude" / "usage.json").unlink(missing_ok=True)
         return ok
     maude.save_settings = _ss_usage
-    MARK = {"workhome_notice": 1, "projects_migrated": 1}  # the one-time notice and the migration have their own check below
+    MARK = {"workhome_notice": 1}  # the one-time notice has its own check below
     maude.save_settings(dict(MARK))
     OP = lambda *a, **k: maude.open_project(*a, **{"tag": "work" if k.get("tool") in ("Kiro CLI", "GitHub Copilot CLI") else "home", "provider": "login", **k})  # a tagged project, own login
     proj = Path(maude.PROJECTS_DIR) / "demo"  # realpath()ed on Windows (8.3 temp names)
@@ -1483,8 +1483,8 @@ try:
         maude.AGENT_UPDATES_FILE.unlink(missing_ok=True)
     # Home/Work flow: one-time notice, New project dialog, change tag with t, the tag in the Features column.
     from textual.widgets import RadioSet, Input
-    maude.save_settings({}); maude.save_tool("Claude Code")          # no markers: the migration and the notice run once
-    real_login, maude.have_claude_login = maude.have_claude_login, lambda: True   # backend = claude.ai login -> Home
+    maude.save_settings({}); maude.save_tool("Claude Code")          # no markers: the notice runs once
+    real_login, maude.have_claude_login = maude.have_claude_login, lambda: True
     async def check_tags():
         async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
             app = pilot.app
@@ -1493,10 +1493,9 @@ try:
             (await wait_query(pilot, lambda: app.screen, "#btn-ok")).press()
             await wait_until(pilot, lambda: len(app.screen_stack) == 1)
             table = await wait_table(pilot, 3)
-            assert maude.load_settings().get("workhome_notice") == 1 and maude.load_settings().get("projects_migrated") == 1
+            assert maude.load_settings().get("workhome_notice") == 1
             tags = lambda: [str(table.get_row_at(i)[2]) for i in range(table.row_count) if list(table.rows)[i].value != "__sep__"]
-            await wait_until(pilot, lambda: not any("Untagged" in t for t in tags()))
-            assert all(t.endswith("Home") for t in tags()), tags()                     # existing projects were tagged, nobody asked
+            assert all(t.endswith("Untagged") for t in tags() if "Home" not in t), tags()  # nothing is tagged by itself
             # New project: Create stays disabled until Home or Work is chosen
             app.query_one("#btn-new").press()
             await wait_until(pilot, lambda: isinstance(app.screen, maude.NewProjectScreen))
@@ -1550,7 +1549,7 @@ try:
             table = await wait_table(pilot, 2)
             app._launch_project_now = lambda path, fresh=None: opened.append(path)
             app._select_project(proj)
-            await wait_until(pilot, lambda: app._selected_project() == proj and app._provider == "foundry")
+            await wait_until(pilot, lambda: app._selected_project() == proj and app._provider == "foundry" and app._tag == "work")
             assert app._provider == "foundry" and app._tag == "work", (app._provider, app._tag)
             await pilot.press("t")
             await wait_until(pilot, lambda: isinstance(app.screen, maude.HomeWorkScreen))
@@ -1995,6 +1994,7 @@ try:
                 await wait_table(pilot, 1)
                 maude.forget_project(proj); maude.save_project(proj, tag="home")
                 cred.unlink(missing_ok=True); kf.unlink(missing_ok=True)
+                app._select_project(proj); await pilot.pause()
                 app._apply_project(str(proj)); await pilot.pause(0.2)
                 assert (app._tool, app._provider) == ("Claude Code", "anthropic"), ("no login", app._tool, app._provider)
                 cred.write_text('{"claudeAiOauth": {"accessToken": "t", "expiresAt": %d}}' % ((time.time() + 3600) * 1000))
@@ -2057,8 +2057,8 @@ try:
             scr.query_one("#btn-creds-save").press()
             await wait_until(pilot, lambda: len(app.screen_stack) == 1)
             assert maude.load_usage()["split"] is True
-            assert maude.project_tag(pj) == "home"  # tags are never touched by the switch
-            assert (await wait_until(pilot, lambda: "Home" in "".join(str(table.get_row_at(i)[2]) for i in range(table.row_count))))
+            assert maude.project_tag(pj) is None  # the first switch-on removes the old tags
+            assert (await wait_until(pilot, lambda: "Untagged" in "".join(str(table.get_row_at(i)[2]) for i in range(table.row_count))))
     try:
         asyncio.run(check_split_off())
     finally:
@@ -2100,27 +2100,96 @@ try:
         u = maude.load_usage()
         assert u["split"] is True and u["platforms"]["bedrock"] == {"home": False, "work": True}, u["platforms"]["bedrock"]
     asyncio.run(check_split_toggle_boxes())
-    async def check_split_on_migrates():
-        """Turning the switch on tags the untagged projects at once."""
-        maude.save_settings({"workhome_notice": 1, "usage": {"split": False}})
-        pu = Path(maude.PROJECTS_DIR) / "splitmig"; pu.mkdir(exist_ok=True); maude.forget_project(pu)
-        maude.write_clauderc({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
-                              "ANTHROPIC_FOUNDRY_API_KEY": "kk"})
-        real_detect = maude.detect_claude_backend
-        maude.detect_claude_backend = lambda *a, **k: "foundry"  # what this check tests is the trigger, not the detection
-        try:
+    async def check_first_switch_on():
+        """First switch-on: every tag goes (local and shared), the choice stays. Later off/on keeps hand-set tags."""
+        pu = Path(maude.PROJECTS_DIR) / "splitfirst"; pu.mkdir(exist_ok=True)
+        key, choice = maude._project_key(pu), {"agent": "Claude Code", "provider": "foundry", "model": "opus"}
+        rec = lambda: maude.load_projects().get(key, {})
+        ushare = lambda: maude._read_share_json(maude.USAGE_SHARE)
+
+        async def switch(on, shown=None):
             async with maude.MaudeApp().run_test(size=(120, 40)) as pilot:
+                app = pilot.app
+                await wait_table(pilot, 2)
+                if len(app.screen_stack) > 1:
+                    app.pop_screen(); await pilot.pause()
+                app._select_project(pu)
+                app._apply_project(str(pu)); await pilot.pause()
+                await wait_until(pilot, lambda: app._selected_project() == pu and app._model == "opus")
+                before = (app._tool, app._provider, app._model)
                 scr = await open_settings(pilot)
-                assert maude.project_tag(pu) is None
-                scr.query_one("#use-split", Checkbox).value = True
-                await wait_until(pilot, lambda: scr._box_split)
+                scr.query_one("#use-split", Checkbox).value = on
+                await wait_until(pilot, lambda: scr._box_split is on)
                 scr.query_one("#btn-creds-save").press()
-                await wait_until(pilot, lambda: maude.project_tag(pu) is not None)
-                assert maude.project_tag(pu) == "work", maude.project_tag(pu)
-        finally:
-            maude.detect_claude_backend = real_detect
-            rc_file.unlink(missing_ok=True); maude.forget_project(pu)
-    asyncio.run(check_split_on_migrates())
+                await wait_until(pilot, lambda: maude.load_usage()["split"] is on)
+                await pilot.pause()
+                assert (app._tool, app._provider, app._model) == before == ("Claude Code", "foundry", "opus"), (before, app._tool)
+
+        maude.save_settings({"workhome_notice": 1, "usage": {"split": False}, "tags_seeded": 1})
+        maude.save_project(pu, tag="home", **choice)
+        maude.write_usage_share({"splitfirst": "home"}, maude.TAGS_SHARE)  # forced Windows mode on Linux does not sync it
+        await switch(True)
+        assert rec() == choice, rec()
+        assert maude._share_tags() == {} and ushare()[maude.SPLIT_MARK] == "cleared", (maude._share_tags(), ushare())
+        assert not any("tag" in r for r in maude._load_local_projects().values())
+        maude.save_project(pu, tag="work")
+        await switch(False); await switch(True)
+        assert maude.project_tag(pu) == "work" and ushare()[maude.SPLIT_MARK] == "cleared", (rec(), ushare())
+        # the second side has its own settings.json without the marker: the shared one counts
+        maude.save_settings({"workhome_notice": 1, "usage": {**maude.load_usage(), "split": True}})
+        maude.write_usage_share({**maude.load_usage(), maude.SPLIT_MARK: "cleared"})
+        await switch(False)
+        st = maude.load_settings(); st.pop(maude.SPLIT_MARK)
+        maude._write_private(maude.SETTINGS_FILE, json.dumps(st).encode())
+        await switch(True)
+        assert maude.project_tag(pu) == "work", rec()
+        # split already on at the update (no marker anywhere): marked at start, nothing is ever cleared
+        maude.save_settings({"workhome_notice": 1, "usage": {**maude.load_usage(), "split": True}, "tags_seeded": 1})
+        maude.save_project(pu, tag="work", **choice)
+        maude.seed_share(maude.load_settings())
+        assert maude.load_settings().get(maude.SPLIT_MARK) == 1 and ushare()[maude.SPLIT_MARK] is True
+        await switch(False); await switch(True)
+        assert maude.project_tag(pu) == "work", rec()
+        maude.forget_project(pu); pu.rmdir()
+
+    async def check_tag_keeps_dates():
+        """Setting or removing a tag changes only the Features cell, also with a newer walked date waiting."""
+        maude.save_settings({"workhome_notice": 1, "usage": {"split": True}})
+        pa, pb = Path(maude.PROJECTS_DIR) / "date-a", Path(maude.PROJECTS_DIR) / "date-b"
+        for p, t in ((pa, 1.5e9), (pb, 1.4e9)):
+            p.mkdir(exist_ok=True); os.utime(p, (t, t)); maude.forget_project(p)
+        async with maude.MaudeApp().run_test(size=(120, 40)) as pilot:
+            app = pilot.app
+            table = await wait_table(pilot, 3)
+            app._stop_walk()
+            app._show_walked_dates = lambda: None  # the timer must not hide a re-sort by the tag path
+            app._dates_dirty = False
+            snap = lambda: [(r.value, str(table.get_row_at(i)[1])) for i, r in enumerate(table.rows)]
+            cell = lambda: str(table.get_row(str(pb))[2])
+            app._select_project(pb); await pilot.pause()
+            before = snap()
+            maude._MTIMES[str(pb)] = time.time()
+            for act, want in ((lambda: app._set_tag(pb, "home"), "Home"), (lambda: app._on_project_menu(pb, "unflag"), "Untagged"),
+                              (lambda: app._after_tag(pb, None, "work"), "")):
+                app._launch_project_now = app._gate_or_launch = lambda *a, **k: None  # no launch
+                act(); await pilot.pause()
+                assert snap() == before and app._selected_project() == pb, (snap(), before)
+                assert cell().endswith(want) if want else not ("Home" in cell() or "Untagged" in cell()), cell()
+            app._refresh_table()
+            assert snap() != before  # the walked date appears with the next normal redraw
+        maude._MTIMES.pop(str(pb), None)
+        for p in (pa, pb):
+            maude.forget_project(p); p.rmdir()
+
+    maude.write_clauderc({"CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_FOUNDRY_BASE_URL": "https://f.example/anthropic",
+                          "ANTHROPIC_FOUNDRY_API_KEY": "kk"})
+    maude.creds_gate_precheck = lambda: False
+    try:
+        asyncio.run(check_first_switch_on())
+        asyncio.run(check_tag_keeps_dates())
+    finally:
+        del maude.creds_gate_precheck
+        rc_file.unlink(missing_ok=True)
     maude.save_settings(dict(MARK))
     maude.forget_project(Path(maude.PROJECTS_DIR) / "splitoff")
     # "Last modified": list_projects never walks; the walker thread updates dates and order; quitting does not wait

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tests/test-workhome.sh - the pure Work/Home helpers of light/maude.py: provider matrix and policy
 # (provider_block, allowed_agents, allowed_providers, valid_choice), ~/.maude/project-tags.json, the key scrub
-# (PLATFORM_ENV, scrub_env) and the tag migration (detect_claude_backend, migrate_tags).
+# (PLATFORM_ENV, scrub_env), backend detection, and removal of the old tags (clear_all_tags).
 # Uses a mktemp HOME only (never the real ~/.maude).
 set -o errexit -o nounset -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -180,7 +180,11 @@ assert_eq "bad records are cleaned" "{'k': {'model': 'm'}, 'j': {}}" "$(py 'load
 printf '[1]' > "$d/home/.maude/project-tags.json"
 assert_eq "wrong top-level type: empty" "{}" "$(py 'load_projects()')"
 
-# ── backend detection and tag migration ──
+rm "$d/home/.maude/project-tags.json"
+assert_eq "clear_all_tags drops only the tags; a record with nothing else goes" "{'k1': {'agent': 'Codex', 'model': 'm'}}" \
+  "$(py "_store_projects({'k1': {'tag': 'home', 'agent': 'Codex', 'model': 'm'}, 'k2': {'tag': 'work'}}); clear_all_tags(); load_projects()")"
+
+# ── backend detection ──
 for row in \
   "{'CLAUDE_CODE_USE_FOUNDRY':'1','ANTHROPIC_FOUNDRY_BASE_URL':'u','ANTHROPIC_FOUNDRY_API_KEY':'k'}, False|foundry" \
   "{'CLAUDE_CODE_USE_BEDROCK':'1'}, False|bedrock" \
@@ -200,14 +204,6 @@ assert_eq "sandbox: [bedrock] section too" "bedrock" "$(py "detect_claude_backen
 assert_eq "native: the aws config alone selects nothing" "None" "$(py "NATIVE = True; detect_claude_backend({}, False, aws_config='[profile bedrock]\\n')")"
 assert_eq "an active Anthropic key wins over Foundry" "anthropic" "$(py "detect_claude_backend({'CLAUDE_CODE_USE_FOUNDRY':'1','ANTHROPIC_FOUNDRY_BASE_URL':'u'}, True, anthropic_key=True)")"
 assert_eq "a login wins over a Foundry clauderc, like the wrapper" "login" "$(py "detect_claude_backend({'CLAUDE_CODE_USE_FOUNDRY':'1','ANTHROPIC_FOUNDRY_BASE_URL':'u'}, True)")"
-
-P="{'a': {}, 'b': {'tag': 'home', 'agent': 'Codex'}, 'c': {'model': 'm'}}"
-assert_eq "migrate: foundry -> work, tagged stays" "{'a': {'tag': 'work'}, 'b': {'tag': 'home', 'agent': 'Codex'}, 'c': {'model': 'm', 'tag': 'work'}}" "$(py "migrate_tags($P, 'foundry')")"
-assert_eq "migrate: bedrock -> work" "work" "$(py "migrate_tags($P, 'bedrock')['a']['tag']")"
-assert_eq "migrate: login -> home" "home" "$(py "migrate_tags($P, 'login')['c']['tag']")"
-assert_eq "migrate: anthropic -> home" "home" "$(py "migrate_tags($P, 'anthropic')['a']['tag']")"
-assert_eq "migrate: unknown backend leaves projects untagged" "{'a': {}, 'b': {'tag': 'home', 'agent': 'Codex'}, 'c': {'model': 'm'}}" "$(py "migrate_tags($P, None)")"
-assert_eq "migrate returns a new dict" "{}" "$(py "p = {'a': {}}; migrate_tags(p, 'foundry'); p['a']")"
 
 # ── Perplexity CLI: only the perplexity platform, Work only by default ──
 assert_eq "Perplexity CLI: default ticks Work only" "(False, True)" "$(py "U = {**usage_defaults(), 'split': True}; (U['agents']['Perplexity CLI']['home'], U['agents']['Perplexity CLI']['work'])")"

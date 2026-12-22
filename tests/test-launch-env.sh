@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # tests/test-launch-env.sh - launch environment per agent/provider/tag and the Foundry upgrade proof
-# (existing Foundry user: migration tags the projects Work + foundry, same argv and env as before, no question).
+# (existing Foundry user: projects stay untagged, same argv and env as before).
 # Needs textual (imports light/maude.py); skipped without it. Temp HOME only; cleanup removes only the mktemp dir.
 set -o errexit -o nounset -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

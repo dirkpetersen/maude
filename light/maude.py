@@ -2561,6 +2561,9 @@ def usage_defaults() -> dict:
 SHARE_DIR = ".maude"
 USAGE_SHARE = "usage.json"
 TAGS_SHARE = "tags.json"
+# In settings.json (1) and usage.json: Home/Work was on once, so switching it on again keeps the tags. In usage.json
+# the value "cleared" also says that the first switch-on removed all tags: no side may seed its old ones back.
+SPLIT_MARK = "split_used"
 
 
 def _share_dir_linked(f: Path) -> bool:
@@ -2641,6 +2644,29 @@ def seed_share(settings: dict) -> None:
             pass
     seed_usage_share(settings)
     seed_tags_share()
+    mark_split_used()
+
+
+def mark_split_used() -> None:
+    """Home/Work is on already (an update, or the other side switched it on): remember it, so no tag is removed."""
+    st = load_settings()
+    if st.get(SPLIT_MARK) == 1 or not split_on(load_usage(st)):
+        return
+    save_settings({**st, SPLIT_MARK: 1})
+    shared = _read_share_json(USAGE_SHARE)
+    if isinstance(shared, dict) and not shared.get(SPLIT_MARK):
+        write_usage_share({**shared, SPLIT_MARK: True})
+
+
+def clear_all_tags() -> bool:
+    """The first switch-on of Home/Work: remove every tag, local and shared. Agent, provider and model stay."""
+    projects = {}
+    for key, rec in _load_local_projects().items():
+        rec.pop("tag", None)
+        if rec:
+            projects[key] = rec
+    # the empty shared file is written even when it is missing: it overrules the other side's local tags
+    return _store_projects(projects) and write_usage_share({}, TAGS_SHARE)
 
 
 def seed_usage_share(settings: dict) -> None:
@@ -2699,7 +2725,6 @@ def platform_allowed_in(mode: str, platform: str, usage: dict) -> bool:
 
 PROJECTS_FILE = STATE_DIR / "project-tags.json"  # not projects.json: macOS keeps its outside-folder list there
 PROJECT_FIELDS = ("tag", "agent", "provider", "model")
-WORK_ONLY_AGENTS = ("Kiro CLI", "GitHub Copilot CLI")  # the migration never ticks them for Home
 # Provider ids per agent. "login" = the agent's own sign-in. "custom" only fits the endpoint type in CUSTOM_FIT.
 AGENT_PROVIDERS = {
     # Alphabetical by long name (Anthropic, AWS Bedrock, AWS Kiro, Azure Foundry, ...), Custom, then Own login last.
@@ -2826,6 +2851,10 @@ def seed_tags_share() -> None:
     st = load_settings()
     f = usage_share_file(TAGS_SHARE)
     if f is None or st.get("tags_seeded") == 1 or (f.exists() and _share_tags() is None):
+        return
+    usage = _read_share_json(USAGE_SHARE)
+    if isinstance(usage, dict) and usage.get(SPLIT_MARK) == "cleared":
+        save_settings({**st, "tags_seeded": 1})
         return
     merged = load_projects()
     base = os.path.realpath(PROJECTS_DIR)
@@ -3210,13 +3239,6 @@ def detect_claude_backend(rc: dict, logged_in: bool, environ=None,
     if m.get("CLAUDE_CODE_USE_BEDROCK") == "1" or (not NATIVE and _BEDROCK_PROFILE_RE.search(aws_config)):
         return "bedrock"
     return "anthropic" if m.get("ANTHROPIC_API_KEY") or m.get("ANTHROPIC_AUTH_TOKEN") else None
-
-
-def migrate_tags(projects: dict, backend: str | None) -> dict:
-    """A new dict where every record without a tag gets "work" (backend foundry or bedrock) or "home" (login or
-    anthropic). Unknown backend: unchanged. The caller adds an empty record for each existing project folder."""
-    tag = {"foundry": "work", "bedrock": "work", "login": "home", "anthropic": "home"}.get(backend)
-    return {k: ({**r, "tag": tag} if tag and r.get("tag") not in USAGE_MODES else dict(r)) for k, r in projects.items()}
 
 
 # ── Work/Home: what a launch gets (pure; launch_spec is the one place that builds an agent's argv and env) ──────
@@ -3999,89 +4021,11 @@ def launch_context() -> dict:
             "kiro_allow_all": load_settings().get("kiro_allow_all") is True}
 
 
-BACKEND_WORDS = {"foundry": "Azure Foundry", "bedrock": "AWS Bedrock", "login": "your Claude login",
-                 "anthropic": "your Anthropic API key"}
-
-
-def migrate_workhome(folders, state: dict | None = None) -> dict | None:
-    """Once (marker "projects_migrated" in settings.json), on the first start after the update: every existing project
-    that has no tag gets one from the Claude backend in use today (migrate_tags: Foundry or Bedrock = work, login or
-    Anthropic key = home), with agent Claude Code (not the last global agent), the saved Claude model and the provider = that backend, so
-    nothing changes for the user and nobody is asked. `folders` = project folders, or a function that returns them
-    (called only when the migration runs). `state` = claude_state() (tests). Returns None when already done or when
-    nothing could be saved (retried next start), else {"backend", "tag", "count"}. Never raises."""
-    try:
-        st = load_settings()
-        if st.get("projects_migrated") == 1 or not split_on(load_usage(st)):  # split off: no tags are made; it runs when split is turned on
-            return None
-        folders = folders() if callable(folders) else folders
-        cs = state if state is not None else claude_state()
-        backend = detect_claude_backend(cs["rc"], cs["logged_in"], cs["environ"], bool(cs["key"]), cs["aws"])
-        if backend is None and is_native():  # a macOS Keychain login is invisible here: do not mark done, retry next start
-            return None
-        projects = load_projects()
-        todo = {_project_key(f): dict(projects.get(_project_key(f), {})) for f in folders
-                if projects.get(_project_key(f), {}).get("tag") not in USAGE_MODES}
-        # The agent of a project is Claude Code (a record that has one keeps it): the one global last-used agent
-        # (maude-tool) says nothing about a project. The tag comes from the Claude backend only.
-        tagged = {k: r for k, r in migrate_tags(todo, backend).items() if r.get("tag") in USAGE_MODES}
-        model = read_model()
-        new = {}
-        for k, r in tagged.items():
-            a = r.get("agent") if r.get("agent") in AGENTS else DEFAULT_TOOL
-            prov = backend if (a == DEFAULT_TOOL and backend in AGENT_PROVIDERS[a]) else (PLATFORM_LOGIN.get(a) or ("login" if "login" in AGENT_PROVIDERS[a] else AGENT_PROVIDERS[a][0]))
-            new[k] = {**r, "agent": a, "provider": r.get("provider") or prov}
-            if a == DEFAULT_TOOL and model and not r.get("model"):
-                new[k]["model"] = model
-        if new and not _store_projects({**projects, **new}):
-            return None
-        st = dict(st)
-        usage = load_usage(st)  # the ticks must allow what the projects have used so far, or an existing user is blocked
-        raised = []
-        for r in new.values():
-            t, a, prov = r["tag"], r["agent"], r["provider"]
-            for sec, key in (("agents", a), ("platforms", LOGIN_PLATFORM.get(a) if prov == "login" else prov)):
-                if a in WORK_ONLY_AGENTS and t == "home":  # a Home tick is never raised for these two
-                    continue
-                if key in usage[sec] and usage[sec][key][t] is not True:  # never lower a tick
-                    usage[sec][key][t] = True
-                    raised.append((sec, key, t))
-        if raised:
-            st["usage"] = usage
-            write_usage_share(usage)  # a failure here never breaks the migration
-        tag = next(iter(tagged.values()))["tag"] if tagged else ""
-        res = {"backend": backend or "", "tag": tag, "count": len(new),
-               "raised": [[sec, key, t] for sec, key, t in raised]}
-        st["workhome_migration"] = res  # for the notice, which may be shown by a later TUI start
-        st["projects_migrated"] = 1
-        if not save_settings(st):
-            return None
-        return res
-    except Exception:
-        return None
-
-
-def workhome_notice_text(result: dict | None) -> str:
-    """The one-time message about Home and Work (plain English). `result` = migrate_workhome(), or None."""
-    t = ("Every project is now Home or Work. Home and Work decide which AI agents and which AI platforms "
-         "(Anthropic, AWS Bedrock, Azure Foundry and others) you can use in a project. You set what each one allows in "
-         "Settings > Work/Home.")
-    if isinstance(result, dict) and result.get("count") and result.get("tag") in USAGE_MODES:
-        n = result["count"]
-        t += ("\n\nYour %d existing project%s got the tag %s because you use %s. The same agent, "
-              "model and sign-in are used, and you are not asked." % (
-                  n, "" if n == 1 else "s", result["tag"].capitalize(), BACKEND_WORDS.get(result.get("backend"), "your setup")))
-        names = dict(USAGE_AGENTS)
-        names.update(dict(USAGE_PLATFORMS))
-        raised = []
-        for item in result.get("raised") or []:
-            if isinstance(item, (list, tuple)) and len(item) == 3 and item[2] == result["tag"] and names.get(item[1]):
-                raised.append(names[item[1]])
-        if raised:
-            t += (" In Settings > Work/Home, %s %s now ticked for %s so your projects keep working." % (
-                ", ".join(raised[:-1]) + (" and " if len(raised) > 1 else "") + raised[-1],
-                "is" if len(raised) == 1 else "are", result["tag"].capitalize()))
-    return t + "\n\nTo change the tag of a project, select it and press t. New projects ask Home or Work."
+WORKHOME_NOTICE = (
+    "Home and Work are now separate. All projects start untagged. To set Home or Work for a project, select it and "
+    "press t, or right-click it. Maude also asks when you open an untagged project.\n\n"
+    "Home and Work decide which AI agents and which AI platforms (Anthropic, AWS Bedrock, Azure Foundry and others) "
+    "you can use in a project. You set what each one allows in Settings > Work/Home.")
 
 
 @contextlib.contextmanager
@@ -4913,6 +4857,10 @@ def feature_cell(feats: str, tag: str | None, split: bool = True) -> str:
     Home, no tag shows Untagged so the user sees it still needs a choice), joined with ", "."""
     extra = {"home": "Home", "work": ""}.get(tag, "Untagged") if split else ""
     return ", ".join(x for x in (feats, extra) if x)
+
+
+def _feature_text(feats: str) -> Text:
+    return Text(feats or "·", style="#c0a060" if "Untagged" in feats else "#72c09a" if feats else "#504040")
 
 
 def features(github: bool, outside: bool) -> str:
@@ -7006,9 +6954,19 @@ class CredsEntryScreen(ModalScreen[bool]):
             return
         s = load_settings()
         s["usage"] = shown
+        shared = _read_share_json(USAGE_SHARE)
+        mark = (shared.get(SPLIT_MARK) if isinstance(shared, dict) else None) or s.get(SPLIT_MARK) == 1
+        if split and not old["split"] and not mark:  # first switch-on: stored tags came from the old automatic tagging
+            if not clear_all_tags():
+                raise OSError("the project tags (could not remove the old ones)")
+            mark = "cleared"
+            s["tags_seeded"] = 1
+        mark = mark or split or old["split"]
+        if mark:
+            s[SPLIT_MARK] = 1
         if not save_settings(s):
             raise OSError("the Work/Home ticks (could not write ~/.maude/settings.json)")
-        if not write_usage_share(shown):
+        if not write_usage_share({**shown, SPLIT_MARK: mark} if mark else shown):
             raise OSError("the shared Work/Home ticks (could not write .maude/usage.json in the share)")
 
     def _save_bypass(self) -> None:
@@ -9818,7 +9776,6 @@ class MaudeApp(App):
         self._hint = hint  # the Claude backend in use: a stored choice that gets snapped keeps a Foundry/Bedrock user on it
         self._tool, self._provider = valid_choice(None, self._tool, hint if self._tool == DEFAULT_TOOL else "login",
                                                   self._usage, self._custom, prefer=hint)
-        self._migration = migrate_workhome(lambda: [p["path"] for p in list_projects(self._extra)] + [f for f in plat_outside_projects() if os.path.isdir(f)])
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -9939,7 +9896,7 @@ class MaudeApp(App):
         st = load_settings()
         if st.get("workhome_notice") == 1 or not split_on(self._usage):  # shown when split is first on
             return
-        self.push_screen(NoticeScreen(workhome_notice_text(self._migration or st.get("workhome_migration"))))
+        self.push_screen(NoticeScreen(WORKHOME_NOTICE))
         st = dict(st)
         st["workhome_notice"] = 1
         save_settings(st)
@@ -10075,13 +10032,14 @@ class MaudeApp(App):
 
     def _fill_table(self, table: DataTable) -> None:
         table.clear(columns=True)
-        table.add_columns("  Project", "Last modified", "Features")
+        self._feat_col = table.add_columns("  Project", "Last modified", "Features")[2]
         now = time.time()
         projs = list_projects(self._extra)
         self._shown = {str(p["path"]): p["mtime"] for p in projs}
         tags = load_projects()
         split = split_on(self._usage)
-        feat = lambda q: feature_cell(features(q["github"], q["outside"]), tags.get(_project_key(q["path"]), {}).get("tag"), split)
+        self._feats = {str(p["path"]): features(p["github"], p["outside"]) for p in projs}
+        feat = lambda q: feature_cell(self._feats[str(q["path"])], tags.get(_project_key(q["path"]), {}).get("tag"), split)
         # Windows: one rule row between the no-sandbox and the share group.
         sep_at = next((i for i in range(1, len(projs))
                        if projs[i - 1]["outside"] and not projs[i]["outside"]), None)
@@ -10104,13 +10062,20 @@ class MaudeApp(App):
             else:                      # older — use dim+italic so text stays readable
                 name_style  = "dim #a09090"
                 time_style  = "italic #888080"
-            feats = feat(proj)
             table.add_row(
                 Text(f"  {proj['label']}", style=name_style),
                 Text(proj["modified"],    style=time_style),
-                Text(feats or "·", style="#c0a060" if "Untagged" in feats else "#72c09a" if feats else "#504040"),
+                _feature_text(feat(proj)),
                 key=str(proj["path"]),
             )
+
+    def _show_tags(self) -> None:
+        """Redraw only the Features cells: a tag change must not change a date or the row order."""
+        table = self.query_one("#projects-table", DataTable)
+        tags, split = load_projects(), split_on(self._usage)
+        for key, feats in self._feats.items():
+            cell = feature_cell(feats, tags.get(_project_key(key), {}).get("tag"), split)
+            table.update_cell(key, self._feat_col, _feature_text(cell), update_width=True)
 
     def _selected_project(self) -> Path | None:
         table = self.query_one("#projects-table", DataTable)
@@ -10162,8 +10127,7 @@ class MaudeApp(App):
         elif choice == "unflag":
             if not clear_project_tag(path):
                 self.notify("Could not save the change.", severity="error")
-            self._refresh_table()
-            self._select_project(path)
+            self._show_tags()
             self._apply_project(str(path))
         elif choice == "rename":
             self.push_screen(RenameProjectScreen(path), lambda n: self._on_rename(path, n))
@@ -10221,7 +10185,7 @@ class MaudeApp(App):
         save_project(path, tag=tag)
         if not SHARE_TAGS_OK:
             self.notify("The tag is saved here, but not in the shared .maude/tags.json (could not write it).", severity="warning")
-        self._refresh_table()
+        self._show_tags()
         self._select_project(path)
         self._apply_project(str(path), notify_snap=True)
         self._save_snapped(path)
@@ -10608,14 +10572,10 @@ class MaudeApp(App):
         self._usage = load_usage(self._settings)
         self._custom = load_custom(self._settings)
         path = self._selected_project()
-        if not was_split and split_on(self._usage):  # tags for the projects that have none, now, so Open never asks
-            self._migration = migrate_workhome(lambda: [p["path"] for p in list_projects(self._extra)] + [f for f in plat_outside_projects() if os.path.isdir(f)])
+        if not was_split and split_on(self._usage):
             self.call_after_refresh(self._maybe_notice)
-            self._settings = load_settings()  # the migration may have raised ticks: never snap against the old ones
-            self._usage = load_usage(self._settings)
-        if path and was_split != split_on(self._usage):  # the Features column shows or hides Home/Untagged
-            self._refresh_table()
-            self._select_project(path)
+        if was_split != split_on(self._usage):  # the Features column shows or hides Home/Untagged
+            self._show_tags()
         if path:
             self._apply_project(str(path), notify_snap=True)
             self._save_snapped(path)
@@ -10741,8 +10701,7 @@ class MaudeApp(App):
             cur = (a, p)
         save_project(path, tag=tag, agent=a, provider=p,
                      model=resolve_model(a, self._model if a == cur[0] else recall_model(a), cfg=self._cfg, provider=p, custom_model=self._custom.get("model", "")))
-        self._refresh_table()
-        self._select_project(path)
+        self._show_tags()
         self._apply_project(str(path))
         if (a, p) != cur:
             self.notify("That choice is not allowed for %s. Check the agent and provider and press Open."
@@ -10944,7 +10903,6 @@ def headless_open(args: list[str]) -> int:
     migrate_default_mode()
     folder = Path(os.path.realpath(path))
     seed_share(load_settings())
-    migrate_workhome(lambda: [p["path"] for p in list_projects()] + [f for f in plat_outside_projects() if os.path.isdir(f)])
     rec = load_projects().get(_project_key(folder), {})
     usage, custom = load_usage(), load_custom()
     split = split_on(usage)
