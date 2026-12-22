@@ -1788,9 +1788,11 @@ def _read_dates() -> dict:
 
 def save_dates(found: dict, drop: tuple = (), prune: bool = False) -> None:
     """Merge `found` into DATES_FILE (another Maude window's entries stay). prune drops folders that are gone."""
+    # before the lock: isdir on an offline network folder is slow, and the UI thread takes the lock too
+    gone = {k for k in _read_dates() if not os.path.isdir(k)} if prune else ()
     with _DATES_LOCK:
         old = _read_dates()
-        data = {k: v for k, v in {**old, **found}.items() if k not in drop and (not prune or os.path.isdir(k))}
+        data = {k: v for k, v in {**old, **found}.items() if k not in drop and k not in gone}
         if data != old:
             try:
                 maude_dir()
@@ -1836,7 +1838,7 @@ def list_projects(extra: tuple = ()) -> list[dict]:
                 mtime = p.stat().st_mtime
             except OSError:
                 mtime = 0.0
-            mtime = max(mtime, _MTIMES.get(str(p), 0.0))
+            mtime = max(min(mtime, time.time()), _MTIMES.get(str(p), 0.0))  # a date in the future counts as now
             modified = (datetime.fromtimestamp(mtime).strftime("%b %d, %Y")
                         if mtime else "unknown")
             origin = git_remote_origin_url(p)
@@ -2334,7 +2336,7 @@ def validate_models_bytes(data: bytes) -> bool:
 def _read_json(path: Path):
     try:
         return json.loads(_decode_state(path.read_bytes()))
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return None
 
 
@@ -9983,7 +9985,7 @@ class MaudeApp(App):
         """Find the real "Last modified" dates in the background (at start and after an agent): `first` (the project
         just worked in), then newest first. Each result is saved at once, so quitting early keeps it. A daemon
         thread that never touches the app, so quitting and a suspended app need no care."""
-        self.on_unmount()  # ends an older walk
+        self._stop_walk()  # an older one; not on_unmount(), which also ends the Web UI
         self._walk_stop = stop = threading.Event()
         shown = dict(self._shown)
         order = sorted(shown, key=lambda p: (p == first, shown[p]), reverse=True)
@@ -10008,9 +10010,12 @@ class MaudeApp(App):
                 self._dates_dirty = True
         threading.Thread(target=walk, daemon=True).start()
 
-    def on_unmount(self) -> None:
+    def _stop_walk(self) -> None:
         if (stop := getattr(self, "_walk_stop", None)) is not None:
             stop.set()
+
+    def on_unmount(self) -> None:
+        self._stop_walk()
         # Every exit (Quit, Command Line, Reload) ends the Web UI this TUI started. Only its own process group:
         # the port may belong to `maude web` or to another TUI by now.
         proc = getattr(self, "_kanna_proc", None)

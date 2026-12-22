@@ -1280,6 +1280,8 @@ try:
                 async with maude.MaudeApp().run_test(size=(140, 45)) as pilot:
                     await wait_table(pilot)
                     pilot.app._kanna_proc = proc
+                    pilot.app._walk_dates()  # runs after every agent: must not end the Web UI
+                    assert not stopped, "the date walk stopped the Web UI"
                     if leave == "q":
                         await pilot.press("q")
                     else:
