@@ -95,6 +95,11 @@ param(
     [string]$Release             = "main"
 )
 
+if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+    Write-Host "STOP: -InstallDir is empty. Nothing was changed." -ForegroundColor Red
+    exit 1
+}
+
 # ── Ubuntu version: default 26.04 (Resolute Raccoon), -Noble for 24.04 ──
 if ($Noble) {
     $ubuntuVersion  = "24.04"
@@ -1101,7 +1106,7 @@ Remove-ItemProperty -Path HKCU:\Software\Maude -Name Share -ErrorAction Silently
 # Push host folder path so root-bootstrap.sh can configure the fstab mount.
 # base64: a piped text with a non-ASCII user name would be damaged by the PowerShell 5.1 code page.
 # -i drops the CR that PowerShell adds to the pipe.
-[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($HostFolder)) | wsl -d $DistroName -u root -- bash -c "base64 -di > /tmp/maude-hostfolder"
+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$HostFolder`n")) | wsl -d $DistroName -u root -- bash -c "base64 -di > /tmp/maude-hostfolder"
 [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($BackupFolder)) | wsl -d $DistroName -u root -- bash -c "cat > /tmp/maude-backupfolder.b64"
 
 wsl -d $DistroName -u root -- bash /tmp/root-bootstrap.sh $DefaultUser
@@ -1240,9 +1245,13 @@ if ($wtJson) {
 
     $wtText = $wtJson | ConvertTo-Json -Depth 100
     if ($wtText) {
-        Copy-Item -LiteralPath $wtSettingsPath -Destination "$wtSettingsPath.bak" -Force -ErrorAction Stop
-        $wtText | Set-Content -LiteralPath $wtSettingsPath -Encoding UTF8
-        Write-Host "Windows Terminal profile created for $DistroName." -ForegroundColor Gray
+        try {
+            Copy-Item -LiteralPath $wtSettingsPath -Destination "$wtSettingsPath.bak" -Force -ErrorAction Stop
+            $wtText | Set-Content -LiteralPath $wtSettingsPath -Encoding UTF8
+            Write-Host "Windows Terminal profile created for $DistroName." -ForegroundColor Gray
+        } catch {
+            Write-Host "WARNING: could not change ${wtSettingsPath}: $_" -ForegroundColor Yellow
+        }
     }
 }
 

@@ -176,7 +176,7 @@ assert_contains "teardown: no backup asks before the remove, unless -SkipBackup"
 assert_eq "teardown: one question for a missing backup" "1" "$(grep -c 'Read-YesNo \$question' <<< "$td")"
 assert_contains "teardown: the install folder is normalized before the guards" '$InstallDir = Get-NormalPath $InstallDir' "$td"
 assert_contains "teardown: the Data guard compares with a trailing backslash" '$installSlash = "$InstallDir\"' "$td"
-assert_contains "setup pipes the host folder as base64" 'GetBytes($HostFolder)) | wsl' "$(cat "$L/setup-wsl-maude.ps1")"
+assert_contains "setup pipes the host folder as base64" 'GetBytes("$HostFolder`n")) | wsl' "$(cat "$L/setup-wsl-maude.ps1")"
 assert_contains "setup checks that the share is mounted" 'mountpoint -q /home/$DefaultUser/Maude' "$(cat "$L/setup-wsl-maude.ps1")"
 for f in setup-wsl-maude.ps1 teardown-wsl-maude.ps1; do
     assert_eq "$f: an unreadable Terminal file is not written, a readable one is copied first" "1:1:1" "$(grep -c "PSObject.Properties\['list'\]" "$L/$f"):$(grep -c 'Destination "\$wtSettingsPath.bak"' "$L/$f"):$(grep -c 'ConvertTo-Json -Depth 100$\|ConvertTo-Json -Depth 100.$' "$L/$f")"

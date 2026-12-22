@@ -59,6 +59,12 @@ param(
 # for the same reason — it's the parent of Data\.
 $DataFolder = Join-Path $env:LOCALAPPDATA "Maude\Data"
 
+# An empty value would normalize to the current folder.
+if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+    Write-Host "STOP: -InstallDir is empty. Nothing was changed." -ForegroundColor Red
+    exit 1
+}
+
 # Normalize once (C:/..., \..\, relative paths), so that the guards and the delete see the same path.
 function Get-NormalPath([string]$path) {
     $p = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(($path -replace '^\\\\\?\\', ''))
@@ -377,12 +383,18 @@ $usedBy = @(Get-DistrosIn $InstallDir)
 # Both paths end in a backslash, so that Maude2 is not taken as inside Maude.
 $installSlash = "$InstallDir\"
 $dataSlash = "$DataFolder\"
+# Independent of the spelling (short name, junction): no link, and no Data or Home with content inside.
+$item = Get-Item -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue
+$unsafe = $item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+    (@('Data', 'Home') | Where-Object { Get-ChildItem -LiteralPath (Join-Path $InstallDir $_) -Force -ErrorAction SilentlyContinue | Select-Object -First 1 }))
 if ($InstallDir -ieq $LocalRoot) {
     Write-Host "REFUSING to remove $InstallDir — this is the parent of Data\ and would delete user files." -ForegroundColor Red
     Write-Host "  (the safe install dir is $env:LOCALAPPDATA\Maude\OS)" -ForegroundColor Yellow
 } elseif ($installSlash.StartsWith($dataSlash, [StringComparison]::OrdinalIgnoreCase) -or
           ((Test-Path -LiteralPath $DataFolder) -and $dataSlash.StartsWith($installSlash, [StringComparison]::OrdinalIgnoreCase))) {
     Write-Host "REFUSING to remove $InstallDir — it contains or is inside the Data\ folder with user files." -ForegroundColor Red
+} elseif ($unsafe) {
+    Write-Host "REFUSING to remove $InstallDir — it is a link, or it holds a Data or Home folder with content." -ForegroundColor Red
 } elseif ($isElevated -and -not $wasRegistered) {
     # An elevated shell can belong to another account, which does not see the user's distro.
     Write-Host "Keeping ${InstallDir}: '$DistroName' is not registered for '$env:USERNAME'. Run teardown without elevation to remove it." -ForegroundColor Yellow
@@ -473,17 +485,24 @@ if ($Admin) {
     # Only this runs elevated. The paths of THIS user are written into the command, single-quoted.
     $cmd = ($exclusionPaths | ForEach-Object {
         $q = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_)
-        "try { Remove-MpPreference -ExclusionPath '$q' -ErrorAction Stop } catch { }"
+        "try { Remove-MpPreference -ExclusionPath '$q' -ErrorAction Stop } catch { `$rc = 1 }"
     }) -join '; '
+    $cmd = "`$rc = 0; $cmd"
     try {
         if ($isElevated) {
-            & ([scriptblock]::Create($cmd))
+            $rc = & ([scriptblock]::Create("$cmd; `$rc"))
         } else {
-            Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -Command `"$cmd`"" -Wait -ErrorAction Stop
+            $p = Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"$cmd; exit `$rc`"" -Wait -PassThru -ErrorAction Stop
+            $rc = $p.ExitCode
         }
-        Write-Host "  Removed the exclusions for: $($exclusionPaths -join ', ')" -ForegroundColor Gray
     } catch {
-        Write-Host "WARNING: elevation failed, the Defender exclusion is still there." -ForegroundColor Yellow
+        Write-Host "ERROR: elevation failed: $_" -ForegroundColor Red
+        $rc = 1
+    }
+    if ($rc -eq 0) {
+        Write-Host "  Removed the exclusions for: $($exclusionPaths -join ', ')" -ForegroundColor Gray
+    } else {
+        Write-Host "WARNING: not all Defender exclusions were removed (code $rc)." -ForegroundColor Yellow
     }
 } else {
     # Inform the user that the Defender exclusion is still present (it's
