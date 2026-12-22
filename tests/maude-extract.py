@@ -20,7 +20,7 @@ import urllib.request
 from pathlib import Path
 
 WANT = {
-    "KIRO_MIN_VERSION", "kiro_version", "kiro_min_check",
+    "content_mtime", "KIRO_MIN_VERSION", "kiro_version", "kiro_min_check",
     "MODEL_AUTO", "DEFAULT_MODEL", "STATE_DIR", "MODEL_FILE", "OLD_MODEL_FILE", "AGENTS", "AI_TOOLS", "AGENT_DISPLAY", "agent_display", "DEFAULT_TOOL",
     "TOOL_FILE", "OLD_TOOL_FILE", "AGENT_MODELS_FILE", "NATIVE_APPROVED_AGENTS", "FALLBACK_AGENT", "SETTINGS_FILE",
     "SETTINGS_DEFAULTS", "EFFORTS", "DEFAULT_EFFORT", "EFFORT_LABELS", "EFFORT_AGENTS", "RESUME_FALLBACK_AGENTS",

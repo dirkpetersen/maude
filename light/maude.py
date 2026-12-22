@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -1690,11 +1691,48 @@ def _outside_share(folder: str, share: str) -> bool:
     return not (f == s or f.startswith(s.rstrip(os.sep) + os.sep))
 
 
+_MTIMES: dict[str, float] = {}  # path -> last content_mtime(), filled by MaudeApp's walker thread
+_WALK_LOCK = threading.Lock()   # one walk at a time
+
+
+def content_mtime(folder, stopped=lambda: False) -> float:
+    """Newest mtime of the folder, its direct children and every subdirectory. .git is ignored, dependency
+    folders are not entered, links and junctions are not followed. 0.0 if the folder is unreadable.
+    Slow on drvfs: never call it on the UI thread. A true stopped() ends the walk early."""
+    isjunction = getattr(os.path, "isjunction", lambda p: False)  # Python 3.12+
+    try:
+        newest = os.stat(folder).st_mtime
+        todo = [(os.fspath(folder), list(os.scandir(folder)))]
+    except OSError:
+        return 0.0
+    top = todo[0][0]
+    while todo and not stopped():
+        parent, entries = todo.pop()
+        for e in entries:
+            if e.name == ".git":
+                continue
+            try:
+                is_dir = e.is_dir(follow_symlinks=False)
+                if not is_dir and parent != top:
+                    continue
+                # lstat for folders: NTFS keeps a stale folder time in the parent's listing
+                st = os.lstat(e.path) if is_dir else e.stat(follow_symlinks=False)
+                newest = max(newest, st.st_mtime)
+                if is_dir and e.name not in ("node_modules", ".venv", "venv", "__pycache__") and not isjunction(e.path):
+                    with os.scandir(e.path) as it:
+                        todo.append((e.path, list(it)))
+            except OSError:
+                pass
+    return newest
+
+
 def list_projects(extra: tuple = ()) -> list[dict]:
     """Return projects sorted by last-modified time, newest first.
 
     Windows: outside-sandbox projects (registry) first, then share projects, each group sorted
-    by the newest mtime of the folder content. Missing registry folders are hidden."""
+    by mtime. Missing registry folders are hidden.
+
+    Never walks a project: the date is the last content_mtime() the walker found, or the folder's own mtime."""
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     projects = []
     dirs = [(p, False) for p in PROJECTS_DIR.iterdir()]
@@ -1712,9 +1750,10 @@ def list_projects(extra: tuple = ()) -> list[dict]:
     for p, outside in dirs:
         if p.is_dir() and (outside or not p.name.startswith(".")):
             try:
-                mtime = mx.content_mtime(str(p)) if IS_WIN else p.stat().st_mtime
+                mtime = p.stat().st_mtime
             except OSError:
                 mtime = 0.0
+            mtime = max(mtime, _MTIMES.get(str(p), 0.0))
             modified = (datetime.fromtimestamp(mtime).strftime("%b %d, %Y")
                         if mtime else "unknown")
             origin = git_remote_origin_url(p)
@@ -9596,6 +9635,7 @@ class MaudeApp(App):
 
     def on_mount(self) -> None:
         self._kanna_proc: subprocess.Popen | None = None
+        self._dates_dirty = False
         migrate_parked_clauderc()  # before the first clauderc read; once in effect
         finish_claude_swap()
         migrate_default_mode()  # sandbox only, once
@@ -9610,6 +9650,8 @@ class MaudeApp(App):
         self._fill_providers()  # hides the providers this agent cannot use, greys out the ones Home/Work forbid
         start_models_refresh(lambda: self.call_from_thread(self._reload_models))  # daily list refresh, on a thread
         self._refresh_table()
+        self._walk_dates()
+        self.set_interval(1.0, self._show_walked_dates)
         if self._select and (IS_WIN or IS_MAC):
             self._bar_on = True
             warn.display = True
@@ -9724,11 +9766,42 @@ class MaudeApp(App):
                 self._apply_project(key)  # now, not as a queued event: a caller may already have moved the cursor on
         self._last_row = table.cursor_row
 
+    def _walk_dates(self) -> None:
+        """Find the real "Last modified" dates in the background (at start and after an agent). A daemon
+        thread that never touches the app, so quitting and a suspended app need no care."""
+        self.on_unmount()  # ends an older walk
+        self._walk_stop = stop = threading.Event()
+        shown = dict(self._shown)
+
+        def walk() -> None:
+            changed = False
+            with _WALK_LOCK:
+                for path, old in shown.items():
+                    new = content_mtime(path, stop.is_set)
+                    if stop.is_set():
+                        return
+                    if new:
+                        _MTIMES[path] = new
+                        changed = changed or new != old
+            if changed:  # once, at the end: the rows move only one time under the user's mouse
+                self._dates_dirty = True
+        threading.Thread(target=walk, daemon=True).start()
+
+    def on_unmount(self) -> None:
+        if (stop := getattr(self, "_walk_stop", None)) is not None:
+            stop.set()
+
+    def _show_walked_dates(self) -> None:
+        if self._dates_dirty and len(self.screen_stack) == 1:  # not under a dialog
+            self._dates_dirty = False
+            self._refresh_table()
+
     def _fill_table(self, table: DataTable) -> None:
         table.clear(columns=True)
         table.add_columns("  Project", "Last modified", "Features")
         now = time.time()
         projs = list_projects(self._extra)
+        self._shown = {str(p["path"]): p["mtime"] for p in projs}
         tags = load_projects()
         split = split_on(self._usage)
         feat = lambda q: feature_cell(features(q["github"], q["outside"]), tags.get(_project_key(q["path"]), {}).get("tag"), split)
@@ -10459,6 +10532,7 @@ class MaudeApp(App):
                 pass
         self._refresh_table()
         self._select_project(path)
+        self._walk_dates()
 
     def _register_selected(self, path: Path) -> None:
         """Windows: the folder the app was started on (select=) is written to the registry only when

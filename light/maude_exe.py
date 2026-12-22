@@ -1159,20 +1159,6 @@ def remove_project(folder: str) -> None:
         pass  # other OSError (e.g. access denied) goes to the caller
 
 
-def content_mtime(folder: str) -> float:
-    """Newest mtime of the folder and its direct children (no tree walk; .git is skipped). 0.0 if unreadable."""
-    try:
-        m = os.stat(folder).st_mtime
-        with os.scandir(folder) as it:
-            for e in it:
-                if e.name != ".git":
-                    with contextlib.suppress(OSError):
-                        m = max(m, e.stat().st_mtime)
-        return m
-    except OSError:
-        return 0.0
-
-
 def merge_projects(outside: list[dict], share: list[dict]) -> list[dict]:
     """Outside-sandbox projects first, then share projects; each group newest "mtime" first.
     Labels get "name (parent)" when a basename occurs twice. Dicts need "path" (str-like) and "mtime"."""

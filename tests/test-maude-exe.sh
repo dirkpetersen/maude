@@ -147,9 +147,18 @@ assert_eq "features none" "''" "$(py "repr(m.features(False, False))")"
 assert_eq "features github" GitHub "$(py "m.features(True, False)")"
 assert_eq "features both" "GitHub, No Sandbox" "$(py "m.features(True, True)")"
 assert_eq "merge order+labels" "b:True a (X):True s:False a (Projects):False" "$(py "' '.join(d['label'] + ':' + str(d['outside']) for d in m.merge_projects([{'path': r'C:\\X\\a', 'mtime': 1}, {'path': r'C:\\Y\\b', 'mtime': 9}], [{'path': r'C:\\P\\Projects\\a', 'mtime': 1}, {'path': r'C:\\P\\Projects\\s', 'mtime': 5}]))")"
-td=$(mktemp -d); mkdir -p "$td/p/.git" "$td/p/sub"; touch -d '@978307200' "$td/p"; touch -d '@1700000000' "$td/p/.git"; touch -d '@1577836800' "$td/p/sub"
-assert_eq "content mtime ignores .git, sees children" 1577836800.0 "$(py "m.content_mtime(r'$td/p')")"
-assert_eq "content mtime missing" 0.0 "$(py "m.content_mtime(r'$td/none')")"
+td=$(mktemp -d); p="$td/p"
+mkdir -p "$p/.git" "$p/a/b/c" "$p/node_modules/x" "$p/a/.venv/x" "$p/a/venv/x" "$p/a/__pycache__/x" "$td/out/o"
+ln -s "$td/out" "$p/a/link"; ln -s "$td/out" "$p/toplink"
+find "$td" -exec touch -h -d '@978307200' {} +
+cm() { python3 -I "${SCRIPT_DIR}/maude-extract.py" "${SCRIPT_DIR}/../light/maude.py" "content_mtime(r'$1')"; }
+touch -d '@1700000000' "$p/.git" "$p/node_modules/x" "$p/a/.venv/x" "$p/a/venv/x" "$p/a/__pycache__/x" "$td/out" "$td/out/o"
+assert_eq "content mtime ignores .git, skipped dirs, links" 978307200.0 "$(cm "$p")"
+touch -d '@1577836800' "$p/a/b/c"
+assert_eq "content mtime sees a deep folder" 1577836800.0 "$(cm "$p")"
+touch "$p/a/b/c/new"
+assert_eq "content mtime: a new deep file moves the date" True "$(python3 -c "print($(cm "$p") > 1700000000)")"
+assert_eq "content mtime missing" 0.0 "$(cm "$td/none")"
 rm -rf "$td"
 # Linux: Features header, no Windows caption
 if python3 -I -c "import textual" 2>/dev/null; then

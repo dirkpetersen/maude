@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 
@@ -2014,6 +2015,47 @@ try:
     asyncio.run(check_split_on_migrates())
     maude.save_settings(dict(MARK))
     maude.forget_project(Path(maude.PROJECTS_DIR) / "splitoff")
+    # "Last modified": list_projects never walks; the walker thread updates dates and order; quitting does not wait
+    import maude
+    walk, old, new = maude.content_mtime, share / "Projects" / "walk-old", share / "Projects" / "walk-new"
+    (old / "a" / "b").mkdir(parents=True)
+    new.mkdir()
+    for p, t in ((old / "a" / "b", 3e9), (old / "a", 1000), (old, 1000), (new, 2e9)):
+        os.utime(p, (t, t))
+    maude._MTIMES.clear()
+
+    def boom(*a):
+        raise AssertionError("list_projects walked")
+    maude.content_mtime = boom
+    names = [p["name"] for p in maude.list_projects()]
+    assert names.index("walk-new") < names.index("walk-old"), names
+
+    async def check_walk():
+        go = threading.Event()
+        maude.content_mtime = lambda p, stopped=None: go.wait(10) and walk(p)
+        app = maude.MaudeApp()
+        async with app.run_test(size=(140, 40)) as pilot:
+            table = await wait_table(pilot, 3)
+            row = lambda p: table.get_row_index(str(p))
+            assert row(new) < row(old)
+            table.move_cursor(row=row(new))
+            await pilot.pause()
+            picks = (app._tool, app._provider, app._model)
+            go.set()
+            assert await wait_until(pilot, lambda: row(old) < row(new)), "date not updated"
+            assert app._selected_project() == new, app._selected_project()
+            assert (app._tool, app._provider, app._model) == picks
+    asyncio.run(check_walk())
+
+    async def check_quit():
+        maude._MTIMES.clear()
+        maude.content_mtime = lambda p, stopped=None: time.sleep(30)
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            await wait_table(pilot)
+    began = time.monotonic()
+    asyncio.run(check_quit())
+    assert time.monotonic() - began < 15, "quitting waited for the date walk"
+    maude.content_mtime = walk
     print("win_tui_smoke ok")
 finally:
     os.chdir(LIGHT)
