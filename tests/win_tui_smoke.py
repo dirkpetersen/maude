@@ -2126,7 +2126,7 @@ try:
     walk, old, new = maude.content_mtime, share / "Projects" / "walk-old", share / "Projects" / "walk-new"
     (old / "a" / "b").mkdir(parents=True)
     new.mkdir()
-    for p, t in ((old / "a" / "b", 3e9), (old / "a", 1000), (old, 1000), (new, 2e9)):
+    for p, t in ((old / "a" / "b", 1.6e9), (old / "a", 1000), (old, 1000), (new, 1.2e9)):
         os.utime(p, (t, t))
     maude._MTIMES.clear()
 
@@ -2161,6 +2161,52 @@ try:
     began = time.monotonic()
     asyncio.run(check_quit())
     assert time.monotonic() - began < 15, "quitting waited for the date walk"
+
+    # the dates are saved (~/.maude/project-dates.json): per project, shown after a restart, garbage ignored
+    maude.DATES_FILE.write_text("{broken")
+    assert maude._read_dates() == {}
+    maude.DATES_FILE.write_text(json.dumps({"a": "x", "b": True, "c": -1, "d": float("nan"), "e": float("inf"), "f": 9e18}))
+    assert list(maude._read_dates()) == ["f"] and maude._read_dates()["f"] <= time.time()
+    maude.DATES_FILE.write_text(json.dumps({"/gone": 5}))
+    for p, t in ((old / "a" / "b", 1.5e9), (old / "a", 1000), (old, 1000), (new, 1.4e9)):
+        os.utime(p, (t, t))
+
+    async def check_persist():
+        stuck, walked = threading.Event(), []
+
+        def one(p, stopped=None):  # the walk hangs on the second project
+            walked.append(p)
+            if len(walked) > 1:
+                stuck.wait(10)
+            return walk(p)
+        maude._MTIMES.clear()
+        maude.content_mtime = one
+        maude._WALK_LOCK = threading.Lock()  # check_quit left a walker asleep that holds the old one
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            await wait_table(pilot, 3)
+            assert await wait_until(pilot, lambda: len(walked) > 1), walked
+        stuck.set()
+        assert walked[0] in maude._read_dates(), "a finished project was not saved on an early quit"
+
+        maude._MTIMES.clear()
+        maude.content_mtime = walk
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            await wait_table(pilot, 3)
+            assert await wait_until(pilot, lambda: {str(old), str(new)} <= set(maude._read_dates()) and "/gone" not in maude._read_dates())
+
+        maude._MTIMES.clear()  # restart with a walk that never answers: the first table has the saved date
+        maude.content_mtime = lambda p, stopped=None: 0.0
+        async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
+            table = await wait_table(pilot, 3)
+            assert table.get_row_index(str(old)) < table.get_row_index(str(new))
+    asyncio.run(check_persist())
+    renamed = old.with_name("walk-renamed")
+    kept = maude._read_dates()[str(old)]
+    old.rename(renamed)
+    maude.move_date(old, renamed)
+    assert maude._read_dates()[str(renamed)] == kept and str(old) not in maude._read_dates()
+    maude.forget_project(renamed)
+    assert str(renamed) not in maude._read_dates()
     maude.content_mtime = walk
     print("win_tui_smoke ok")
 finally:

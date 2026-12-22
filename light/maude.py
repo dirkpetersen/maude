@@ -1741,7 +1741,9 @@ def _outside_share(folder: str, share: str) -> bool:
     return not (f == s or f.startswith(s.rstrip(os.sep) + os.sep))
 
 
-_MTIMES: dict[str, float] = {}  # path -> last content_mtime(), filled by MaudeApp's walker thread
+_MTIMES = {}  # path -> last content_mtime(), loaded from DATES_FILE and filled by MaudeApp's walker thread
+DATES_FILE = STATE_DIR / "project-dates.json"  # {path: mtime}: a cache, so a restart shows the found dates
+_DATES_LOCK = threading.Lock()
 _WALK_LOCK = threading.Lock()   # one walk at a time
 
 
@@ -1774,6 +1776,36 @@ def content_mtime(folder, stopped=lambda: False) -> float:
             except OSError:
                 pass
     return newest
+
+
+def _read_dates() -> dict:
+    """The usable entries of DATES_FILE; a date in the future is capped at now."""
+    data, now = _read_json(DATES_FILE), time.time()
+    if not isinstance(data, dict):
+        return {}
+    return {k: min(v, now) for k, v in data.items() if type(v) in (int, float) and 0 < v < float("inf")}
+
+
+def save_dates(found: dict, drop: tuple = (), prune: bool = False) -> None:
+    """Merge `found` into DATES_FILE (another Maude window's entries stay). prune drops folders that are gone."""
+    with _DATES_LOCK:
+        old = _read_dates()
+        data = {k: v for k, v in {**old, **found}.items() if k not in drop and (not prune or os.path.isdir(k))}
+        if data != old:
+            try:
+                maude_dir()
+                _write_private(DATES_FILE, json.dumps(data).encode())
+            except OSError:
+                pass
+
+
+def move_date(old, new=None) -> None:
+    """Carry the date of a renamed folder to `new`; without `new` (deleted) just drop it."""
+    old = str(old)
+    t = _MTIMES.pop(old, None) or _read_dates().get(old)
+    found = {str(new): t} if new and t else {}
+    _MTIMES.update(found)
+    save_dates(found, drop=(old,))
 
 
 def list_projects(extra: tuple = ()) -> list[dict]:
@@ -2804,7 +2836,8 @@ def save_project(path, **fields) -> bool:
 
 
 def forget_project(path) -> bool:
-    """Drop the record of the folder `path` (no record: nothing to do)."""
+    """Drop the record of the folder `path` (no record: nothing to do) and its date."""
+    move_date(path)
     projects = load_projects()
     if projects.pop(_project_key(path), None) is None:
         return True
@@ -2995,6 +3028,7 @@ def rename_project(path, raw_name: str, projects_dir=None) -> tuple:
                       "in that folder, a running agent). Close it and try again." % e)
     except OSError as e:
         return None, "Could not rename: %s" % e
+    move_date(path, new)
     notes = []
     if IS_WIN and HAS_SANDBOX:  # sandbox-side history of the same folder: inside the sandbox, whether ~/.claude is a link or local
         w = wsl_move_history(re.sub(r"[^A-Za-z0-9]", "-", path.name), re.sub(r"[^A-Za-z0-9]", "-", name))
@@ -9827,6 +9861,7 @@ class MaudeApp(App):
         self._fill_models()  # hides the unused buttons of the Model pool
         self._fill_providers()  # hides the providers this agent cannot use, greys out the ones Home/Work forbid
         start_models_refresh(lambda: self.call_from_thread(self._reload_models))  # daily list refresh, on a thread
+        _MTIMES.update(_read_dates())
         self._refresh_table()
         self._walk_dates()
         self.set_interval(1.0, self._show_walked_dates)
@@ -9944,24 +9979,32 @@ class MaudeApp(App):
                 self._apply_project(key)  # now, not as a queued event: a caller may already have moved the cursor on
         self._last_row = table.cursor_row
 
-    def _walk_dates(self) -> None:
-        """Find the real "Last modified" dates in the background (at start and after an agent). A daemon
+    def _walk_dates(self, first: str | None = None) -> None:
+        """Find the real "Last modified" dates in the background (at start and after an agent): `first` (the project
+        just worked in), then newest first. Each result is saved at once, so quitting early keeps it. A daemon
         thread that never touches the app, so quitting and a suspended app need no care."""
         self.on_unmount()  # ends an older walk
         self._walk_stop = stop = threading.Event()
         shown = dict(self._shown)
+        order = sorted(shown, key=lambda p: (p == first, shown[p]), reverse=True)
 
         def walk() -> None:
-            changed = False
+            changed, shown_at = False, time.monotonic()
             with _WALK_LOCK:
-                for path, old in shown.items():
+                for path in order:
                     new = content_mtime(path, stop.is_set)
                     if stop.is_set():
                         return
                     if new:
+                        new = min(new, time.time())  # a file dated in the future must not stick
                         _MTIMES[path] = new
-                        changed = changed or new != old
-            if changed:  # once, at the end: the rows move only one time under the user's mouse
+                        save_dates({path: new})
+                        changed = changed or new != shown[path]
+                    # rows move under the user's mouse: at most every 5 s, at the end, and for `first`
+                    if changed and (path == first or time.monotonic() - shown_at >= 5):
+                        self._dates_dirty, changed, shown_at = True, False, time.monotonic()
+                save_dates({}, prune=True)
+            if changed:
                 self._dates_dirty = True
         threading.Thread(target=walk, daemon=True).start()
 
@@ -10092,6 +10135,7 @@ class MaudeApp(App):
             self._picked = new  # the pick moves with the folder
         self._select_project(new)
         self._apply_project(str(new))
+        self._walk_dates(first=str(new))  # the running walk still has the old path
 
     def _is_outside(self, path: Path) -> bool:
         return (IS_WIN or IS_MAC) and path.parent != PROJECTS_DIR
@@ -10715,7 +10759,7 @@ class MaudeApp(App):
                 pass
         self._refresh_table()
         self._select_project(path)
-        self._walk_dates()
+        self._walk_dates(first=str(path))
 
     def _register_selected(self, path: Path) -> None:
         """Windows: the folder the app was started on (select=) is written to the registry only when
