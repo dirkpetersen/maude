@@ -1552,14 +1552,18 @@ def parse_git_origin_url(text: str) -> str | None:
 def _win_local(path: Path, root: Path, depth: int = 0) -> bool:
     """Windows: False if opening `path` could reach a network share or a device (which sends the user's login hash
     there): a drive or \\\\server root other than that of `root`, directly or through a symlink. Only lstat/readlink,
-    from the top down, so nothing is followed before it is checked."""
+    from the top down, so nothing is followed before it is checked. `root` and its parents are not looked at (the
+    share may sit behind a junction, a link or OneDrive; the sandbox cannot write there)."""
     def drive(s):
         return ntpath.splitdrive(s)[0].lower()
     full = os.path.normpath(str(path))
     if drive(full) != drive(str(root)):
         return False
     p = Path(full)
+    top = Path(os.path.normpath(str(root)))
     for part in [*reversed(p.parents), p]:
+        if part == top or part in top.parents:
+            continue
         try:
             st = os.lstat(part)
         except (FileNotFoundError, NotADirectoryError):
@@ -1781,7 +1785,8 @@ def list_projects(extra: tuple = ()) -> list[dict]:
     Never walks a project: the date is the last content_mtime() the walker found, or the folder's own mtime."""
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     projects = []
-    dirs = [(p, False) for p in PROJECTS_DIR.iterdir()]
+    # Windows: an entry that is a link to a network path is dropped before anything (is_dir, realpath) follows it
+    dirs = [(p, False) for p in PROJECTS_DIR.iterdir() if not IS_WIN or _win_local(p, PROJECTS_DIR)]
     if IS_WIN or IS_MAC:
         # A registry entry must not duplicate a share row: compare fully resolved paths
         # (realpath expands 8.3 short names and drops trailing separators).
@@ -5746,41 +5751,35 @@ def _strip_sentinel_block(text: str) -> str:
 
 
 def _strip_legacy_keychain_block(text: str) -> str:
-    """Remove the older unmarked block.
-
-    The legacy block looked like:
-        # Maude: ssh-agent via keychain
-        if command -v keychain ...; then
-            if [[ -f "$HOME/.ssh/id_ed25519" ]]; then
-                eval "$(keychain ... id_ed25519)"
-            fi
-        fi
-    Two nested `if`s, two `fi`s. The earlier stripper exited on the
-    first `fi`, leaving the outer one orphaned and breaking bash. We
-    track if/fi depth so we close cleanly even with nested blocks.
-    """
+    """Remove the older unmarked block: the marker comment followed by exactly one of the two `if` blocks Maude
+    used to write (nested with id_ed25519, later single). Anything else after the marker is the user's: the text
+    is returned unchanged."""
     if KEYCHAIN_LEGACY_MARKER not in text:
         return text
+    head = "if command -v keychain >/dev/null 2>&1; then"
+    bodies = (
+        [head, 'if [[ -f "$HOME/.ssh/id_ed25519" ]]; then',
+         'eval "$(keychain --quiet --eval --agents ssh id_ed25519)"', "fi", "fi"],
+        [head, 'eval "$(keychain --quiet --eval --agents ssh)"', "fi"],
+    )
+    lines = text.splitlines(keepends=True)
     out: list[str] = []
-    skipping = False
-    depth = 0
-    for line in text.splitlines(keepends=True):
-        stripped = line.strip()
-        if not skipping and KEYCHAIN_LEGACY_MARKER in line:
-            skipping = True
-            depth = 0
+    i = 0
+    while i < len(lines):
+        if KEYCHAIN_LEGACY_MARKER not in lines[i]:
+            out.append(lines[i])
+            i += 1
             continue
-        if skipping:
-            if stripped.startswith("if "):
-                depth += 1
-            elif stripped == "fi":
-                depth -= 1
-                if depth <= 0:
-                    skipping = False
-                    continue   # also drop this closing fi
-            continue
-        out.append(line)
-    return text if skipping else "".join(out)  # no closing fi: change nothing
+        j = i + 1
+        while j < len(lines) and not lines[j].strip():
+            j += 1
+        for body in bodies:
+            if [ln.strip() for ln in lines[j:j + len(body)]] == body:
+                i = j + len(body)
+                break
+        else:
+            return text
+    return "".join(out)
 
 
 def _bash_ok(text: str) -> bool | None:

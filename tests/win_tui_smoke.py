@@ -1289,6 +1289,28 @@ try:
         finally:
             maude.stop_kanna = old
 
+    # Windows path forms (real ntpath: Windows runner only) and a share entry that links to the network
+    if os.name == "nt":
+        root = maude.PROJECTS_DIR / "g"
+        def local(form):
+            g = Path(form)
+            return maude._win_local(g if g.is_absolute() else root / g, root)
+        other = "E:" if root.drive.upper() != "E:" else "F:"
+        for form in (r"\\host\share", "//host/share/x", r"\\?\UNC\host\share", r"\\.\pipe\x", "\\\\?\\" + root.drive + r"\x",
+                     other + "rel", other + r"\x"):
+            assert not local(form), form
+        for form in (root.drive + "rel", r"\rooted", "/rooted", r"..\..\x", "../..\\x/y", r"..\..\..\..\..\..\..\..\..\..\..\host\share", "sub"):
+            assert local(form), form
+    bad = maude.PROJECTS_DIR / "netlink"
+    try:
+        os.symlink("//evil/share", bad, target_is_directory=True)
+    except OSError:
+        bad = None  # no right to create links on this Windows account
+    if bad:
+        listed = {p["name"] for p in maude.list_projects()}
+        assert "netlink" not in listed and listed, listed
+        bad.unlink()
+
     try:
         asyncio.run(check_git_screens())
         asyncio.run(check_git_busy())
