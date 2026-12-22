@@ -2,7 +2,7 @@
 # tests/test-claude-launch.sh - Maude starts Claude Code itself (light/maude.py claude_launch), no dok wrapper.
 # Migration proof: a sandbox user with a Foundry clauderc gets the argv model, env and ~/.claude.json approval the
 # old ~/bin/claude wrapper produced (expected values taken from a real run of claude-wrapper.sh v1.52 with a fake
-# claude: --model claude-opus-5-5[1m], ANTHROPIC_API_KEY=sk-ant-dummy, ANTHROPIC_BASE_URL=<foundry url>, the four
+# claude: --model claude-opus-5-6[1m], ANTHROPIC_API_KEY=sk-ant-dummy, ANTHROPIC_BASE_URL=<foundry url>, the four
 # ANTHROPIC_DEFAULT_*_MODEL ids, ANTHROPIC_SMALL_FAST_MODEL, ANTHROPIC_MODEL, USE_BEDROCK=0, USE_FOUNDRY=1,
 # customApiKeyResponses.approved=["sk-ant-dummy"]). Also: login, Bedrock, custom URL, Anthropic key, permission flags.
 # Temp HOME only; cleanup removes only the mktemp directory.
@@ -185,7 +185,7 @@ out("mig.corrupt", f'{M(mh, {}, "linux-sandbox")} {ms.read_text()}')
 # ── model flag: auto = none, alias without a backend stays an alias, claude-* id as is, junk dropped ──
 a1 = L(st(platform="windows"), "auto", "continue")[0]
 a2 = L(st(platform="windows"), "opus", "continue")[0]
-a3 = L(st(platform="windows"), "claude-sonnet-5-5", "resume")[0]
+a3 = L(st(platform="windows"), "claude-sonnet-5-6", "resume")[0]
 a4 = L(st(platform="windows"), "update", "")[0]
 out("m", f"{a1}|{a2}|{a3}|{a4}")
 
@@ -231,7 +231,7 @@ if ! res=$(env -i HOME="$d/home" PATH="$PATH" python3 "$d/run.py" "$MAUDE_PY" 2>
 fi
 val() { printf '%s\n' "$res" | sed -n "s/^$1=//p" | head -1; }
 
-OPUS_F="claude-opus-5-5[1m]"
+OPUS_F="claude-opus-5-6[1m]"
 assert_eq "foundry: argv model is the wrapper's full id, permission auto, continue" \
     "['/h/.local/bin/claude', '--model', '$OPUS_F', '--permission-mode', 'auto', '--continue']" "$(val f.argv)"
 assert_eq "foundry: dummy API key, as the wrapper" "sk-ant-dummy" "$(val f.key)"
@@ -240,7 +240,7 @@ assert_eq "foundry: USE_FOUNDRY=1, USE_BEDROCK=0 (clauderc exports kept)" "10" "
 assert_eq "foundry: the Foundry key is still passed" "fk-secret" "$(val f.fkey)"
 # Fable is 5.2 here; the dok claude-wrapper (separate repo) is updated to 5.2 too, so the ids stay in parity.
 assert_eq "foundry: model ids, [1m] on fable/opus/sonnet, small-fast = haiku" \
-    "claude-fable-5-2[1m],$OPUS_F,claude-sonnet-5-5[1m],claude-haiku-5-5,claude-haiku-5-5" "$(val f.models)"
+    "claude-fable-5-2[1m],$OPUS_F,claude-sonnet-5-6[1m],claude-haiku-5-5,claude-haiku-5-5" "$(val f.models)"
 assert_eq "foundry: ANTHROPIC_MODEL = the chosen id" "$OPUS_F" "$(val f.model)"
 assert_eq "foundry: a model set in clauderc wins, [1m] not doubled, sonnet gets [1m]" \
     "['--model', 'my-sonnet[1m]'] my-opus[1m]" "$(val f.pinned)"
@@ -265,18 +265,18 @@ assert_eq "ext imports: Windows also updates a case-insensitive match and adds t
 assert_eq "login: argv (plain id, auto permission)" "['/h/.local/bin/claude', '--model', '$OPUS_F', '--permission-mode', 'auto']" "$(val l.argv)"
 assert_eq "login: key and base url removed, flags 0" "False False 00" "$(val l.env)"
 assert_eq "login: plain ids, sonnet without [1m]" \
-    "claude-fable-5-2[1m],$OPUS_F,claude-sonnet-5-5,claude-haiku-5-5,claude-haiku-5-5" "$(val l.models)"
+    "claude-fable-5-2[1m],$OPUS_F,claude-sonnet-5-6,claude-haiku-5-5,claude-haiku-5-5" "$(val l.models)"
 assert_eq "login without any clauderc (sandbox): haiku id, flags 0" "['--model', 'claude-haiku-5-5'] 00" "$(val l2)"
 
-assert_eq "bedrock: prefixed id" "['/h/.local/bin/claude', '--model', 'global.anthropic.claude-opus-5-5[1m]', '--permission-mode', 'auto']" "$(val b.argv)"
+assert_eq "bedrock: prefixed id" "['/h/.local/bin/claude', '--model', 'global.anthropic.claude-opus-5-6[1m]', '--permission-mode', 'auto']" "$(val b.argv)"
 assert_eq "bedrock: flags, profile, region, key dropped" "10 bedrock us-west-2 False" "$(val b.env)"
 assert_eq "bedrock: prefixed ids with [1m]" \
-    "global.anthropic.claude-fable-5-2[1m],global.anthropic.claude-opus-5-5[1m],global.anthropic.claude-sonnet-5-5[1m],global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val b.models)"
+    "global.anthropic.claude-fable-5-2[1m],global.anthropic.claude-opus-5-6[1m],global.anthropic.claude-sonnet-5-6[1m],global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val b.models)"
 assert_eq "native: an ambient [bedrock] profile alone selects nothing" \
     "['/h/.local/bin/claude', '--model', 'opus', '--permission-mode', 'auto'] False" "$(val b.native.ambient)"
 
 assert_eq "custom url: dummy key, prefixed ids, no [1m]" \
-    "sk-ant-dummy global.anthropic.claude-fable-5-2,global.anthropic.claude-opus-5-5,global.anthropic.claude-sonnet-5-5,global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val c)"
+    "sk-ant-dummy global.anthropic.claude-fable-5-2,global.anthropic.claude-opus-5-6,global.anthropic.claude-sonnet-5-6,global.anthropic.claude-haiku-5-5,global.anthropic.claude-haiku-5-5" "$(val c)"
 assert_eq "custom url with a Bearer token: no dummy key" "False tok" "$(val c.token)"
 for p in linux-sandbox windows macos; do
     assert_eq "anthropic key ($p): key wins over a login and Foundry, no pinned ids" \
@@ -284,7 +284,7 @@ for p in linux-sandbox windows macos; do
 done
 assert_eq "windows/macos login-only: no pinned ids, alias kept, no ANTHROPIC_MODEL" "['--model', 'opus'] -,-,-,-,- False" "$(val n.login.windows)"
 assert_eq "macos login-only: same" "['--model', 'opus'] -,-,-,-,- False" "$(val n.login.macos)"
-assert_eq "native with a Maude clauderc and a login: ids pinned" "['--model', 'claude-opus-5-5[1m]']" "$(val n.login.rc)"
+assert_eq "native with a Maude clauderc and a login: ids pinned" "['--model', 'claude-opus-5-6[1m]']" "$(val n.login.rc)"
 assert_eq "seed: only the dummy key and the active key, never a shell key" "{'ANTHROPIC_API_KEY': 'sk-ant-dummy'} {} {'ANTHROPIC_API_KEY': 'sk-ant-mine'} {}" "$(val own)"
 assert_eq "migration: bypassPermissions -> auto, other keys kept, marker set" "True {'allow': ['a'], 'defaultMode': 'auto'} 1" "$(val mig.done)"
 assert_eq "migration: runs once" "False {'defaultMode': 'bypassPermissions'}" "$(val mig.once)"
@@ -293,7 +293,7 @@ assert_eq "migration: another mode left alone" "True {'defaultMode': 'plan'}" "$
 assert_eq "migration: never on Windows/macOS" "False {'defaultMode': 'bypassPermissions'}" "$(val mig.native)"
 assert_eq "migration: corrupt settings.json untouched, no marker" "False {broken" "$(val mig.corrupt)"
 assert_eq "model flag: auto none, alias kept without backend, id kept, junk dropped" \
-    "['/h/.local/bin/claude', '--permission-mode', 'auto', '--continue']|['/h/.local/bin/claude', '--model', 'opus', '--permission-mode', 'auto', '--continue']|['/h/.local/bin/claude', '--model', 'claude-sonnet-5-5', '--permission-mode', 'auto', '--resume']|['/h/.local/bin/claude', '--permission-mode', 'auto']" "$(val m)"
+    "['/h/.local/bin/claude', '--permission-mode', 'auto', '--continue']|['/h/.local/bin/claude', '--model', 'opus', '--permission-mode', 'auto', '--continue']|['/h/.local/bin/claude', '--model', 'claude-sonnet-5-6', '--permission-mode', 'auto', '--resume']|['/h/.local/bin/claude', '--permission-mode', 'auto']" "$(val m)"
 
 assert_eq "sandbox, setting off: --permission-mode auto, no bypass variables" "['--permission-mode', 'auto'] False" "$(val p.sandbox.default)"
 assert_eq "sandbox, setting on: bypassPermissions + IS_SANDBOX + both rm-prompt variables" "['--permission-mode', 'bypassPermissions'] 111" "$(val p.sandbox.bypass)"

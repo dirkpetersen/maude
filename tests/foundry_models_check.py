@@ -135,7 +135,7 @@ check("--fallback-model: the older opus id", arg(argv, "--fallback-model") == "c
 check("one line printed", lines == ["Checking which Foundry models are available..."], lines)
 check("requests carry the api-key header, path /anthropic/v1/messages",
       S["log"] and all(p == "/anthropic/v1/messages" and k == "fk" for p, _, k in S["log"]), S["log"][:2])
-check("12 candidates in the 4 Claude families", len(S["log"]) == 12 and not any(m.startswith("gpt") for _, m, _ in S["log"]), len(S["log"]))
+check("14 candidates in the 4 Claude families", len(S["log"]) == 14 and not any(m.startswith("gpt") for _, m, _ in S["log"]), len(S["log"]))
 data = json.loads(FILE.read_text())
 check("file is 0600", (FILE.stat().st_mode & 0o777) == 0o600, oct(FILE.stat().st_mode))
 check("file holds no key and no URL", "fk" not in FILE.read_text().replace("foundry", "") and "127.0.0.1" not in FILE.read_text(),
@@ -159,6 +159,16 @@ argv, env = spec(ctx)
 check("7 days: newer opus used", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5[1m]" or env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5", keep(env))
 check("7 days: one line says so", "Opus 5 is now available on Foundry." in lines, lines)
 
+# 3b. 5.6 not deployed, 5.5 is: the 5.5 id is used (and the 5.6 one is the newest candidate)
+FILE.unlink()
+reset(OLD | {"claude-opus-5-5", "claude-sonnet-5-5"})
+ctx = setup()
+maude.foundry_prepare("Claude Code", "foundry", "opus", ctx, say, now=T0)
+argv, env = spec(ctx)
+check("5.6 missing: falls back to opus 5.5", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL", "").startswith("claude-opus-5-5"), keep(env))
+check("5.6 missing: falls back to sonnet 5.5", env.get("ANTHROPIC_DEFAULT_SONNET_MODEL", "").startswith("claude-sonnet-5-5"), keep(env))
+check("5.6 was probed first", any(m == "claude-opus-5-6" for _, m, _ in S["log"]), S["log"][:3])
+
 # 4. changed key: checked again
 S["log"].clear(); S["keys"].add("fk2")
 ctx = setup(key="fk2")
@@ -173,7 +183,7 @@ for mode in ("401", "429", "500", "timeout", "redirect"):
     maude.foundry_prepare("Claude Code", "foundry", "opus", ctx, say, now=T0)
     n1 = len(S["log"])
     _, env = spec(ctx)
-    check("%s: newest id kept" % mode, env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5-5[1m]", keep(env))
+    check("%s: newest id kept" % mode, env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5-6[1m]", keep(env))
     check("%s: nothing stored" % mode, not json.loads(FILE.read_text())["families"])
     ctx = setup()
     maude.foundry_prepare("Claude Code", "foundry", "opus", ctx, say, now=T0 + 300)
@@ -200,7 +210,7 @@ reset(OLD, "400")
 ctx = setup()
 maude.foundry_prepare("Claude Code", "foundry", "opus", ctx, say, now=T0)
 _, env = spec(ctx)
-check("generic 400 is unknown: newest id kept, nothing stored", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5-5[1m]"
+check("generic 400 is unknown: newest id kept, nothing stored", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5-6[1m]"
       and not json.loads(FILE.read_text())["families"], env)
 FILE.unlink()
 reset(OLD, "400nf")
@@ -217,8 +227,8 @@ reset(set())
 ctx = setup()
 maude.foundry_prepare("Claude Code", "foundry", "opus", ctx, say, now=T0)
 argv, env = spec(ctx)
-check("nothing exists: newest id", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5-5[1m]", keep(env))
-check("nothing exists: the fallback list is the older ids", arg(argv, "--fallback-model") == "claude-opus-5,claude-opus-4-8,claude-opus-4-7", argv)
+check("nothing exists: newest id", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5-6[1m]", keep(env))
+check("nothing exists: the fallback list is the older ids", arg(argv, "--fallback-model") == "claude-opus-5-5,claude-opus-5,claude-opus-4-8", argv)
 
 # 9. setting off = today's behaviour, no request
 FILE.unlink()
@@ -228,7 +238,7 @@ ctx = setup()
 maude.foundry_prepare("Claude Code", "foundry", "opus", ctx, say, now=T0)
 argv, env = spec(ctx)
 check("setting off: no request, no file", not S["log"] and not FILE.exists())
-check("setting off: newest ids, no fallback flag", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5-5[1m]"
+check("setting off: newest ids, no fallback flag", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "claude-opus-5-6[1m]"
       and "--fallback-model" not in argv, argv)
 s["foundry_older_models"] = True; maude.save_settings(s)
 
@@ -240,9 +250,9 @@ argv, env = spec(ctx)
 check("own pin wins", env.get("ANTHROPIC_DEFAULT_OPUS_MODEL") == "my-opus[1m]" and arg(argv, "--model") == "my-opus[1m]", (keep(env), argv))
 check("own pin: no opus candidate was asked", not any(m.startswith("claude-opus") for _, m, _ in S["log"]), S["log"])
 ctx = setup()
-argv, env = spec(ctx, model="claude-opus-5-5")
-check("a picked full id stays", arg(argv, "--model") == "claude-opus-5-5", argv)
-check("...and only the fallback flag applies", arg(argv, "--fallback-model") == "claude-opus-5,claude-opus-4-8,claude-opus-4-7", argv)
+argv, env = spec(ctx, model="claude-opus-5-6")
+check("a picked full id stays", arg(argv, "--model") == "claude-opus-5-6", argv)
+check("...and only the fallback flag applies", arg(argv, "--fallback-model") == "claude-opus-5-5,claude-opus-5,claude-opus-4-8", argv)
 
 # 11. other providers: no flag, no request
 reset(OLD)
@@ -256,7 +266,10 @@ check("other provider: no --fallback-model", "--fallback-model" not in a, a)
 # 12. [1m] rules
 check("[1m]: sonnet 4-6 gets it, haiku never, opus 4-8 not",
       maude.foundry_id("SONNET", "claude-sonnet-4-6") == "claude-sonnet-4-6[1m]" and maude.foundry_id("HAIKU", "claude-haiku-5-5") == "claude-haiku-5-5"
-      and maude.foundry_id("OPUS", "claude-opus-4-8") == "claude-opus-4-8" and maude.foundry_id("OPUS", "claude-opus-5-5") == "claude-opus-5-5[1m]")
+      and maude.foundry_id("OPUS", "claude-opus-4-8") == "claude-opus-4-8" and maude.foundry_id("OPUS", "claude-opus-5-6") == "claude-opus-5-6[1m]"
+      and maude.foundry_id("OPUS", "claude-opus-5-5") == "claude-opus-5-5")
+check("5.6 first, 5.5 kept as fallback", maude.FOUNDRY_VERSIONS["OPUS"][:2] == ["claude-opus-5-6", "claude-opus-5-5"]
+      and maude.FOUNDRY_VERSIONS["SONNET"][:2] == ["claude-sonnet-5-6", "claude-sonnet-5-5"])
 check("fallbacks of sonnet 5 end in 4-6[1m]", maude.foundry_fallbacks("claude-sonnet-5") == ["claude-sonnet-4-6[1m]"])
 check("newest ids equal the heads of the version lists", all(maude.FOUNDRY_VERSIONS[k][0] == v for k, v in maude.CLAUDE_IDS.items()))
 

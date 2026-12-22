@@ -429,7 +429,7 @@ assert_contains "parse round trip" "('ANTHROPIC_FOUNDRY_API_KEY', 'k2')" "$(val 
 
 # plat_claude_env
 assert_contains "linux: the sandbox env now follows the clauderc (foundry, no wrapper)" "'ANTHROPIC_BASE_URL': 'https://f'" "$(val lin.env)"
-assert_contains "linux: foundry model ids with [1m]" "'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-5[1m]'" "$(val lin.env)"
+assert_contains "linux: foundry model ids with [1m]" "'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-6[1m]'" "$(val lin.env)"
 assert_contains "linux: _child_env carries them" "'ANTHROPIC_API_KEY': 'sk-ant-dummy'" "$(val lin.childenv)"
 for t in mac win; do
     assert_eq "$t: nothing configured -> {}" "{}" "$(val $t.env.empty)"

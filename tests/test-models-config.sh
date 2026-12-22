@@ -25,18 +25,19 @@ assert_eq "labels fit the column (<=9)" "0" "$(python3 -I -c 'import json,sys; d
 # ── lists: auto first, Claude models next, vendor models after ────────────────
 reset
 assert_eq "no files -> embedded: Claude Code" "['auto', 'fable', 'opus', 'sonnet', 'haiku']" "$(py '[l for l,_ in agent_models("Claude Code")]')"
-for a in "Claude Code" "Kiro CLI" "GitHub Copilot CLI" "OpenCode"; do
-    assert_eq "$a: auto + fable/opus/sonnet/haiku first" "['auto', 'fable', 'opus', 'sonnet', 'haiku']" "$(py "[l for l,_ in agent_models('$a')][:5]")"
+for a in "Kiro CLI" "GitHub Copilot CLI" "OpenCode"; do
+    assert_eq "$a: auto + fable/opus (5.6, then 5.5)/sonnet first" "['auto', 'fable', 'opus', 'opus 5.5', 'sonnet', 'son 5.5', 'haiku']" "$(py "[l for l,_ in agent_models('$a')][:7]")"
 done
 for a in "Claude Code" "Codex" "Antigravity" "Grok CLI" "Kiro CLI" "GitHub Copilot CLI" "OpenCode" "Crush"; do
     assert_eq "$a: first entry is auto, listed once" "('auto', 1)" "$(py "(agent_models('$a')[0][1], [i for _,i in agent_models('$a')].count('auto'))")"
 done
 assert_eq "Codex: OpenAI only after auto" "True" "$(py 'all(i.startswith("gpt-") for _,i in agent_models("Codex")[1:])')"
 assert_eq "Grok CLI: auto + grok-* only (Claude needs BYOK config Maude does not write)" "['auto', 'grok-4.7', 'grok-4.6', 'grok-4.5']" "$(py '[i for _,i in agent_models("Grok CLI")]')"
-assert_eq "Kiro: all 6 verified ids, Claude, GPT, then Grok" "['auto', 'claude-fable-5.1', 'claude-opus-5.5', 'claude-sonnet-5.5', 'claude-haiku-5.5', 'gpt-6.2-astra', 'grok-4.7']" "$(py '[i for _,i in agent_models("Kiro CLI")]')"
+assert_eq "Kiro: all verified ids (5.6 above 5.5), Claude, GPT, then Grok" "['auto', 'claude-fable-5.1', 'claude-opus-5.6', 'claude-opus-5.5', 'claude-sonnet-5.6', 'claude-sonnet-5.5', 'claude-haiku-5.5', 'gpt-6.2-astra', 'grok-4.7']" "$(py '[i for _,i in agent_models("Kiro CLI")]')"
+assert_eq "newest Opus and Sonnet (5.6) are above 5.5 in every list" "True" "$(py 'all([i for _,i in l if "opus" in i][0].replace(".","-").endswith("5-6") and [i for _,i in l if "sonnet" in i][0].replace(".","-").endswith("5-6") for l in [agent_models(a) for a in ("Kiro CLI","GitHub Copilot CLI")] + [provider_models("OpenCode","anthropic"), provider_models("OpenCode","openrouter"), provider_models("Crush","anthropic"), provider_models("Crush","openrouter")])')"
 assert_eq "Antigravity: auto + 2 verified ids" "['auto', 'gemini-4-hydrogen-high', 'gemini-3.8-flash-high']" "$(py '[i for _,i in agent_models("Antigravity")]')"
 assert_eq "Crush is auto-only"       "[('auto', 'auto')]" "$(py 'agent_models("Crush")')"
-assert_eq "Copilot: 4 Claude then OpenAI" "True" "$(py '[i.split("-")[0] for _,i in agent_models("GitHub Copilot CLI")[1:]] == ["claude"]*4 + ["gpt"]*4')"
+assert_eq "Copilot: 6 Claude then OpenAI" "True" "$(py '[i.split("-")[0] for _,i in agent_models("GitHub Copilot CLI")[1:]] == ["claude"]*6 + ["gpt"]*4')"
 assert_eq "Claude Code ids pass the wrapper allowlist" "True" "$(py 'all(claude_model_ok(i) for _,i in agent_models("Claude Code")[1:])')"
 assert_eq "unknown agent: just auto" "[('auto', 'auto')]" "$(py 'agent_models("Nope")')"
 assert_eq "pool is big enough for every list" "True" "$(py 'all(len(agent_models(a)) <= MODEL_SLOTS for a in AGENTS)')"

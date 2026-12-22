@@ -58,16 +58,20 @@
     }},
     "Kiro CLI": {"models": [
       {"label": "fable", "id": "claude-fable-5.1"},
-      {"label": "opus", "id": "claude-opus-5.5"},
-      {"label": "sonnet", "id": "claude-sonnet-5.5"},
+      {"label": "opus", "id": "claude-opus-5.6"},
+      {"label": "opus 5.5", "id": "claude-opus-5.5"},
+      {"label": "sonnet", "id": "claude-sonnet-5.6"},
+      {"label": "son 5.5", "id": "claude-sonnet-5.5"},
       {"label": "haiku", "id": "claude-haiku-5.5"},
       {"label": "6.2 astra", "id": "gpt-6.2-astra"},
       {"label": "grok 4.7", "id": "grok-4.7"}
     ]},
     "GitHub Copilot CLI": {"models": [
       {"label": "fable", "id": "claude-fable-5.2"},
-      {"label": "opus", "id": "claude-opus-5.5"},
-      {"label": "sonnet", "id": "claude-sonnet-5.5"},
+      {"label": "opus", "id": "claude-opus-5.6"},
+      {"label": "opus 5.5", "id": "claude-opus-5.5"},
+      {"label": "sonnet", "id": "claude-sonnet-5.6"},
+      {"label": "son 5.5", "id": "claude-sonnet-5.5"},
       {"label": "haiku", "id": "claude-haiku-5.5"},
       {"label": "6.2 sol", "id": "gpt-6.2-sol"},
       {"label": "6.2 astra", "id": "gpt-6.2-astra"},
@@ -76,15 +80,19 @@
     ]},
     "OpenCode": {"models": [
       {"label": "fable", "id": "anthropic/claude-fable-5-2"},
-      {"label": "opus", "id": "anthropic/claude-opus-5-5"},
-      {"label": "sonnet", "id": "anthropic/claude-sonnet-5-5"},
+      {"label": "opus", "id": "anthropic/claude-opus-5-6"},
+      {"label": "opus 5.5", "id": "anthropic/claude-opus-5-5"},
+      {"label": "sonnet", "id": "anthropic/claude-sonnet-5-6"},
+      {"label": "son 5.5", "id": "anthropic/claude-sonnet-5-5"},
       {"label": "haiku", "id": "anthropic/claude-haiku-5-5"}
     ],
     "providers": {
         "anthropic": [
           {"label": "fable", "id": "claude-fable-5-2"},
-          {"label": "opus", "id": "claude-opus-5-5"},
-          {"label": "sonnet", "id": "claude-sonnet-5-5"},
+          {"label": "opus", "id": "claude-opus-5-6"},
+          {"label": "opus 5.5", "id": "claude-opus-5-5"},
+          {"label": "sonnet", "id": "claude-sonnet-5-6"},
+          {"label": "son 5.5", "id": "claude-sonnet-5-5"},
           {"label": "haiku", "id": "claude-haiku-5-5"}
         ],
         "openai": [
@@ -96,8 +104,10 @@
           {"label": "6 luna", "id": "gpt-6-luna"}
         ],
         "openrouter": [
-          {"label": "opus", "id": "anthropic/claude-opus-5.5"},
-          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.5"},
+          {"label": "opus", "id": "anthropic/claude-opus-5.6"},
+          {"label": "opus 5.5", "id": "anthropic/claude-opus-5.5"},
+          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.6"},
+          {"label": "son 5.5", "id": "anthropic/claude-sonnet-5.5"},
           {"label": "fable", "id": "anthropic/claude-fable-5.2"},
           {"label": "haiku", "id": "anthropic/claude-haiku-5.5"},
           {"label": "gpt 6.2", "id": "openai/gpt-6.2-sol"},
@@ -132,8 +142,10 @@
     "providers": {
         "anthropic": [
           {"label": "fable", "id": "claude-fable-5-2"},
-          {"label": "opus", "id": "claude-opus-5-5"},
-          {"label": "sonnet", "id": "claude-sonnet-5-5"},
+          {"label": "opus", "id": "claude-opus-5-6"},
+          {"label": "opus 5.5", "id": "claude-opus-5-5"},
+          {"label": "sonnet", "id": "claude-sonnet-5-6"},
+          {"label": "son 5.5", "id": "claude-sonnet-5-5"},
           {"label": "haiku", "id": "claude-haiku-5-5"}
         ],
         "openai": [
@@ -145,8 +157,10 @@
           {"label": "6 luna", "id": "gpt-6-luna"}
         ],
         "openrouter": [
-          {"label": "opus", "id": "anthropic/claude-opus-5.5"},
-          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.5"},
+          {"label": "opus", "id": "anthropic/claude-opus-5.6"},
+          {"label": "opus 5.5", "id": "anthropic/claude-opus-5.5"},
+          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.6"},
+          {"label": "son 5.5", "id": "anthropic/claude-sonnet-5.5"},
           {"label": "fable", "id": "anthropic/claude-fable-5.2"},
           {"label": "haiku", "id": "anthropic/claude-haiku-5.5"},
           {"label": "gpt 6.2", "id": "openai/gpt-6.2-sol"},

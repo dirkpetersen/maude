@@ -543,11 +543,11 @@ def claude_env_from(rc: dict, environ, logged_in: bool, aws_config: str) -> dict
 # Azure Foundry serves only the models a user deployed: per family the ids Maude tries, newest first (ids checked
 # against platform.claude.com models overview and the Foundry deployment table).
 FOUNDRY_VERSIONS = {"FABLE": ["claude-fable-5-2", "claude-fable-5-1", "claude-fable-5"],
-                    "OPUS": ["claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7"],
-                    "SONNET": ["claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6"],
+                    "OPUS": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7"],
+                    "SONNET": ["claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6"],
                     "HAIKU": ["claude-haiku-5-5", "claude-haiku-4-5"],
                     "CODEX": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra"]}  # CODEX = Codex on Foundry, model auto
-CLAUDE_IDS = {"FABLE": "claude-fable-5-2", "OPUS": "claude-opus-5-5", "SONNET": "claude-sonnet-5-5",
+CLAUDE_IDS = {"FABLE": "claude-fable-5-2", "OPUS": "claude-opus-5-6", "SONNET": "claude-sonnet-5-6",
               "HAIKU": "claude-haiku-5-5"}  # = the newest of FOUNDRY_VERSIONS (tests/test-foundry-models.sh checks)
 # Per the Foundry docs only these older ids need "[1m]" for the 1M window (newer ones run 1M by default).
 FOUNDRY_ONE_M = ("claude-opus-4-6", "claude-sonnet-4-6")
@@ -1138,7 +1138,7 @@ MODEL_ID_RE   = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+#-]{0,79}")  # used with
 CLAUDE_ID_RE  = re.compile(r"claude-[A-Za-z0-9][A-Za-z0-9._-]{0,70}")   # a full Claude model id (fullmatch)
 LABEL_MAX     = 9               # label width that fits the Model column (longer labels are cut)
 CONFIG_VERSION = 1              # "version" of maude-models.json this code understands
-MODEL_SLOTS   = 12              # radio buttons in the Model column (auto + up to 11 configured models)
+MODEL_SLOTS   = 13              # radio buttons in the Model column (auto + up to 12 configured models)
 MODELS_URL    = UPDATE_URL.rsplit("/", 1)[0] + "/maude-models.json"
 MODELS_DEFAULT_FILE = STATE_DIR / "models-default.json"  # daily copy of light/maude-models.json
 MODELS_USER_FILE    = STATE_DIR / "models.json"          # optional user overrides / additions
@@ -2008,16 +2008,20 @@ MODELS_FALLBACK_JSON = r'''{
     }},
     "Kiro CLI": {"models": [
       {"label": "fable", "id": "claude-fable-5.1"},
-      {"label": "opus", "id": "claude-opus-5.5"},
-      {"label": "sonnet", "id": "claude-sonnet-5.5"},
+      {"label": "opus", "id": "claude-opus-5.6"},
+      {"label": "opus 5.5", "id": "claude-opus-5.5"},
+      {"label": "sonnet", "id": "claude-sonnet-5.6"},
+      {"label": "son 5.5", "id": "claude-sonnet-5.5"},
       {"label": "haiku", "id": "claude-haiku-5.5"},
       {"label": "6.2 astra", "id": "gpt-6.2-astra"},
       {"label": "grok 4.7", "id": "grok-4.7"}
     ]},
     "GitHub Copilot CLI": {"models": [
       {"label": "fable", "id": "claude-fable-5.2"},
-      {"label": "opus", "id": "claude-opus-5.5"},
-      {"label": "sonnet", "id": "claude-sonnet-5.5"},
+      {"label": "opus", "id": "claude-opus-5.6"},
+      {"label": "opus 5.5", "id": "claude-opus-5.5"},
+      {"label": "sonnet", "id": "claude-sonnet-5.6"},
+      {"label": "son 5.5", "id": "claude-sonnet-5.5"},
       {"label": "haiku", "id": "claude-haiku-5.5"},
       {"label": "6.2 sol", "id": "gpt-6.2-sol"},
       {"label": "6.2 astra", "id": "gpt-6.2-astra"},
@@ -2026,15 +2030,19 @@ MODELS_FALLBACK_JSON = r'''{
     ]},
     "OpenCode": {"models": [
       {"label": "fable", "id": "anthropic/claude-fable-5-2"},
-      {"label": "opus", "id": "anthropic/claude-opus-5-5"},
-      {"label": "sonnet", "id": "anthropic/claude-sonnet-5-5"},
+      {"label": "opus", "id": "anthropic/claude-opus-5-6"},
+      {"label": "opus 5.5", "id": "anthropic/claude-opus-5-5"},
+      {"label": "sonnet", "id": "anthropic/claude-sonnet-5-6"},
+      {"label": "son 5.5", "id": "anthropic/claude-sonnet-5-5"},
       {"label": "haiku", "id": "anthropic/claude-haiku-5-5"}
     ],
     "providers": {
         "anthropic": [
           {"label": "fable", "id": "claude-fable-5-2"},
-          {"label": "opus", "id": "claude-opus-5-5"},
-          {"label": "sonnet", "id": "claude-sonnet-5-5"},
+          {"label": "opus", "id": "claude-opus-5-6"},
+          {"label": "opus 5.5", "id": "claude-opus-5-5"},
+          {"label": "sonnet", "id": "claude-sonnet-5-6"},
+          {"label": "son 5.5", "id": "claude-sonnet-5-5"},
           {"label": "haiku", "id": "claude-haiku-5-5"}
         ],
         "openai": [
@@ -2046,8 +2054,10 @@ MODELS_FALLBACK_JSON = r'''{
           {"label": "6 luna", "id": "gpt-6-luna"}
         ],
         "openrouter": [
-          {"label": "opus", "id": "anthropic/claude-opus-5.5"},
-          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.5"},
+          {"label": "opus", "id": "anthropic/claude-opus-5.6"},
+          {"label": "opus 5.5", "id": "anthropic/claude-opus-5.5"},
+          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.6"},
+          {"label": "son 5.5", "id": "anthropic/claude-sonnet-5.5"},
           {"label": "fable", "id": "anthropic/claude-fable-5.2"},
           {"label": "haiku", "id": "anthropic/claude-haiku-5.5"},
           {"label": "gpt 6.2", "id": "openai/gpt-6.2-sol"},
@@ -2082,8 +2092,10 @@ MODELS_FALLBACK_JSON = r'''{
     "providers": {
         "anthropic": [
           {"label": "fable", "id": "claude-fable-5-2"},
-          {"label": "opus", "id": "claude-opus-5-5"},
-          {"label": "sonnet", "id": "claude-sonnet-5-5"},
+          {"label": "opus", "id": "claude-opus-5-6"},
+          {"label": "opus 5.5", "id": "claude-opus-5-5"},
+          {"label": "sonnet", "id": "claude-sonnet-5-6"},
+          {"label": "son 5.5", "id": "claude-sonnet-5-5"},
           {"label": "haiku", "id": "claude-haiku-5-5"}
         ],
         "openai": [
@@ -2095,8 +2107,10 @@ MODELS_FALLBACK_JSON = r'''{
           {"label": "6 luna", "id": "gpt-6-luna"}
         ],
         "openrouter": [
-          {"label": "opus", "id": "anthropic/claude-opus-5.5"},
-          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.5"},
+          {"label": "opus", "id": "anthropic/claude-opus-5.6"},
+          {"label": "opus 5.5", "id": "anthropic/claude-opus-5.5"},
+          {"label": "sonnet", "id": "anthropic/claude-sonnet-5.6"},
+          {"label": "son 5.5", "id": "anthropic/claude-sonnet-5.5"},
           {"label": "fable", "id": "anthropic/claude-fable-5.2"},
           {"label": "haiku", "id": "anthropic/claude-haiku-5.5"},
           {"label": "gpt 6.2", "id": "openai/gpt-6.2-sol"},

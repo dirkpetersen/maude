@@ -335,7 +335,7 @@ rc.write_text("")
 # Model column
 ids = lambda ag, pv: [i for _, i in maude.agent_models(ag, None, pv, "my-model")]
 check("Model column: auto first, then the provider's models", ids("Crush", "xai")[0] == "auto" and ids("Crush", "xai")[1:] == [i for _, i in maude.provider_models("Crush", "xai")]
-      and ids("OpenCode", "openrouter")[1] == "anthropic/claude-opus-5.5" and ids("Codex", "openai")[0] == "auto" and ids("Grok CLI", "xai")[0] == "auto")
+      and ids("OpenCode", "openrouter")[1] == "anthropic/claude-opus-5.6" and ids("Codex", "openai")[0] == "auto" and ids("Grok CLI", "xai")[0] == "auto")
 check("Model column: custom shows the custom model", ids("Crush", "custom") == ["auto", "my-model"] and ids("Codex", "custom") == ["auto", "my-model"], ids("Crush", "custom"))
 check("Model column: login and other agents unchanged", ids("Codex", "login") == [i for _, i in maude.agent_models("Codex")] and ids("Kiro CLI", "login") == [i for _, i in maude.agent_models("Kiro CLI")])
 check("resolve_model snaps a foreign model to auto", maude.resolve_model("Crush", "gpt-6.2-sol", provider="xai") == "auto")

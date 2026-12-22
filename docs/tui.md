@@ -54,6 +54,8 @@ The list for each agent comes from a JSON file, never from the code alone:
             "Crush": {"models": [{"label": "opus", "id": "anthropic/claude-opus-5-5"}]}}}
 ```
 
+Claude Opus 5.6 and Sonnet 5.6 (released 2026-12-21) are the first Opus and Sonnet entries in the lists of Kiro CLI, GitHub Copilot CLI, OpenCode and Crush. The 5.5 entries stay below them, labelled `opus 5.5` and `son 5.5`. Claude Code keeps the `opus` and `sonnet` aliases, which Anthropic moves to the newest version.
+
 `label` is shown and `id` is what the agent's command line gets. A label must be printable text without `[` or `]`, and is cut to 9 characters (the column width). Ids are checked: letters, digits and `._:/@+#-` only, and for Claude Code only `fable`, `opus`, `sonnet`, `haiku` or a `claude-*` id. `auto` is built in: it is always first and never listed twice. A corrupt file, a bad entry or an unknown `version` is ignored. If the saved model is not in the list of the chosen agent, the agent's default is selected (`opus` for Claude Code, `auto` for the others).
 
 Claude Code, Kiro CLI, GitHub Copilot CLI and OpenCode list `fable`, `opus`, `sonnet`, `haiku` first, then vendor models (Kiro CLI: OpenAI GPT-6.2 Astra and Grok 4.7; GitHub Copilot CLI: OpenAI GPT-6.x and GPT-5.6). Codex lists OpenAI models and Grok CLI lists `grok-4.x`. Antigravity lists `gemini-4-hydrogen-high` and `gemini-3.8-flash-high`: its ids carry the thinking level, so add other variants with `"extra"` (`agy models` lists them). Crush is `auto` only for now: its model ids are not confirmed, so add your own with `"extra"`, or wait for the daily file. Grok CLI has no Claude models because they need a `[model.<id>]` entry in `~/.grok/config.toml` that Maude does not write.
@@ -119,7 +121,7 @@ You paste the public keys into GitHub yourself. The wizard needs no `gh` login.
 
 ## Azure Foundry: older model versions
 
-On Azure Foundry a model works only when you deployed it. Maude asks for the newest ids (for example `claude-opus-5-5`). In Settings > Keys/Auth > Azure Foundry the box "If a model is not available, try older versions" is on by default (`foundry_older_models` in `~/.maude/settings.json`).
+On Azure Foundry a model works only when you deployed it. Maude asks for the newest ids (for example `claude-opus-5-6`; Opus 5.5 and Sonnet 5.5 stay as older versions to fall back to). In Settings > Keys/Auth > Azure Foundry the box "If a model is not available, try older versions" is on by default (`foundry_older_models` in `~/.maude/settings.json`).
 
 - Before Claude Code or Codex starts with the provider Foundry, Maude sends one tiny request per candidate id to your Foundry URL (all in parallel, 5 s each, 10 s at most, one line "Checking which Foundry models are available..."). Only a clear "deployment or model does not exist" counts as missing. A 200 or a 400 about parameters means the model exists. 401, 403, 429, 5xx, a timeout or a network error is "unknown": Maude keeps what it knew and asks again at the next start, but not more than once per 10 minutes.
 - Versions, newest first: Opus 5.5, 5, 4.8, 4.7; Sonnet 5.5, 5, 4.6; Fable 5.2, 5.1, 5; Haiku 5.5, 4.5. Codex (Model auto): gpt-6.3-astra, gpt-6.2-astra, gpt-6-astra.
