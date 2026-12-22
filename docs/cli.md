@@ -6,7 +6,7 @@ Run these commands in a Maude shell (the sandbox). Type `maude` or `maude help` 
 |---------|--------------|
 | `maude <project>` | Opens a project. Creates it if it does not exist. |
 | `maude list` (or `ls`) | Shows your projects. |
-| `maude delete <project>` (or `rm`) | Asks for confirmation, then moves the project to `Projects/.deleted/`. It is not a permanent delete. |
+| `maude delete <project>` (or `rm`) | Asks for confirmation, then moves the project to `Projects/.deleted/`. It is not a permanent delete. An older deleted copy of the same name stays: the new one gets a date and time in its name. |
 | `maude tui` | Starts the [TUI](tui.md). |
 | `maude web` | Starts the kanna web UI. It prints `http://127.0.0.1:3210`. Data is in `~/Maude/.kanna/data`. |
 | `maude github` | Starts the Git, SSH and GPG wizard. |

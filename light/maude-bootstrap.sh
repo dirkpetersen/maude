@@ -9,6 +9,10 @@ GH_RAW="${MAUDE_RAW:-https://raw.githubusercontent.com/dirkpetersen/maude/main/l
 
 echo "=== Maude user bootstrap ==="
 
+# A failed download must not stop the setup (set -e): record it, go on, list it at the end.
+FAILED=""
+failed() { FAILED+=" $1"; echo "WARNING: $1 failed, continuing."; }
+
 # ── Ensure directories and PATH ──────────────────────────────────────
 mkdir -p "$HOME/bin" "$HOME/.local/bin" "$HOME/Maude/Projects"
 export PATH="$HOME/bin:$HOME/.local/bin:$PATH"
@@ -21,7 +25,7 @@ echo "Installing textual..."
 # 8.x until CredsEntryScreen kept its mode panes always mounted (toggled
 # by `display`, nothing re-mounted). <9 shields against an unknown future
 # major-version break.
-pip install --quiet --break-system-packages 'textual>=8.2.4,<9'
+pip install --quiet --break-system-packages 'textual>=8.2.4,<9' || failed textual
 
 # ── Source maude shell libraries ──────────────────────────────────────
 # Warn-and-continue like update_all: one transient fetch failure (or a
@@ -36,6 +40,7 @@ for _lib in ensure-tools.sh refresh-md.sh update-skills.sh llm-mode.sh codex.sh 
     else
         rm -f "$_lib_dst.tmp"
         echo "WARNING: could not fetch lib/$_lib (kept cached copy if any)"
+        FAILED+=" lib/$_lib"
     fi
     if [[ -f "$_lib_dst" ]]; then
         # shellcheck source=/dev/null
@@ -45,19 +50,19 @@ done
 unset _lib _lib_dst
 
 # ── Shell settings, AWS CLI, Node.js, ~/bin/claude (each step warns and continues) ──
-if declare -F dev_setup_all >/dev/null; then dev_setup_all || true; else echo "WARNING: dev-setup.sh not available, skipped"; fi
+if declare -F dev_setup_all >/dev/null; then dev_setup_all || true; FAILED+="${DEV_SETUP_FAILED:-}"; else failed dev-setup; fi
 
 # ── Install Bun + kanna-code ──────────────────────────────────────────
 if ! command -v bun >/dev/null 2>&1; then
     echo "Installing Bun..."
-    curl -fsSL https://bun.sh/install | bash
+    curl -fsSL https://bun.sh/install | bash || failed Bun
     export BUN_INSTALL="$HOME/.bun"
     export PATH="$BUN_INSTALL/bin:$PATH"
 fi
 echo "Installing kanna-code..."
 # pinned: keep in sync with light/maude KANNA_PKG
-bun install -g kanna-code@0.88.0
-declare -F ensure_tool_symlinks >/dev/null && ensure_tool_symlinks
+bun install -g kanna-code@0.88.0 || failed kanna-code
+if declare -F ensure_tool_symlinks >/dev/null; then ensure_tool_symlinks || failed tool-symlinks; fi
 echo "Tool symlinks updated in ~/.local/bin"
 
 # ── ~/.claude: a link to the share (round 1 of the backup work) ──────
@@ -97,9 +102,17 @@ declare -F ensure_kanna_layout >/dev/null && ensure_kanna_layout || true
 declare -F ensure_kanna_ready >/dev/null && { ensure_kanna_ready || true; }
 
 # ── Claude Code: status line (cwd + context-window % free) ───────────
-curl -fsSL "$GH_RAW/statusline.sh" -o "$HOME/.claude/statusline.sh"
-chmod +x "$HOME/.claude/statusline.sh"
-echo "Claude Code: statusline.sh installed."
+_sl="$HOME/.claude/statusline.sh"
+if curl -fsSL "$GH_RAW/statusline.sh" -o "$_sl.tmp" \
+   && head -n1 "$_sl.tmp" | grep -q '^#!/bin/bash' && grep -q 'context_window' "$_sl.tmp"; then
+    chmod +x "$_sl.tmp"
+    mv -f "$_sl.tmp" "$_sl"
+    echo "Claude Code: statusline.sh installed."
+else
+    rm -f "$_sl.tmp"
+    failed statusline.sh
+fi
+unset _sl
 
 # ── Claude Code: settings.json (defaultMode auto + statusLine) ──────
 # Merge with jq so existing user customisations are preserved.
@@ -119,6 +132,7 @@ if count=$(update_skills); then
     echo "  Copied $count skills."
 else
     echo "  WARNING: could not clone skills repo — skipping."
+    FAILED+=" skills"
 fi
 unset count
 
@@ -131,6 +145,7 @@ for _tool in codex opencode grok; do
         echo "  ${_tool} CLI + skill installed."
     else
         echo "  WARNING: ${_tool} install had problems — continuing."
+        FAILED+=" ${_tool}"
     fi
 done
 unset _tool
@@ -142,23 +157,28 @@ for _tool in kiro crush antigravity copilot; do
         echo "  ${_tool} CLI installed."
     else
         echo "  WARNING: ${_tool} install had problems — continuing."
+        FAILED+=" ${_tool}"
     fi
 done
 unset _tool
 # pplx: Perplexity search CLI for the agents (not an agent). The API key is set up later; nothing is set here.
 echo "Installing pplx CLI..."
-if update_pplx; then echo "  pplx CLI installed."; else echo "  WARNING: pplx install had problems, continuing."; fi
+if update_pplx; then echo "  pplx CLI installed."; else failed pplx; fi
 link_kiro_skills || echo "  WARNING: could not link ~/.kiro/skills — continuing."
 
 # ── Claude Code: project instructions (MAUDE.md + CLAUDE.md template) ─
 # Uses refresh_claude_md() from refresh-md.sh, which validates the download
 # and populates the local cache for subsequent project opens.
 if declare -F refresh_claude_md >/dev/null; then
-    MAUDE_RAW="$GH_RAW" refresh_claude_md
+    MAUDE_RAW="$GH_RAW" refresh_claude_md || true
 else
     echo "WARNING: refresh-md.sh not loaded — MAUDE.md refresh skipped."
 fi
-echo "Claude Code: MAUDE.md installed."
+if [[ -f "$HOME/.claude/MAUDE.md" && -f "$HOME/.claude/CLAUDE.md" ]]; then
+    echo "Claude Code: MAUDE.md installed."
+else
+    failed MAUDE.md/CLAUDE.md
+fi
 
 # ── Ensure key env vars are in ~/.bashrc ─────────────────────────────
 for _ev in \
@@ -185,4 +205,8 @@ _upd_stamp="$HOME/.local/share/maude/.last-maude-update"
 [[ -f "$_upd_stamp" ]] || date +%s > "$_upd_stamp"
 unset _upd_stamp
 
+if [[ -n "$FAILED" ]]; then
+    echo "WARNING: these parts failed:$FAILED"
+    echo "Run 'maude update' to retry. It does not install Bun, AWS CLI or Node.js: run the setup again for these."
+fi
 echo "=== User bootstrap complete ==="

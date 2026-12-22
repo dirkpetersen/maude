@@ -163,8 +163,9 @@ dev_bridge_shim() {
 
 dev_setup_all() {
     local f
+    DEV_SETUP_FAILED=""   # read by maude-bootstrap.sh for its summary
     for f in dev_setup_shell dev_setup_aws dev_setup_node dev_claude_shim dev_bridge_shim; do
-        "$f" || echo "WARNING: $f failed, continuing"
+        "$f" || { echo "WARNING: $f failed, continuing"; DEV_SETUP_FAILED+=" $f"; }
     done
     return 0
 }

@@ -223,7 +223,11 @@ def is_db(name):
 @contextlib.contextmanager
 def snapshot(p):
     """The file itself, or for an SQLite file a consistent copy made with the SQLite backup function."""
-    if not is_db(p.name):
+    head = b""
+    if is_db(p.name):
+        with open(p, "rb") as f:
+            head = f.read(16)
+    if head != b"SQLite format 3\0":       # not a database by content (a locked or damaged one has the header): plain copy
         yield p
         return
     d = Path(tempfile.mkdtemp(prefix="maude-snap-", dir=STATE))
@@ -580,7 +584,8 @@ def mirror_sync(deadline, force, st, problems):
         st["warning"] = "mirror: %d of %d saved history files are gone from the sandbox; nothing changed (save --force accepts)" % (len(lost), len(live))
         return None
     t, partial, nowt, flushed = 0, False, now().timestamp(), time.monotonic()
-    fold = {}
+    # Names already saved come first: a later name that differs only by case must not overwrite their copy.
+    fold = {r.casefold(): r for r in live if r in src or r in prot}
     for r in sorted(src):
         if fold.setdefault(r.casefold(), r) != r:     # the Windows folder cannot hold two names that differ only by case
             problems.append("name differs only by case from another file, not saved: " + r)
@@ -614,7 +619,8 @@ def mirror_sync(deadline, force, st, problems):
     if not st.get("warning"):                 # delete a copy only 7 days after it vanished, and never while a warning is open
         for r in [r for r, v in files.items() if v.get("gone") and r not in prot and nowt - v["gone"] > KEEP_GONE_DAYS * 86400
                   and not (r.startswith(".claude/") and not claude_live())]:
-            (DEST / "mirror" / r).unlink(missing_ok=True)
+            if not any(k != r and k.casefold() == r.casefold() and not v.get("gone") for k, v in files.items()):
+                (DEST / "mirror" / r).unlink(missing_ok=True)   # else (renamed only by case) it is the other name's copy
             del files[r]
             dirty = True
     if dirty:

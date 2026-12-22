@@ -639,7 +639,7 @@ try:
 except OSError:
     ok = True
 check("snapshot: unopenable database raises OSError", ok)
-w(".local/share/kiro-cli/data.sqlite3", "this is not a database")
+w(".local/share/kiro-cli/data.sqlite3", b"SQLite format 3\0" + b"damaged" * 40)
 rc, out, err = run("save")
 check("one unreadable .db does not stop the save", rc == 0 and len(m.archives()) == 1 and "problem" in err)
 
@@ -1880,6 +1880,54 @@ rc, out, err = run("restore", "--part", "all")
 c = m.HOME / ".claude"
 check("r4-9: the folder is local first, then the logins are restored into it; the share did not get them",
       rc == 0 and c.is_dir() and not c.is_symlink() and (c / ".credentials.json").exists() and files_of(sh2) == before9 and not (sh2 / ".credentials.json").exists())
+
+
+# a *.db file that is not SQLite is saved as it is; a locked real database is not copied plain
+root = env()
+seed()
+w(".codex/state_5.sqlite", "not a database")
+w(".local/share/kiro-cli/data.sqlite3", "x")
+rc, out, err = run("save")
+new_home_same_dest(root, "home2")
+run("restore")
+check("non-SQLite .db files are saved and restored", (m.HOME / ".codex/state_5.sqlite").read_text() == "not a database"
+      and (m.HOME / ".local/share/kiro-cli/data.sqlite3").read_text() == "x")
+# a locked real database (it has the SQLite header) must not fall into the plain copy
+db_ = m.HOME / ".codex/memories_1.sqlite"
+db_.parent.mkdir(parents=True, exist_ok=True)
+c = sqlite3.connect(db_)
+c.execute("create table t(a)")
+c.commit()
+c.close()
+real_connect = m.sqlite3.connect
+def locked(*a, **k):
+    raise sqlite3.OperationalError("database is locked")
+m.sqlite3.connect = locked
+try:
+    with m.snapshot(db_):
+        pass
+    ok = False
+except OSError:
+    ok = True
+finally:
+    m.sqlite3.connect = real_connect
+check("a locked database does not fall into the plain copy", ok)
+
+# a name that differs only by case from a saved file must not overwrite its copy
+root = env()
+seed()
+w(".codex/sessions/a.jsonl", "first")
+run("save")
+tick(minutes=10)
+w(".codex/sessions/A.jsonl", "second")
+run("save")
+files_ = m.jload(m.DEST / "mirror.json", {})["files"]
+check("the saved name keeps its copy, the newcomer is reported and not saved",
+      ".codex/sessions/A.jsonl" not in files_ and not (m.DEST / "mirror/.codex/sessions/A.jsonl").exists()
+      and any("differs only by case" in p and "A.jsonl" in p for p in m.state()["problems"]))
+new_home_same_dest(root, "home2")
+run("restore")
+check("restore gives the saved file back with its own content", (m.HOME / ".codex/sessions/a.jsonl").read_text() == "first")
 
 
 for r in ROOTS:
