@@ -521,8 +521,9 @@ _remove_old_locks() {
 # place (a failed download keeps an old reader); until then, and for ever, both places are read. $1 = root login script.
 _knows() { [[ ! -f "$2" ]] || grep -qF "$1" "$2"; }
 _move_flag() {   # $1 = old name in $HOME, $2 = new name in ~/.maude
-    [[ -e "$HOME/$1" && ! -e "$HOME/.maude/$2" ]] || return 0
+    [[ -e "$HOME/$1" ]] || return 0
     _knows "\"$2\"" "$MAUDE_PY" || return 0
+    if [[ -e "$HOME/.maude/$2" ]]; then rm -f "$HOME/$1"; return 0; fi
     mkdir -p -m 700 "$HOME/.maude" && mv -n "$HOME/$1" "$HOME/.maude/$2" 2>/dev/null || true
 }
 _move_flags() {
