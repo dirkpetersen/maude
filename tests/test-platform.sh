@@ -29,13 +29,13 @@ tree = ast.parse(src, feature_version=(3, 9))  # no syntax newer than 3.9
 want = {"FROZEN", "PLATFORM", "IS_WIN", "IS_MAC", "SANDBOXED", "NATIVE", "FEATURES", "FEATURE_WIDGETS",
         "current_platform", "feature_on", "hidden_widgets", "_outside_json", "read_outside_json",
         "_write_outside_json", "add_outside_json", "remove_outside_json", "_GIT_SECTION",
-        "_git_config_value", "parse_git_origin_url", "_git_config_path", "git_origin_from_config",
+        "_git_config_value", "parse_git_origin_url", "_git_config_path", "_win_local", "git_origin_from_config",
         "is_github_remote", "_load_outside_json", "_update_outside_json", "_read_small", "_SMALL_FILE_MAX",
         "_pkey", "_outside_share"}
 
 def load(platform):
     import stat, tempfile
-    ns = {"os": os, "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "Path": Path,
+    ns = {"os": os, "ntpath": __import__("ntpath"), "re": re, "json": json, "shutil": shutil, "subprocess": subprocess, "Path": Path,
           "stat": stat, "tempfile": tempfile, "unicodedata": unicodedata, "sys": types.SimpleNamespace(platform=platform)}
     for n in tree.body:
         names = {t.id for t in getattr(n, "targets", []) if isinstance(t, ast.Name)} | {getattr(n, "name", "")}

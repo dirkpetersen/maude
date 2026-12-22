@@ -6,11 +6,13 @@ import ast
 import datetime
 import hashlib
 import json
+import ntpath
 import os
 import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,9 +43,14 @@ WANT = {
     "slugify", "clear_project_tag", "claude_projects_dir", "claude_history_names", "move_claude_history", "move_project_record", "pplx_history_file", "move_pplx_history", "valid_project_name", "WIN_RESERVED_RE", "_leave_cwd", "rename_project",
     "KIRO_WSL_URL", "KIRO_WSL_SHA256", "kiro_wsl_script", "kiro_login",
     "BACKUP_TOOL", "BACKUP_MARKER", "backup_after_agent", "WSL_MOVE_TIMEOUT", "WSL_MOVE_CODE", "wsl_move_history", "finish_claude_swap", "read_model", "read_effort", "save_model", "save_effort", "replace_retry", "_mac_has_claude_sessions",
+    "soft_delete", "KEYCHAIN_BEGIN", "KEYCHAIN_END", "KEYCHAIN_BLOCK", "KEYCHAIN_LEGACY_MARKER", "_strip_sentinel_block",
+    "_strip_legacy_keychain_block", "_bash_ok", "_strip_orphan_fi_before_keychain", "_normalise_keychain_pipeline",
+    "_read_bashrc", "_write_bashrc", "fix_bashrc_orphan_fi", "add_keychain_to_bashrc", "stop_kanna",
+    "_win_local", "_git_config_path", "_read_small", "_SMALL_FILE_MAX", "_GIT_SECTION", "_git_config_value",
+    "parse_git_origin_url", "git_origin_from_config", "git_remote_origin_url",
 }
 src = open(sys.argv[1], encoding="utf-8").read()
-ns = {"hashlib": hashlib, "os": os, "re": re, "json": json, "time": time, "tempfile": tempfile, "shutil": shutil, "signal": signal, "shlex": shlex,
+ns = {"ntpath": ntpath, "stat": stat, "hashlib": hashlib, "os": os, "re": re, "json": json, "time": time, "tempfile": tempfile, "shutil": shutil, "signal": signal, "shlex": shlex,
       "subprocess": subprocess, "urllib": urllib, "datetime": datetime.datetime, "Path": Path,
       "unicodedata": unicodedata, "sys": sys, "IS_WIN": False, "IS_MAC": False, "NATIVE": False}
 flags = __future__.annotations.compiler_flag
