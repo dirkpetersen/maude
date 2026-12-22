@@ -14,13 +14,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import urllib.request
 from pathlib import Path
 
 WANT = {
-    "content_mtime", "KIRO_MIN_VERSION", "kiro_version", "kiro_min_check",
+    "content_mtime", "_MTIMES", "DATES_FILE", "_DATES_LOCK", "_read_dates", "save_dates", "move_date", "KIRO_MIN_VERSION", "kiro_version", "kiro_min_check",
     "MODEL_AUTO", "DEFAULT_MODEL", "STATE_DIR", "MODEL_FILE", "OLD_MODEL_FILE", "AGENTS", "AI_TOOLS", "AGENT_DISPLAY", "agent_display", "DEFAULT_TOOL",
     "TOOL_FILE", "OLD_TOOL_FILE", "AGENT_MODELS_FILE", "NATIVE_APPROVED_AGENTS", "FALLBACK_AGENT", "SETTINGS_FILE",
     "SETTINGS_DEFAULTS", "EFFORTS", "DEFAULT_EFFORT", "EFFORT_LABELS", "EFFORT_AGENTS", "RESUME_FALLBACK_AGENTS",
@@ -43,7 +44,7 @@ WANT = {
     "BACKUP_TOOL", "BACKUP_MARKER", "backup_after_agent", "WSL_MOVE_TIMEOUT", "WSL_MOVE_CODE", "wsl_move_history", "finish_claude_swap", "read_model", "read_effort", "save_model", "save_effort", "replace_retry", "_mac_has_claude_sessions",
 }
 src = open(sys.argv[1], encoding="utf-8").read()
-ns = {"hashlib": hashlib, "os": os, "re": re, "json": json, "time": time, "tempfile": tempfile, "shutil": shutil, "signal": signal, "shlex": shlex,
+ns = {"hashlib": hashlib, "os": os, "re": re, "json": json, "time": time, "tempfile": tempfile, "shutil": shutil, "signal": signal, "shlex": shlex, "threading": threading,
       "subprocess": subprocess, "urllib": urllib, "datetime": datetime.datetime, "Path": Path,
       "unicodedata": unicodedata, "sys": sys, "IS_WIN": False, "IS_MAC": False, "NATIVE": False}
 flags = __future__.annotations.compiler_flag

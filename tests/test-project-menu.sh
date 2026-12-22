@@ -91,7 +91,9 @@ echo s > "$d/home/.claude/projects/$ENC/a.jsonl"
 out=$(py "P = '$RP'
 save_project(P + '/old-app', tag='work', agent='Claude Code', provider='foundry', model='opus')
 pplx_history_file(P + '/old-app').write_text('[]')
+save_dates({P + '/old-app': 5.0})
 new, msg = rename_project(P + '/old-app', 'new app', P)
+assert _read_dates() == {P + '/new-app': 5.0}, _read_dates()
 (str(new), msg, project_tag(P + '/new-app'), project_tag(P + '/old-app'), pplx_history_file(P + '/new-app').exists(), os.path.isdir(P + '/old-app'))")
 assert_contains "rename returns the new path" "$RP/new-app" "$out"
 assert_contains "rename message about other agents" "Other agents start a new session in the renamed folder." "$out"
