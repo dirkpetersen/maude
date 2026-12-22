@@ -58,7 +58,8 @@ A = [".claude.json", ".claude/.maude-local", ".claude/.credentials.json", ".clau
      ".maude/settings.json", ".maude/keys", ".maude/anthropic-key", ".maude/opencode-key", ".maude/project-tags.json",
      ".maude/agent-models.json", ".maude/maude-model", ".maude/maude-tool", ".maude/crush",
      ".azure/clauderc", ".azure/clauderc.inactive", ".azure/config", ".azure/azureProfile.json", ".azure/msal_token_cache.json",
-     ".aws", ".gitconfig", ".ssh", ".gnupg", ".maude-tui-disabled", ".maude-perplexity"]
+     ".aws", ".gitconfig", ".ssh", ".gnupg", ".maude-tui-disabled", ".maude-perplexity",
+     ".maude/tui-disabled", ".maude/perplexity-mcp"]
 M = [".claude",                                                                # ALL of it (a local ~/.claude), except CLAUDE_SKIP
      ".codex/sessions", ".codex/history.jsonl", ".codex/session_index.jsonl", ".codex/memories_1.sqlite",
      ".codex/state_5.sqlite", ".codex/thread_history_1.sqlite", ".kiro/sessions", ".kiro/session-index",

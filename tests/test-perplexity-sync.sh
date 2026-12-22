@@ -32,7 +32,7 @@ cat > "$d/run.py" <<'PY'
 import ast, os, subprocess, sys
 from pathlib import Path
 src = open(sys.argv[1]).read()
-want = {"PLATFORM", "IS_WIN", "IS_MAC", "PERPLEXITY_FLAG", "PERPLEXITY_NAME", "PERPLEXITY_URL", "_claude_mcp",
+want = {"PLATFORM", "IS_WIN", "IS_MAC", "PERPLEXITY_FLAGS", "flag_on", "PERPLEXITY_NAME", "PERPLEXITY_URL", "_claude_mcp",
         "sync_perplexity", "remove_perplexity", "plat_tool", "plat_real_claude", "_child_env",
         "current_platform", "scrub_env", "PLATFORM_ENV", "ALWAYS_SCRUB_ENV"}
 ns = {"os": os, "sys": sys, "subprocess": subprocess, "Path": Path, "shutil": __import__("shutil")}
@@ -60,6 +60,16 @@ assert_eq "on, connected"      "mcp get $U;" "$(run on ok)"
 assert_eq "off, exists: untouched" ""  "$(run off ok)"
 assert_eq "off, missing: untouched" "" "$(run off missing)"
 assert_eq "untick removes"     "mcp remove --scope user $U;" "$(run off ok remove_perplexity)"
+
+mkdir -p "$d/home/.maude"
+both() { : > "$d/home/.maude/perplexity-mcp"; : > "$d/home/.maude-perplexity"; }
+get() { rm -f "$d/calls"; ( HOME="$d/home" PATH="$d/bin:$PATH" CALLS="$d/calls" FAKE_GET=ok python3 -I "$d/run.py" "$MAUDE_PY" ) >/dev/null 2>&1
+  tr "\n" ";" < "$d/calls" 2>/dev/null || true; }
+rm -f "$d/home/.maude-perplexity"; : > "$d/home/.maude/perplexity-mcp"
+assert_eq "new flag place: on"  "mcp get $U;" "$(get)"
+both
+assert_eq "both places: on"     "mcp get $U;" "$(get)"
+rm -f "$d/home/.maude/perplexity-mcp" "$d/home/.maude-perplexity"
 
 # Missing claude binary must not crash (PATH holds python3 only, via a symlink dir).
 mkdir -p "$d/pybin"; ln -s "$(command -v python3)" "$d/pybin/python3"

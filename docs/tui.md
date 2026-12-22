@@ -16,7 +16,7 @@ Projects are sorted by last change, newest first. After you close a project, the
 
 | Control | What it does |
 |---------|--------------|
-| Autostart | The TUI starts at every new terminal. Clear the box to opt out. This creates `~/.maude-tui-disabled`, and you get the text banner instead. |
+| Autostart | The TUI starts at every new terminal. Clear the box to opt out. This creates `~/.maude/tui-disabled`, and you get the text banner instead. |
 | Clear History | Off by default. When ticked, the next project you open starts Claude Code with no earlier conversation (no `--continue`). It is reset after each launch. |
 | Agent | `Antigravity`, `Claude Code`, `Codex`, `Crush`, `GitHub Copilot CLI`, `Grok CLI`, `Kiro CLI`, `OpenCode` or `Perplexity CLI` (alphabetical by display name). Saved in `~/.maude/maude-tool`. The column shows `Grok` and `GH Copilot` for `Grok CLI` and `GitHub Copilot CLI`, and `Perplexity` for `Perplexity CLI`, a small chat with Perplexity Sonar that Maude brings itself (provider: your Perplexity key; Work by default; `/search <query>`, `/clear`, `/model <id>`, Escape quits). |
 | Model | The models of the chosen agent. The first entry is always `auto`: Maude passes no model flag and the agent uses its own default. The list changes when you pick another agent (see below). A new user starts on Claude Code with `opus`; every other agent starts on `auto`. Claude Code's choice is saved in `~/.maude/maude-model` (`opus`; an empty model means Claude Code `auto`; an old `,high` suffix is still read and ignored). The model of every other agent is saved in `~/.maude/agent-models.json`, and comes back when you pick that agent again. |

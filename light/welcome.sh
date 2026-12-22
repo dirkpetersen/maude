@@ -45,10 +45,10 @@ if [[ -t 1 ]] && [[ -z "$MAUDE_WELCOMED" ]] && command -v keychain >/dev/null 2>
     unset _maude_key _k
 fi
 
-# Auto-start the TUI by default; users can opt out with ~/.maude-tui-disabled.
+# Auto-start the TUI by default; users can opt out with ~/.maude/tui-disabled (old place: ~/.maude-tui-disabled).
 # Guard with MAUDE_WELCOMED so we don't re-launch when .bashrc re-sources
 # this script (it is already sourced via /etc/profile.d on login shells).
-if [[ -t 1 ]] && [[ -z "$MAUDE_WELCOMED" ]] && [[ ! -f "$HOME/.maude-tui-disabled" ]] && command -v maude >/dev/null 2>&1; then
+if [[ -t 1 ]] && [[ -z "$MAUDE_WELCOMED" ]] && [[ ! -f "$HOME/.maude/tui-disabled" && ! -f "$HOME/.maude-tui-disabled" ]] && command -v maude >/dev/null 2>&1; then
     export MAUDE_WELCOMED=1
     maude tui
     return 0 2>/dev/null || true

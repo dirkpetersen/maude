@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# test-no-update.sh - MAUDE_NO_UPDATE / ~/.maude-no-update switch, and the parallel libs job of 'maude update'.
+# test-no-update.sh - MAUDE_NO_UPDATE / ~/.maude/no-update (old: ~/.maude-no-update) switch, and the parallel libs job of 'maude update'.
 # curl, claude and urlopen are faked; the real HOME is never touched.
 set -u
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -19,7 +19,7 @@ mkdir -p "$d/h/.local/bin"; cp "$d/bin/claude" "$d/h/.local/bin/claude"
 
 # run NAME ENVVALUE(or -) FILE(0/1)  -> prints what maude_maybe_update printed
 sw() { # $1 = env value or "-" for unset, $2 = 1 to create the flag file
-    rm -f "$d/h/.maude-no-update" "$d/claude.calls"; rm -f "$d/h/.local/share/maude/.last-maude-update" "$d/h/.claude/.last-update-check"
+    rm -f "$d/h/.maude-no-update" "$d/h/.maude/no-update" "$d/claude.calls"; rm -f "$d/h/.local/share/maude/.last-maude-update" "$d/h/.claude/.last-update-check"
     [[ "$2" == 1 ]] && : > "$d/h/.maude-no-update"
     ( HOME="$d/h"; unset MAUDE_NO_UPDATE; [[ "$1" != - ]] && export MAUDE_NO_UPDATE="$1"
       maude_maybe_update; claude_maybe_update; echo "rc=$?" ) 2>&1
@@ -38,6 +38,12 @@ out=$(sw 0 1)
 assert_contains "MAUDE_NO_UPDATE=0 overrides the file" "UPDATE-RAN" "$out"
 out=$(sw "" 1)
 assert_eq "empty variable falls back to the file" "rc=0" "$out"
+mkdir -p "$d/h/.maude"
+for c in new both; do
+    : > "$d/h/.maude/no-update"; rm -f "$d/h/.maude-no-update"; [[ $c == both ]] && : > "$d/h/.maude-no-update"
+    assert_eq "flag file ($c place): switch on" "0" "$( (HOME="$d/h"; unset MAUDE_NO_UPDATE; maude_no_update); echo $?)"
+done
+rm -f "$d/h/.maude/no-update" "$d/h/.maude-no-update"
 assert_contains "help lists the switch" "Automatic updates are off" \
   "$( (HOME="$d/h"; MAUDE_NO_UPDATE=1; YELLOW=''; CYAN=''; BOLD=''; NC=''; eval "$(sed -n '/^show_help() {/,/^}/p' "$R/light/maude")"; show_help) 2>&1 )"
 
@@ -109,14 +115,15 @@ import ast, os, sys, time, datetime as _dt, urllib.request
 from pathlib import Path
 home = Path(sys.argv[2]); os.environ["HOME"] = str(home)
 src = open(sys.argv[1]).read(); tree = ast.parse(src)
-want = {"updates_off", "maybe_self_update", "maybe_update_models", "agent_update_question", "offer_agent_update", "agent_update_due"}
+want = {"flag_on", "set_flag", "migrate_flags", "updates_off", "migrate_update_stamp", "maybe_self_update", "maybe_update_models", "agent_update_question", "offer_agent_update", "agent_update_due"}
 class DT(_dt.datetime):
     @classmethod
     def now(cls, tz=None): return cls(2026, 1, 5, 13, 0)
 calls = []
-ns = dict(__file__=str(home/"maude.py"), os=os, sys=sys, time=time, Path=Path, urllib=urllib, datetime=DT, UPDATE_HOUR=12, UPDATE_STAMP=home/"stamp",
+ns = dict(__file__=str(home/"maude.py"), os=os, sys=sys, time=time, Path=Path, urllib=urllib, datetime=DT, UPDATE_HOUR=12, UPDATE_STAMP=home/"stamp", OLD_UPDATE_STAMP=home/"oldstamp",
           MODELS_STAMP=home/"mstamp", UPDATE_URL="u", MODELS_URL="u", DEFAULT_TOOL="Claude Code", PPLX_AGENT="Perplexity CLI",
-          AGENT_BIN={"Codex": "codex"}, IS_WIN=False, IS_MAC=False, AGENT_UPDATE_SECS=7*86400, FROZEN=False,
+          AGENT_BIN={"Codex": "codex"},
+          NOUPDATE_FLAGS=(home/".maude"/"no-update", home/".maude-no-update"), IS_WIN=False, IS_MAC=False, AGENT_UPDATE_SECS=7*86400, FROZEN=False,
           sandbox_agent_path=lambda b: "/x", read_agent_updates=lambda: {}, agent_update_prompt=lambda t, s, n: "Update? [Y/n] ",
           record_agent_update=lambda t, n=None: calls.append("record"), agent_display=lambda t: t,
           validate_models_bytes=lambda b: False, maude_dir=lambda: None, Path_=Path)
@@ -139,6 +146,16 @@ print("on-none", "urlopen" in c and "fetch" in c and "ask" in c and "upgrade" in
 for env, flag in (("1", False), (None, True), ("yes", False)):
     c, q, st = run(env, flag); print("off", env, flag, c == [] and q is None and not st)
 c, q, st = run("0", True); print("zero-overrides", "urlopen" in c and "ask" in c)
+ns["UPDATE_STAMP"] = new = home/"fresh"/".maude"/"tui-last-update"; old = home/"oldstamp"
+new.parent.parent.mkdir(); old.write_text("2026-01-05\n")
+calls.clear(); os.environ["MAUDE_NO_UPDATE"] = "0"; ns["maybe_self_update"]()
+old_flag, new_flag = home/".maude-no-update", home/".maude"/"no-update"
+ns["DISABLE_FLAGS"] = ns["PERPLEXITY_FLAGS"] = (home/".maude"/"x", home/".x")
+old_flag.touch(); ns["migrate_flags"]()
+print("flag-moved", new_flag.exists() and not old_flag.exists())
+old_flag.touch(); ns["set_flag"](ns["NOUPDATE_FLAGS"], False)
+print("flag-off", not old_flag.exists() and not new_flag.exists())
+print("migrated", not old.exists() and new.read_text() == "2026-01-05\n" and calls == [], oct(new.parent.stat().st_mode & 0o777))
 PY
 out=$(python3 "$d/py.py" "$R/light/maude.py" "$d/h" 2>&1)
 assert_contains "python: updates run without the switch" "on-none True" "$out"
@@ -146,4 +163,21 @@ assert_contains "python: variable switches off" "off 1 False True" "$out"
 assert_contains "python: flag file switches off" "off None True True" "$out"
 assert_contains "python: any non-zero value switches off" "off yes False True" "$out"
 assert_contains "python: 0 overrides the file" "zero-overrides True" "$out"
+assert_contains "python: old flag file moved into ~/.maude" "flag-moved True" "$out"
+assert_contains "python: switching off removes both places" "flag-off True" "$out"
+assert_contains "python: old stamp moved to ~/.maude (0700), no download" "migrated True 0o700" "$out"
+# ── bash: 'maude update' moves the flags only when the installed readers know the new place ──
+eval "$(sed -n '/^_knows() {/,/^# Gemini was replaced/p' "$R/light/maude")"
+m="$d/mig"
+mig() { # $1 = login script text, $2 = maude.py text
+    rm -rf "$m"; mkdir -p "$m/lib"
+    echo "$1" > "$m/lib/welcome.sh"; echo "$2" > "$m/maude.py"
+    : > "$m/.maude-tui-disabled"; : > "$m/.maude-perplexity"; : > "$m/.maude-no-update"
+    ( HOME="$m"; MAUDE_LIB_DIR="$m/lib"; MAUDE_PY="$m/maude.py"; MAUDE_BACKUP_PY="$m/none"; _move_flags "$m/nostub" )
+    (cd "$m" && ls -d .maude-* .maude/* 2>/dev/null | LC_ALL=C sort | tr '\n' ' ')
+}
+new='"tui-disabled" "perplexity-mcp" "no-update"'
+assert_eq "new readers: all three moved" ".maude/no-update .maude/perplexity-mcp .maude/tui-disabled " "$(mig .maude/tui-disabled "$new")"
+assert_eq "old welcome.sh: Autostart flag stays" ".maude-tui-disabled .maude/no-update .maude/perplexity-mcp " "$(mig .maude-tui-disabled "$new")"
+assert_eq "old maude.py: nothing moves" ".maude-no-update .maude-perplexity .maude-tui-disabled " "$(mig .maude/tui-disabled old)"
 suite_summary

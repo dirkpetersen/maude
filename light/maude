@@ -22,11 +22,11 @@ RED='\033[0;31m'
 BOLD='\033[1m'
 NC='\033[0m'
 
-# Update switch: MAUDE_NO_UPDATE=1 (any non-empty value except 0), or the file ~/.maude-no-update.
+# Update switch: MAUDE_NO_UPDATE=1 (any non-empty value except 0), or the file ~/.maude/no-update (old place: ~/.maude-no-update).
 # MAUDE_NO_UPDATE=0 overrides the file. The file works at login, before ~/.bashrc runs.
 # Skips only the automatic updates; a typed `maude update` still runs.
 maude_no_update() {
-    if [[ -n "${MAUDE_NO_UPDATE-}" ]]; then [[ "$MAUDE_NO_UPDATE" != 0 ]]; else [[ -e "$HOME/.maude-no-update" ]]; fi
+    if [[ -n "${MAUDE_NO_UPDATE-}" ]]; then [[ "$MAUDE_NO_UPDATE" != 0 ]]; else [[ -e "$HOME/.maude/no-update" || -e "$HOME/.maude-no-update" ]]; fi
 }
 
 # ── Help ──────────────────────────────────────────────────────────────
@@ -44,7 +44,7 @@ show_help() {
     echo -e "  ${CYAN}maude update${NC}              Update Claude Code, Bun, the maude TUI, and kanna"
     echo -e "  ${CYAN}maude help${NC}                Show this help message"
     if maude_no_update; then
-        echo -e "  ${YELLOW}Automatic updates are off${NC} (MAUDE_NO_UPDATE or ~/.maude-no-update); 'maude update' still works"
+        echo -e "  ${YELLOW}Automatic updates are off${NC} (MAUDE_NO_UPDATE or ~/.maude/no-update); 'maude update' still works"
     fi
     echo ""
     echo "Examples:"
@@ -491,9 +491,11 @@ _wait_jobs() {
 # update_all can keep it. $1 = quiet: skip silently when it is held.
 _update_unlock() { exec 8>&-; }
 _update_lock() {
-    local f="$HOME/.maude-update.lock" pid when
+    local f="$HOME/.maude/update.lock" pid when
     # Self-update re-exec: fd 8 and its lock were inherited across exec (same PID), so no gap.
-    [[ "${_MAUDE_UPDATE_STAGE2:-0}" == 1 ]] && flock -n 8 2>/dev/null && return 0
+    # An older script hands over fd 8 on ~/.maude-update.lock: then lock the new file (that closes the old one).
+    [[ "${_MAUDE_UPDATE_STAGE2:-0}" == 1 && /proc/self/fd/8 -ef "$f" ]] && flock -n 8 2>/dev/null && return 0
+    mkdir -p -m 700 "$HOME/.maude"
     exec 8>>"$f" || return 0
     if ! flock -n 8; then
         exec 8>&-
@@ -505,6 +507,33 @@ _update_lock() {
     fi
     : > "$f"
     echo "$$ $(date +%H:%M:%S)" >&8
+}
+
+# The lock files moved into ~/.maude: remove the old ones, but never one that somebody still holds.
+_remove_old_locks() {
+    local f
+    for f in "$HOME/.maude-update.lock" "$HOME/.maude-pkg-install.lock"; do
+        if [[ -f "$f" ]]; then ( flock -n 9 && rm -f "$f" ) 9<"$f" || true; fi
+    done
+}
+
+# Move the old flag files (user choices) into ~/.maude. A flag moves only when every installed reader knows the new
+# place (a failed download keeps an old reader); until then, and for ever, both places are read. $1 = root login script.
+_knows() { [[ ! -f "$2" ]] || grep -qF "$1" "$2"; }
+_move_flag() {   # $1 = old name in $HOME, $2 = new name in ~/.maude
+    [[ -e "$HOME/$1" && ! -e "$HOME/.maude/$2" ]] || return 0
+    _knows "\"$2\"" "$MAUDE_PY" || return 0
+    mkdir -p -m 700 "$HOME/.maude" && mv -n "$HOME/$1" "$HOME/.maude/$2" 2>/dev/null || true
+}
+_move_flags() {
+    local login="${1:-/etc/profile.d/maude-welcome.sh}"
+    # the thin stub loads the user's welcome.sh; an old full script reads only the old place
+    if [[ ! -f "$login" ]] || grep -q '\.local/lib/maude/welcome\.sh' "$login"; then login="$MAUDE_LIB_DIR/welcome.sh"; fi
+    if _knows '.maude/tui-disabled' "$login" && _knows '".maude/tui-disabled"' "$MAUDE_BACKUP_PY"; then
+        _move_flag .maude-tui-disabled tui-disabled
+    fi
+    if _knows '".maude/perplexity-mcp"' "$MAUDE_BACKUP_PY"; then _move_flag .maude-perplexity perplexity-mcp; fi
+    _move_flag .maude-no-update no-update
 }
 
 # Gemini was replaced by Antigravity. Once per sandbox (marker ~/.maude/gemini-removed): remove the Maude-managed
@@ -529,7 +558,8 @@ _remove_gemini_once() {
     rm -f "$HOME/.local/lib/maude/gemini.sh"   # an old wrapper whose self-update failed would otherwise reinstall it
     if [[ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]] || command -v bun >/dev/null 2>&1; then
         local _b; _b="${BUN_INSTALL:-$HOME/.bun}/bin/bun"; [[ -x "$_b" ]] || _b=bun
-        ( flock -w 600 9 2>/dev/null || true; timeout -k 10 120 "$_b" remove -g @google/gemini-cli >/dev/null 2>&1 || true ) 9>"$HOME/.maude-pkg-install.lock"
+        mkdir -p -m 700 "$HOME/.maude"
+        ( flock -w 600 9 2>/dev/null || true; timeout -k 10 120 "$_b" remove -g @google/gemini-cli >/dev/null 2>&1 || true ) 9>"$HOME/.maude/pkg-install.lock"
     fi
     mkdir -p -m 700 "$HOME/.maude" && : > "$marker"
 }
@@ -541,6 +571,7 @@ _update_bun() {
     local bin="${BUN_INSTALL:-$HOME/.bun}/bin/bun" before after rc=0
     [[ -x "$bin" ]] || bin=$(command -v bun 2>/dev/null) || true
     if [[ -z "$bin" ]]; then echo "skipped"; return 0; fi
+    mkdir -p -m 700 "$HOME/.maude"
     (
         flock -w 600 9 2>/dev/null || true
         before=$("$bin" --version 2>/dev/null)
@@ -556,7 +587,7 @@ _update_bun() {
         else
             echo "bun:already up to date${after:+ (v${after})}"
         fi
-    ) 9>"$HOME/.maude-pkg-install.lock"
+    ) 9>"$HOME/.maude/pkg-install.lock"
 }
 
 # Pin GH_RAW to the commit the branch points at now. raw.githubusercontent.com caches a branch URL for
@@ -643,7 +674,7 @@ update_all() {
     # back out, so they serialize their whole install+strip on ~/.bashrc.lock
     # (fd 200); (2) the bun/npm global package store — kanna, bun itself, opencode
     # and the codex/grok npm fallbacks serialize their installs on
-    # ~/.maude-pkg-install.lock (fd 9). Deliberately NOT parallelized:
+    # ~/.maude/pkg-install.lock (fd 9). Deliberately NOT parallelized:
     # mom upgrade -y (the Ubuntu package manager step, further below) —
     # apt/dpkg operations don't compose safely with concurrent runs and always
     # run solo.
@@ -663,6 +694,7 @@ update_all() {
             || JERR[$1]="${TMPDIR:-/tmp}/maude-update.$$.$1.err"
     }
 
+    _remove_old_locks
     _remove_gemini_once
     echo -e "${BOLD}Starting parallel updates (Claude Code, statusline, maude TUI, kanna, pplx, libraries)...${NC}"
     echo ""
@@ -703,7 +735,8 @@ update_all() {
       if _fetch_maude_py "$ts"; then
           # Mark today's daily-update stamp so maude.py's own self-update
           # doesn't re-fetch on the next launch.
-          date +%Y-%m-%d > "$HOME/.maude-tui-last-update"
+          mkdir -p -m 700 "$HOME/.maude"
+          date +%Y-%m-%d > "$HOME/.maude/tui-last-update"
           # Purge stale bytecache so Python executes the new source immediately.
           rm -rf "$(dirname "$MAUDE_PY")/__pycache__"
       else
@@ -721,7 +754,8 @@ update_all() {
     ( if command -v bun >/dev/null 2>&1; then
           # flock serializes global package installs across the concurrent
           # `maude update` jobs (bun/npm share a global store).
-          ( flock -w 600 9 2>/dev/null || true; timeout -k 10 "${MAUDE_PKG_TIMEOUT:-300}" bun install -g "$KANNA_PKG" || { _r=$?; [[ $_r == 124 || $_r == 137 ]] && echo "install timed out after ${MAUDE_PKG_TIMEOUT:-300} s" >&2; exit $_r; } ) 9>"$HOME/.maude-pkg-install.lock"
+          mkdir -p -m 700 "$HOME/.maude"
+          ( flock -w 600 9 2>/dev/null || true; timeout -k 10 "${MAUDE_PKG_TIMEOUT:-300}" bun install -g "$KANNA_PKG" || { _r=$?; [[ $_r == 124 || $_r == 137 ]] && echo "install timed out after ${MAUDE_PKG_TIMEOUT:-300} s" >&2; exit $_r; } ) 9>"$HOME/.maude/pkg-install.lock"
       else
           echo "bun is not installed; skipping kanna update"
           exit 1
@@ -921,6 +955,7 @@ update_all() {
         echo -e "${YELLOW}  ✗ welcome.sh download missing or invalid (kept existing copy)${NC}"
         rc=1
     fi
+    _move_flags
     if [[ -f /etc/profile.d/maude-welcome.sh ]] \
        && ! grep -q '\.local/lib/maude/welcome\.sh' /etc/profile.d/maude-welcome.sh 2>/dev/null; then
         echo -e "${YELLOW}  Note: your login still uses the old welcome script; the refresh above won't${NC}"

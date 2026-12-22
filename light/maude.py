@@ -1064,14 +1064,42 @@ def plat_open_url(url: str) -> bool:
 
 PROJECTS_DIR = plat_projects_dir()
 DELETED_DIR  = PROJECTS_DIR / ".deleted"
-DISABLE_FLAG   = Path.home() / ".maude-tui-disabled"
-PERPLEXITY_FLAG = Path.home() / ".maude-perplexity"
+# User choices: (new place, old place). Either file means "set"; switching off removes both.
+DISABLE_FLAGS = (Path.home() / ".maude" / "tui-disabled", Path.home() / ".maude-tui-disabled")
+PERPLEXITY_FLAGS = (Path.home() / ".maude" / "perplexity-mcp", Path.home() / ".maude-perplexity")
+NOUPDATE_FLAGS = (Path.home() / ".maude" / "no-update", Path.home() / ".maude-no-update")
+
+
+def flag_on(flags) -> bool:
+    return any(p.exists() for p in flags)
+
+
+def set_flag(flags, on: bool) -> None:
+    if on:
+        flags[0].parent.mkdir(mode=0o700, exist_ok=True)
+        flags[0].touch()
+    else:
+        for p in flags:
+            p.unlink(missing_ok=True)
+
+
+def migrate_flags() -> None:
+    """Windows and macOS only: move the old flag files into ~/.maude. In the sandbox `maude update` does it, because
+    only it can tell that the installed welcome.sh, `maude` and backup tool already read the new places."""
+    for new, old in (DISABLE_FLAGS, PERPLEXITY_FLAGS, NOUPDATE_FLAGS):
+        try:
+            if old.exists() and not new.exists():
+                new.parent.mkdir(mode=0o700, exist_ok=True)
+                old.rename(new)
+        except OSError:
+            pass  # the old file stays and is still read
 PERPLEXITY_NAME = "perplexity-computer"
 PERPLEXITY_URL  = "https://www.perplexity.ai/rest/computer/mcp"
 KANNA_CMD    = "kanna"
 KANNA_PORT   = 3210
 UPDATE_URL   = "https://raw.githubusercontent.com/dirkpetersen/maude/main/light/maude.py"
-UPDATE_STAMP = Path.home() / ".maude-tui-last-update"
+UPDATE_STAMP = Path.home() / ".maude" / "tui-last-update"
+OLD_UPDATE_STAMP = Path.home() / ".maude-tui-last-update"  # previous location
 UPDATE_HOUR  = 12  # local-time hour (noon) after which the daily refresh fires
 
 MODEL_AUTO    = "auto"          # built-in first model of every agent: pass no model flag at all
@@ -1277,15 +1305,29 @@ def import_check_update(path: str, timeout: int = 30) -> str:
 
 
 def updates_off() -> bool:
-    """Update switch: MAUDE_NO_UPDATE=1 (non-empty, not 0), else the file ~/.maude-no-update; 0 overrides the file.
+    """Update switch: MAUDE_NO_UPDATE=1 (non-empty, not 0), else the file ~/.maude/no-update (or the old
+    ~/.maude-no-update); 0 overrides the file.
     Only the automatic updates ask it; a hand-started update (`maude update`, Update Maude button) ignores it."""
     v = os.environ.get("MAUDE_NO_UPDATE", "")
-    return v != "0" if v else (Path.home() / ".maude-no-update").exists()
+    return v != "0" if v else flag_on(NOUPDATE_FLAGS)
+
+
+def migrate_update_stamp() -> None:
+    """Move the old update stamp into ~/.maude, so the move costs no extra download."""
+    try:
+        old = OLD_UPDATE_STAMP.read_bytes()
+        UPDATE_STAMP.parent.mkdir(mode=0o700, exist_ok=True)
+        if not UPDATE_STAMP.exists():
+            UPDATE_STAMP.write_bytes(old)
+        OLD_UPDATE_STAMP.unlink()
+    except OSError:
+        pass
 
 
 def maybe_self_update() -> None:
     """Refresh maude.py from GitHub once per day, at or after noon local time.
     The new version takes effect on the next launch."""
+    migrate_update_stamp()
     now = datetime.now()
     if now.hour < UPDATE_HOUR or updates_off():
         return
@@ -1324,6 +1366,7 @@ def maybe_self_update() -> None:
         pplx = target.with_name(PPLX_SCRIPT)  # keep the Perplexity CLI in step with maude.py
         if pplx.is_file() and not FROZEN:
             fetch_pplx_tui(pplx, say=lambda m: None)
+        UPDATE_STAMP.parent.mkdir(mode=0o700, exist_ok=True)
         UPDATE_STAMP.write_text(today)
     except Exception as err:
         print(f"maude: update check failed ({err}); using cached version",
@@ -1931,14 +1974,14 @@ def _claude_mcp(*args: str, capture: bool = False):
 
 
 def sync_perplexity() -> None:
-    """Add + sign in to the user-scope Perplexity MCP connector when PERPLEXITY_FLAG is set.
+    """Add + sign in to the user-scope Perplexity MCP connector when the Perplexity flag is set.
 
     Never raises: the project must open even if this fails. Removal happens only
     when the box is unticked (remove_perplexity), so a connector the user added
     by hand is not touched while the box has never been ticked.
     """
     try:
-        if not PERPLEXITY_FLAG.exists():
+        if not flag_on(PERPLEXITY_FLAGS):
             return
         r = _claude_mcp("get", PERPLEXITY_NAME, capture=True)
         exists = r.returncode == 0
@@ -9820,8 +9863,8 @@ class MaudeApp(App):
                 yield Static("─" * 28, id="divider3")
                 # One column of one-line checkboxes (box to the left of the label), boxes aligned.
                 yield Checkbox("Clear History", value=False, id="fresh-context")
-                yield Checkbox("Perplexity MCP", value=PERPLEXITY_FLAG.exists(), id="perplexity")
-                yield Checkbox("Autostart", value=not DISABLE_FLAG.exists(), id="autostart")
+                yield Checkbox("Perplexity MCP", value=flag_on(PERPLEXITY_FLAGS), id="perplexity")
+                yield Checkbox("Autostart", value=not flag_on(DISABLE_FLAGS), id="autostart")
                 yield Static(
                     Text.assemble(
                         ("  maude ", "#505050"),
@@ -9850,6 +9893,9 @@ class MaudeApp(App):
     def on_mount(self) -> None:
         self._kanna_proc: subprocess.Popen | None = None
         self._dates_dirty = False
+        migrate_update_stamp()
+        if IS_WIN or IS_MAC:
+            migrate_flags()
         migrate_parked_clauderc()  # before the first clauderc read; once in effect
         finish_claude_swap()
         migrate_default_mode()  # sandbox only, once
@@ -10408,20 +10454,20 @@ class MaudeApp(App):
     @on(Checkbox.Changed, "#autostart")
     def autostart_toggled(self, event: Checkbox.Changed) -> None:
         if event.value:
-            DISABLE_FLAG.unlink(missing_ok=True)
+            set_flag(DISABLE_FLAGS, False)
             self.notify("TUI will launch automatically with Maude")
         else:
-            DISABLE_FLAG.touch()
+            set_flag(DISABLE_FLAGS, True)
             self.notify("TUI auto-start disabled (text banner instead)")
 
     @on(Checkbox.Changed, "#perplexity")
     def perplexity_toggled(self, event: Checkbox.Changed) -> None:
         try:
             if event.value:
-                PERPLEXITY_FLAG.touch()
+                set_flag(PERPLEXITY_FLAGS, True)
                 self.notify("Perplexity connector will be set up when you open a project")
             else:
-                PERPLEXITY_FLAG.unlink(missing_ok=True)
+                set_flag(PERPLEXITY_FLAGS, False)
                 remove_perplexity()
                 self.notify("Perplexity connector removed")
         except OSError as e:

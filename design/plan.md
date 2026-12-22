@@ -140,8 +140,8 @@ Class: **A** = archive (logins and settings), **M** = mirror (history, changed f
 | `~/.gitconfig` | Git identity, signing | A | V |
 | `~/.ssh/` (all except `agent/`, `controlmasters/`, sockets) | keys, config, known_hosts | A, modes `0700` dir and `0600` private files | V |
 | `~/.gnupg/` (all except sockets `S.*`, `.#lk*`, `random_seed`) | signing keys | A, mode `0700` | V |
-| `~/.maude-tui-disabled`, `~/.maude-perplexity` | opt-out flags | A | V |
-| `~/.maude-update.lock`, `.maude-pkg-install.lock`, `.maude-tui-last-update`, `.keychain/` | locks, stamps, agent pids | X | V |
+| `~/.maude/tui-disabled`, `~/.maude/perplexity-mcp` | opt-out flags | A | V |
+| `~/.maude/update.lock`, `.maude/pkg-install.lock`, `.maude/tui-last-update`, `.keychain/` | locks, stamps, agent pids | X | V |
 | `~/.bashrc` | PATH hook, keychain block, vendor lines | not saved as a file. Only the block between `# >>> Maude keychain BEGIN` and `END` (`maude.py:5151`) goes into the archive as a text member; restore adds it again if missing | V |
 | `~/.kanna/data` | links to `<share>/.kanna/data` today | unchanged in A (PROPOSAL). It stays on the share and survives teardown. Not checked: whether kanna keeps SQLite there | U |
 

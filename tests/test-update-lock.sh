@@ -43,6 +43,28 @@ el=${out##*elapsed=}
 [[ "$el" -le 20 ]] && r=ok || r="slow($el)"
 assert_eq "hung bun was cut off quickly" "ok" "$r"
 
+# ── Files live in ~/.maude; the old ones are removed ────────────────
+fh="$d/fresh"; mkdir -p "$fh" "$d/okbin"
+printf '#!/bin/sh\necho "$@" >> "$HOME/bun.log"\n' > "$d/okbin/bun"; chmod +x "$d/okbin/bun"
+( HOME="$fh"; PATH="$d/okbin:/usr/bin:/bin"; source "$REPO_ROOT/light/lib/opencode.sh"; update_opencode ) >/dev/null 2>&1
+assert_contains "fresh HOME: install really ran" "install -g opencode-ai" "$(cat "$fh/bun.log" 2>/dev/null)"
+assert_file_exists "fresh HOME: package lock in ~/.maude" "$fh/.maude/pkg-install.lock"
+assert_eq "~/.maude is created 0700" "700" "$(stat -c %a "$fh/.maude")"
+: > "$fh/.maude-update.lock"; : > "$fh/.maude-pkg-install.lock"
+( exec 7<"$fh/.maude-pkg-install.lock"; flock 7; HOME="$fh"; _remove_old_locks )
+assert_eq "old free lock removed" "no" "$([[ -e "$fh/.maude-update.lock" ]] && echo yes || echo no)"
+assert_file_exists "old held lock not removed" "$fh/.maude-pkg-install.lock"
+( HOME="$fh"; _remove_old_locks )
+assert_eq "old lock removed once it is free" "no" "$([[ -e "$fh/.maude-pkg-install.lock" ]] && echo yes || echo no)"
+# handover from an older script: fd 8 holds the OLD lock file
+out=$( ( HOME="$fh"; exec 8>>"$fh/.maude-update.lock"; flock -n 8; _MAUDE_UPDATE_STAGE2=1
+    _update_lock && echo took
+    ( _MAUDE_UPDATE_STAGE2=0; _update_lock ) 2>&1
+    flock -n "$fh/.maude-update.lock" true && echo old-free ) 2>&1 )
+assert_contains "handover: new lock taken" "took" "$out"
+assert_contains "handover: second run refused on the new lock" "already running" "$out"
+assert_contains "handover: old lock released" "old-free" "$out"
+
 # ── Progress helper (non-TTY) ───────────────────────────────────────
 declare -A JPID=() JRC=()
 ( exit 0 ) & JPID[a]=$!

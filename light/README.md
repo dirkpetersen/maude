@@ -164,7 +164,7 @@ The TUI is a full-screen Textual interface that replaces the command-line workfl
 
 | Control | Description |
 |---------|-------------|
-| *Autostart* checkbox | TUI auto-launch (default ON). Unchecking creates `~/.maude-tui-disabled` so future logins drop straight to the shell with the text banner. |
+| *Autostart* checkbox | TUI auto-launch (default ON). Unchecking creates `~/.maude/tui-disabled` so future logins drop straight to the shell with the text banner. |
 | *Perplexity MCP* checkbox | Hidden since Home/Work. The code is kept. |
 | *Agent installs* | `maude-bootstrap.sh` installs these agents on first install (`maude update` does not touch their binaries; each agent is installed and updated when you open it in the TUI, with a question at most once per 7 days, stamps in `~/.maude/agent-updates.json`; Claude Code is always updated by `maude update`): Codex (`codex`) and Grok (`grok`) through the reviewer libs, Antigravity (`agy`, Google manifest + SHA-512) and GitHub Copilot CLI (`copilot`, official script, no Node needed) through `lib/cli-tools.sh`, next to Kiro CLI and Crush. On Windows (`maude.exe`) and macOS Maude offers the same installs per user when you open a project with a missing agent; see `docs/windows-exe.md`. |
 | *Agent*, *Provider*, *Model* radio buttons | *Agent* chooses the tool that opens your projects (`Claude Code` default, `Codex`, `Antigravity`, `Grok CLI`, `Kiro CLI`, `GitHub Copilot CLI`, `OpenCode`, `Crush`, `Perplexity CLI`: a small chat with Perplexity Sonar, needs the Perplexity key). *Provider* is who you sign in with (`Anthropic`, `Bedrock`, `Foundry`, `Fireworks`, `Google`, `OpenAI`, `OpenRouter`, `Perplexity`, `xAI`, `Custom`, and `Own login` for Kiro CLI, GitHub Copilot CLI and Antigravity; Claude Code, Codex and Grok use their own login when no key is saved); agents and providers that the Home or Work ticks of the project do not allow are greyed out. *Model* lists the models of the agent, `auto` first. There is no Thinking column. Each project is Home or Work (press `t` to change it) and remembers its own agent, provider and model. See `docs/tui.md`. |
@@ -317,7 +317,7 @@ curl -fsSL "https://raw.githubusercontent.com/dirkpetersen/maude/main/light/maud
 rm -f ~/.maude-tui-last-update
 ```
 
-Then `maude update` to bring everything else current.
+Then `maude update` to bring everything else current. (Current versions keep the stamp in `~/.maude/tui-last-update`.)
 
 ### Bash login fails with `syntax error near unexpected token 'fi'`
 
@@ -342,10 +342,10 @@ The current `maude update` runs `python3 ~/.local/bin/maude.py --fix-bashrc`, wh
 The TUI auto-launches by default; if it isn't, check whether the opt-out flag exists:
 
 ```bash
-ls -la ~/.maude-tui-disabled
+ls -la ~/.maude/tui-disabled ~/.maude-tui-disabled   # new and old place
 ```
 
-Delete it (or untick the **Autostart** sidebar checkbox) to re-enable auto-launch. Note: the legacy `~/.maude-tui-autostart` flag is no longer consulted — only `~/.maude-tui-disabled` matters now.
+Delete it (or untick the **Autostart** sidebar checkbox) to re-enable auto-launch. Note: the legacy `~/.maude-tui-autostart` flag is no longer consulted — only `~/.maude/tui-disabled` (or the old `~/.maude-tui-disabled`) matters now.
 
 ### Web UI button doesn't start kanna
 
