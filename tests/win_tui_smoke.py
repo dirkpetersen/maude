@@ -1484,6 +1484,7 @@ try:
     # Home/Work flow: one-time notice, New project dialog, change tag with t, the tag in the Features column.
     from textual.widgets import RadioSet, Input
     maude.save_settings({}); maude.save_tool("Claude Code")          # no markers: the notice runs once
+    assert maude.clear_all_tags()                                     # earlier sections tagged projects by hand
     real_login, maude.have_claude_login = maude.have_claude_login, lambda: True
     async def check_tags():
         async with maude.MaudeApp().run_test(size=(140, 40)) as pilot:
@@ -1495,7 +1496,7 @@ try:
             table = await wait_table(pilot, 3)
             assert maude.load_settings().get("workhome_notice") == 1
             tags = lambda: [str(table.get_row_at(i)[2]) for i in range(table.row_count) if list(table.rows)[i].value != "__sep__"]
-            assert all(t.endswith("Untagged") for t in tags() if "Home" not in t), tags()  # nothing is tagged by itself
+            assert tags() and all(t.endswith("Untagged") for t in tags()), tags()  # nothing is tagged by itself
             # New project: Create stays disabled until Home or Work is chosen
             app.query_one("#btn-new").press()
             await wait_until(pilot, lambda: isinstance(app.screen, maude.NewProjectScreen))
@@ -2107,7 +2108,14 @@ try:
         rec = lambda: maude.load_projects().get(key, {})
         ushare = lambda: maude._read_share_json(maude.USAGE_SHARE)
 
-        async def switch(on, shown=None):
+        async def switch(on):
+            fake, maude.save_settings = maude.save_settings, _ss  # the real one: the fake rewrites usage.json without the marker
+            try:
+                return await press_switch(on)
+            finally:
+                maude.save_settings = fake
+
+        async def press_switch(on):
             async with maude.MaudeApp().run_test(size=(120, 40)) as pilot:
                 app = pilot.app
                 await wait_table(pilot, 2)
@@ -2124,11 +2132,12 @@ try:
                 await wait_until(pilot, lambda: maude.load_usage()["split"] is on)
                 await pilot.pause()
                 assert (app._tool, app._provider, app._model) == before == ("Claude Code", "foundry", "opus"), (before, app._tool)
+                return isinstance(app.screen, maude.NoticeScreen)
 
         maude.save_settings({"workhome_notice": 1, "usage": {"split": False}, "tags_seeded": 1})
         maude.save_project(pu, tag="home", **choice)
         maude.write_usage_share({"splitfirst": "home"}, maude.TAGS_SHARE)  # forced Windows mode on Linux does not sync it
-        await switch(True)
+        assert await switch(True)  # the new notice shows, although the old one was seen (workhome_notice = 1)
         assert rec() == choice, rec()
         assert maude._share_tags() == {} and ushare()[maude.SPLIT_MARK] == "cleared", (maude._share_tags(), ushare())
         assert not any("tag" in r for r in maude._load_local_projects().values())
@@ -2139,6 +2148,7 @@ try:
         maude.save_settings({"workhome_notice": 1, "usage": {**maude.load_usage(), "split": True}})
         maude.write_usage_share({**maude.load_usage(), maude.SPLIT_MARK: "cleared"})
         await switch(False)
+        maude.write_usage_share({"splitfirst": "work"}, maude.TAGS_SHARE)  # without the local marker the local tags go
         st = maude.load_settings(); st.pop(maude.SPLIT_MARK)
         maude._write_private(maude.SETTINGS_FILE, json.dumps(st).encode())
         await switch(True)

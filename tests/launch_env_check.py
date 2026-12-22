@@ -750,4 +750,21 @@ for mark, want in (("cleared", None), (True, "home")):
     maude.seed_tags_share()
     check("T3: seeding with marker %r gives tag %r" % (mark, want), maude.project_tag(tp) == want, maude.project_tag(tp))
 
+# U: the other side switched on first ("cleared"): this side drops its old local tags, keeps the shared ones.
+up = home / "Maude" / "Projects" / "handset"; up.mkdir(exist_ok=True)
+outkey = maude._project_key(home / "outside-proj")
+maude.write_usage_share({**maude.load_usage(), "split": False, maude.SPLIT_MARK: "cleared"})
+maude.write_usage_share({"handset": "home"}, maude.TAGS_SHARE)
+maude.save_settings({"workhome_notice": 1})
+maude._write_private(maude.PROJECTS_FILE, json.dumps({"version": 1, "projects": {
+    outkey: {"tag": "work", "agent": "Codex"}, maude._project_key(up): {"tag": "work", "model": "m"}}}).encode())
+maude.mark_split_used()
+check("U1: local tags gone, choice kept", maude._load_local_projects() == {outkey: {"agent": "Codex"}, maude._project_key(up): {"model": "m"}},
+      maude._load_local_projects())
+check("U2: the shared tag stays and comes back", maude._share_tags() == {"handset": "home"} and maude.project_tag(up) == "home")
+check("U3: marked, and the notice shows again", maude.load_settings().get(maude.SPLIT_MARK) == 1 and "workhome_notice" not in maude.load_settings())
+maude.save_project(home / "outside-proj", tag="home")
+maude.mark_split_used()
+check("U4: only once: a later tag stays", maude.project_tag(home / "outside-proj") == "home")
+
 sys.exit(1 if fails else 0)

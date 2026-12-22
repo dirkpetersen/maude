@@ -2661,25 +2661,39 @@ def seed_share(settings: dict) -> None:
 
 
 def mark_split_used() -> None:
-    """Home/Work is on already (an update, or the other side switched it on): remember it, so no tag is removed."""
+    """Note on this side that Home/Work is or was on (an update, or the other side switched it on). When the other side
+    removed all tags ("cleared"), this side drops its old local ones once, without writing the shared file: tags set
+    since then live there and come back at the next load_projects()."""
     st = load_settings()
-    if st.get(SPLIT_MARK) == 1 or not split_on(load_usage(st)):
+    if st.get(SPLIT_MARK) == 1:
         return
-    save_settings({**st, SPLIT_MARK: 1})
     shared = _read_share_json(USAGE_SHARE)
-    if isinstance(shared, dict) and not shared.get(SPLIT_MARK):
+    mark = shared.get(SPLIT_MARK) if isinstance(shared, dict) else None
+    st = {**st, SPLIT_MARK: 1}
+    if mark == "cleared":
+        projects = _load_local_projects()
+        if any("tag" in r for r in projects.values()):
+            if not _write_projects(_untagged(projects)):
+                return
+            st.pop("workhome_notice", None)  # tags went away: tell the user
+    elif not split_on(load_usage(st)):
+        return
+    save_settings(st)
+    if isinstance(shared, dict) and not mark:
         write_usage_share({**shared, SPLIT_MARK: True})
+
+
+def _untagged(projects: dict) -> dict:
+    """The records without their tags; a record that held nothing else is dropped."""
+    for rec in projects.values():
+        rec.pop("tag", None)
+    return {k: r for k, r in projects.items() if r}
 
 
 def clear_all_tags() -> bool:
     """The first switch-on of Home/Work: remove every tag, local and shared. Agent, provider and model stay."""
-    projects = {}
-    for key, rec in _load_local_projects().items():
-        rec.pop("tag", None)
-        if rec:
-            projects[key] = rec
     # the empty shared file is written even when it is missing: it overrules the other side's local tags
-    return _store_projects(projects) and write_usage_share({}, TAGS_SHARE)
+    return _store_projects(_untagged(_load_local_projects())) and write_usage_share({}, TAGS_SHARE)
 
 
 def seed_usage_share(settings: dict) -> None:
@@ -2898,7 +2912,15 @@ def _load_local_projects() -> dict:
 
 
 def _store_projects(projects: dict) -> bool:
-    """Atomic 0600 write; a corrupt existing file is first kept as project-tags.json.bak. True on success."""
+    """_write_projects, then the shared tags follow. True when the local file was written."""
+    if not _write_projects(projects):
+        return False
+    _sync_share_tags(projects)
+    return True
+
+
+def _write_projects(projects: dict) -> bool:
+    """Atomic 0600 write of the local file only; a corrupt existing file is first kept as project-tags.json.bak. True on success."""
     try:
         maude_dir()
         try:
@@ -2910,7 +2932,6 @@ def _store_projects(projects: dict) -> bool:
                                        + "\n").encode("utf-8"))
     except OSError:
         return False
-    _sync_share_tags(projects)
     return True
 
 
@@ -6965,6 +6986,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                 shown[section][key] = row
         if shown == old:
             return
+        mark_split_used()  # the other side may have switched on while this TUI ran
         s = load_settings()
         s["usage"] = shown
         shared = _read_share_json(USAGE_SHARE)
@@ -6974,6 +6996,7 @@ class CredsEntryScreen(ModalScreen[bool]):
                 raise OSError("the project tags (could not remove the old ones)")
             mark = "cleared"
             s["tags_seeded"] = 1
+            s.pop("workhome_notice", None)  # show the new notice, also after the old one
         mark = mark or split or old["split"]
         if mark:
             s[SPLIT_MARK] = 1
@@ -10086,9 +10109,11 @@ class MaudeApp(App):
         """Redraw only the Features cells: a tag change must not change a date or the row order."""
         table = self.query_one("#projects-table", DataTable)
         tags, split = load_projects(), split_on(self._usage)
-        for key, feats in self._feats.items():
-            cell = feature_cell(feats, tags.get(_project_key(key), {}).get("tag"), split)
+        cells = {k: feature_cell(f, tags.get(_project_key(k), {}).get("tag"), split) for k, f in self._feats.items()}
+        for key, cell in cells.items():
             table.update_cell(key, self._feat_col, _feature_text(cell), update_width=True)
+        if SEP_KEY in table.rows:  # the rule row is as wide as the column
+            table.update_cell(SEP_KEY, self._feat_col, Text("─" * max(map(len, ["Features", *cells.values()])), style="dim"), update_width=True)
 
     def _selected_project(self) -> Path | None:
         table = self.query_one("#projects-table", DataTable)
@@ -10582,6 +10607,8 @@ class MaudeApp(App):
         highlighted project's choice again."""
         self._settings = load_settings()
         was_split = split_on(self._usage)
+        mark_split_used()  # before the user can tag anything by hand
+        self._settings = load_settings()
         self._usage = load_usage(self._settings)
         self._custom = load_custom(self._settings)
         path = self._selected_project()
