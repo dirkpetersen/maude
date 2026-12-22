@@ -205,19 +205,19 @@ try:
             await pilot.click(rb("#agent-select", 6)); await pilot.pause()    # Kiro: only its own login
             await wait_until(pilot, lambda: app._tool == "Kiro CLI" and plabels() == ["Own login"])
             assert plabels() == ["Own login"] and pon() == ["Own login"] and app._provider == "login", (plabels(), pon())
-            assert labels("#model-select") == ["auto", "fable", "opus", "opus 5.5", "sonnet", "son 5.5", "haiku", "6.2 astra", "grok 4.7"], labels("#model-select")
+            assert labels("#model-select") == ["auto", "fable", "opus", "opus 5.6", "sonnet", "son 5.6", "haiku", "6.2 astra", "grok 4.7"], labels("#model-select")
             await pilot.click(rb("#model-select", 2)); await pilot.pause()    # Kiro: opus
-            await wait_until(pilot, lambda: app._model == "claude-opus-5.6")
-            assert maude.read_agent_models().get("Kiro CLI") == "claude-opus-5.6" and not maude.MODEL_FILE.exists(), get_on()
+            await wait_until(pilot, lambda: app._model == "claude-opus-5.5")
+            assert maude.read_agent_models().get("Kiro CLI") == "claude-opus-5.5" and not maude.MODEL_FILE.exists(), get_on()
             await pilot.click(rb("#agent-select", 4)); await pilot.pause()    # GitHub Copilot CLI: its own list
             await wait_until(pilot, lambda: app._tool == "GitHub Copilot CLI" and labels("#model-select")[-1] == "5.6 sol")
             assert labels("#model-select") == ["auto", "fable", "opus", "opus 5.5", "sonnet", "son 5.5", "haiku", "6.2 sol", "6.2 astra", "6.1 terra", "5.6 sol"], labels("#model-select")
-            assert get_on() == {"#agent-select": ["GitHub Copilot CLI"], "#model-select": ["opus"]} and app._model == "claude-opus-5.6", get_on()
+            assert get_on() == {"#agent-select": ["GitHub Copilot CLI"], "#model-select": ["opus 5.5"]} and app._model == "claude-opus-5.5", get_on()  # the Kiro pick (5.5) carries over
             await pilot.click(rb("#model-select", 7)); await pilot.pause()    # 6.2 sol
             await wait_until(pilot, lambda: app._model == "gpt-6.2-sol")
             assert maude.read_agent_models().get("GitHub Copilot CLI") == "gpt-6.2-sol" and maude.read_tool() == "GitHub Copilot CLI"
             await pilot.click(rb("#agent-select", 6)); await pilot.pause()    # back to Kiro CLI: remembers opus (gpt-6.2-sol is not in its list)
-            await wait_until(pilot, lambda: app._tool == "Kiro CLI" and app._model == "claude-opus-5.6")
+            await wait_until(pilot, lambda: app._tool == "Kiro CLI" and app._model == "claude-opus-5.5")
             await pilot.click(rb("#agent-select", 3)); await pilot.pause()    # Crush: no own login; the first allowed provider
             await wait_until(pilot, lambda: app._tool == "Crush")
             assert plabels() == ["Anthropic", "Fireworks", "Google", "OpenAI", "OpenRouter", "xAI", "Custom"] and pon() == ["Anthropic"], (plabels(), pon())
