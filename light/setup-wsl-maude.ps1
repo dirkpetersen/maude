@@ -1099,8 +1099,9 @@ foreach ($f in $filesToPipe) {
 Remove-ItemProperty -Path HKCU:\Software\Maude -Name Share -ErrorAction SilentlyContinue
 
 # Push host folder path so root-bootstrap.sh can configure the fstab mount.
-$HostFolder | wsl -d $DistroName -u root -- bash -c "cat > /tmp/maude-hostfolder && sed -i 's/\r$//' /tmp/maude-hostfolder"
-# base64: a piped text with a non-ASCII user name would be damaged by the PowerShell 5.1 code page
+# base64: a piped text with a non-ASCII user name would be damaged by the PowerShell 5.1 code page.
+# -i drops the CR that PowerShell adds to the pipe.
+[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($HostFolder)) | wsl -d $DistroName -u root -- bash -c "base64 -di > /tmp/maude-hostfolder"
 [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($BackupFolder)) | wsl -d $DistroName -u root -- bash -c "cat > /tmp/maude-backupfolder.b64"
 
 wsl -d $DistroName -u root -- bash /tmp/root-bootstrap.sh $DefaultUser
@@ -1111,6 +1112,12 @@ if ($LASTEXITCODE -ne 0) {
 
 # Restart so /etc/wsl.conf takes effect (default user, automount=false, interop=false).
 wsl --terminate $DistroName
+
+# Without the mount, projects stay inside the sandbox and teardown deletes them.
+wsl -d $DistroName -u $DefaultUser --exec mountpoint -q /home/$DefaultUser/Maude
+$shareMounted = $LASTEXITCODE -eq 0
+$shareError = "ERROR: ~/Maude is NOT mounted. Projects would NOT be stored on Windows ($HostFolder), and teardown would delete them. Do not put work into this sandbox."
+if (-not $shareMounted) { Write-Host $shareError -ForegroundColor Red }
 
 # Restore the saved logins and settings (archive part) before the bootstrap, so it sees them. Best effort:
 # a new sandbox with an empty backup folder restores nothing. The history part runs after the bootstrap.
@@ -1153,9 +1160,22 @@ if (Test-Path -LiteralPath $iconSrc) {
 }
 
 $wtSettingsPath = Find-WTSettingsPath
+$wtJson = $null
 if ($wtSettingsPath -and (Test-Path -LiteralPath $wtSettingsPath)) {
-    $wtJson = Get-Content -LiteralPath $wtSettingsPath -Raw | ConvertFrom-Json
-
+    $raw = Get-Content -LiteralPath $wtSettingsPath -Raw -Encoding UTF8
+    try { $wtJson = $raw | ConvertFrom-Json }
+    catch {
+        # PowerShell 5.1 rejects comments: drop the lines that start with // (never inside a JSON string).
+        try { $wtJson = (($raw -split "`n" | Where-Object { $_.TrimStart() -notlike '//*' }) -join "`n") | ConvertFrom-Json } catch { }
+    }
+    if (-not $wtJson -or -not $wtJson.profiles -or -not $wtJson.profiles.PSObject.Properties['list']) {
+        Write-Host "WARNING: cannot read $wtSettingsPath, so it is NOT changed (no Maude profile settings)." -ForegroundColor Yellow
+        $wtJson = $null
+    }
+} else {
+    Write-Host "Windows Terminal settings not found, skipping profile config." -ForegroundColor Gray
+}
+if ($wtJson) {
     $wtJson | Add-Member -NotePropertyName 'copyOnSelect' -NotePropertyValue $true -Force
 
     # Keep one Maude profile (customized), hide all template profiles, drop dupes.
@@ -1218,10 +1238,12 @@ if ($wtSettingsPath -and (Test-Path -LiteralPath $wtSettingsPath)) {
         $wtJson.profiles.list += $templateStub
     }
 
-    $wtJson | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $wtSettingsPath -Encoding UTF8
-    Write-Host "Windows Terminal profile created for $DistroName." -ForegroundColor Gray
-} else {
-    Write-Host "Windows Terminal settings not found, skipping profile config." -ForegroundColor Gray
+    $wtText = $wtJson | ConvertTo-Json -Depth 100
+    if ($wtText) {
+        Copy-Item -LiteralPath $wtSettingsPath -Destination "$wtSettingsPath.bak" -Force -ErrorAction Stop
+        $wtText | Set-Content -LiteralPath $wtSettingsPath -Encoding UTF8
+        Write-Host "Windows Terminal profile created for $DistroName." -ForegroundColor Gray
+    }
 }
 
 # Desktop shortcut
@@ -1275,3 +1297,4 @@ try {
 Write-Host ""
 Write-Host "Maude setup complete!" -ForegroundColor Cyan
 Write-Host "Launch Maude from the desktop shortcut or Windows Terminal." -ForegroundColor Green
+if (-not $shareMounted) { Write-Host $shareError -ForegroundColor Red }

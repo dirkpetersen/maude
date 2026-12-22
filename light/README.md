@@ -133,7 +133,7 @@ This removes the Maude distro, Windows Terminal profile, desktop shortcut, and Q
 ... teardown-wsl-maude.ps1 -IncludeTemplate
 ```
 
-For full machine cleanup (also removes the Windows Defender exclusion the admin phase added — requires elevation):
+For full machine cleanup (also removes the Windows Defender exclusion the admin phase added — run it as your normal user, it asks for elevation for that step only):
 
 ```powershell
 ... teardown-wsl-maude.ps1 -Admin -IncludeTemplate

@@ -81,7 +81,8 @@ def parse_fstab_share(text: str) -> str | None:
         f = line.split()
         if (len(f) >= 3 and not f[0].startswith("#") and f[2] == "drvfs"
                 and re.fullmatch(r"/home/[^/]+/Maude", f[1]) and re.match(r"[A-Za-z]:\\", f[0])):
-            return f[0].replace("\\040", " ")  # fstab escapes spaces as \040
+            # fstab escapes: \040 space, \134 backslash; one pass, so a decoded backslash is not read again
+            return re.sub(r"\\(040|134)", lambda m: chr(int(m[1], 8)), f[0])
     return None
 
 

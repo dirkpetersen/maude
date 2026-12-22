@@ -14,9 +14,10 @@
         - Optionally wsl --unregister the Ubuntu template(s) too
 
       Admin mode (-Admin, only useful with -IncludeTemplate):
-        - All of the above, PLUS
+        - All of the above (still as your own user), PLUS
         - Remove the Windows Defender exclusion that the setup admin
-          phase added for $env:LOCALAPPDATA\Maude*
+          phase added for $env:LOCALAPPDATA\Maude* (only this step is
+          elevated, with a UAC prompt)
 
     Most uninstalls are user-mode — the WSL distro registry, install
     directory, Windows Terminal profile, and desktop shortcut are all
@@ -28,8 +29,8 @@
     Backup: before the distro is unregistered, the sandbox saves its logins, keys, settings and history to
     %LOCALAPPDATA%\Maude\Home\<distro> (maude-backup.py save, repeated until it is complete; a hang is stopped after 10 minutes per run). If the save fails, nothing is removed; -SkipBackup removes the sandbox anyway. The backup folder is never
     removed unless -DeleteBackup is given AND you answer yes (default no). Without a terminal nothing is asked and
-    nothing is deleted. -BackupHandled is used internally when the script elevates itself: the save and the
-    questions are done by the normal user first (the elevated process may have another %LOCALAPPDATA%).
+    nothing is deleted. If the backup is not switched on, teardown asks before it removes the sandbox (without
+    a terminal it stops; -SkipBackup goes on).
 
 .NOTES
     Typical uninstall (user-mode, no admin needed):
@@ -49,7 +50,6 @@ param(
     [switch]$IncludeTemplate,
     [switch]$Admin,
     [switch]$DeleteBackup,
-    [switch]$BackupHandled,
     [switch]$SkipBackup
 )
 
@@ -58,6 +58,21 @@ param(
 # Template\ siblings explicitly. The Maude\ parent itself is left alone
 # for the same reason — it's the parent of Data\.
 $DataFolder = Join-Path $env:LOCALAPPDATA "Maude\Data"
+
+# Normalize once (C:/..., \..\, relative paths), so that the guards and the delete see the same path.
+function Get-NormalPath([string]$path) {
+    $p = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(($path -replace '^\\\\\?\\', ''))
+    return [IO.Path]::GetFullPath($p).TrimEnd('\')
+}
+try {
+    $InstallDir = Get-NormalPath $InstallDir
+    $DataFolder = Get-NormalPath $DataFolder
+    $LocalRoot  = Get-NormalPath (Join-Path $env:LOCALAPPDATA "Maude")
+} catch { $InstallDir = '' }
+if ($InstallDir.Length -le 2) {
+    Write-Host "STOP: -InstallDir is not a usable folder (a drive root is refused). Nothing was changed." -ForegroundColor Red
+    exit 1
+}
 
 Write-Host "=== Maude WSL Teardown ===" -ForegroundColor Cyan
 
@@ -119,16 +134,18 @@ exit 1
             Write-Host "Backup saved to $BackupFolder" -ForegroundColor Gray
         } elseif ($rc -eq 10 -or $rc -eq 11) {
             Write-Host "The backup is not switched on for this sandbox, so nothing was saved." -ForegroundColor Yellow
+            $question = "Remove the sandbox and lose these for good?"
             if ($localClaude) {
                 Write-Host "~/.claude is a local folder in this sandbox: ALL your Claude chats and settings will be LOST for good." -ForegroundColor Red
-                if (-not $SkipBackup -and -not (Read-YesNo "Remove the sandbox and lose the Claude chats?")) {
-                    Write-Host "Teardown stopped. Nothing was removed. (-SkipBackup removes it without a backup.)" -ForegroundColor Cyan
-                    return $false
-                }
+                $question = "Remove the sandbox and lose the Claude chats, logins and keys?"
             }
             Write-Host "If you go on, these are lost for good: the logins of the agents (Codex, Kiro, GitHub CLI and so on; Claude stays on the shared folder while ~/.claude is a link), your SSH and GPG keys, and your settings and API keys." -ForegroundColor Yellow
-            Write-Host "To switch the backup on first (and stop this teardown with Ctrl+C), run in PowerShell:" -ForegroundColor Yellow
+            Write-Host "To switch the backup on first, answer N (or stop with Ctrl+C) and run in PowerShell:" -ForegroundColor Yellow
             Write-Host "  curl.exe --ssl-no-revoke -fSLo `$env:TEMP\enable-backup.ps1 https://raw.githubusercontent.com/dirkpetersen/maude/main/light/enable-backup.ps1; powershell -ExecutionPolicy Bypass -File `$env:TEMP\enable-backup.ps1" -ForegroundColor Yellow
+            if (-not $SkipBackup -and -not (Read-YesNo $question)) {
+                Write-Host "Teardown stopped. Nothing was removed. (-SkipBackup removes it without a backup.)" -ForegroundColor Cyan
+                return $false
+            }
         } else {
             Write-Host "ERROR: the backup did not finish (code $rc). Changes since the last good save would be lost." -ForegroundColor Red
             if ($localClaude) { Write-Host "~/.claude is a local folder: the Claude chats since the last good save would be LOST." -ForegroundColor Red }
@@ -190,31 +207,11 @@ if ($others) {
     exit 1
 }
 
-# The save and the questions belong to the normal user (own %LOCALAPPDATA%, own distro); an elevated child skips them.
-if (-not $BackupHandled -and -not ($isElevated -and -not $Admin)) {
+# The save and the questions belong to the normal user (own %LOCALAPPDATA%, own distro). With -Admin
+# everything runs in this process too; only the Defender step at the end is elevated, because the admin
+# account may be another account with its own distros and %LOCALAPPDATA%.
+if (-not ($isElevated -and -not $Admin)) {
     if (-not (Invoke-BackupStep)) { exit 1 }
-}
-
-if ($Admin -and -not $isElevated) {
-    Write-Host "-Admin specified but PowerShell is not elevated. Self-elevating..." -ForegroundColor Yellow
-    try {
-        # The elevated child may have another %LOCALAPPDATA%: give it the distro name and the install folder of this user.
-        $flags = " -Admin -BackupHandled"
-        if ($IncludeTemplate) { $flags += " -IncludeTemplate" }
-        $dn = $DistroName.Replace("'", "''")
-        $id = $InstallDir.TrimEnd('\').Replace("'", "''")
-        if ($PSCommandPath) {
-            Start-Process powershell.exe -Verb RunAs -ArgumentList "-ExecutionPolicy Bypass -File `"$PSCommandPath`" -DistroName `"$DistroName`" -InstallDir `"$($InstallDir.TrimEnd('\'))`"$flags" -Wait
-        } else {
-            $extraArgs = " -DistroName '$dn' -InstallDir '$id'$flags"
-            $cmd = "Set-ExecutionPolicy Bypass -Scope Process -Force; & { `$f = `$env:TEMP + '\teardown-wsl-maude.ps1'; (New-Object Net.WebClient).DownloadFile('https://raw.githubusercontent.com/dirkpetersen/maude/main/light/teardown-wsl-maude.ps1', `$f); & `$f$extraArgs }"
-            Start-Process powershell.exe -Verb RunAs -ArgumentList "-ExecutionPolicy Bypass -Command `"$cmd`"" -Wait
-        }
-    } catch {
-        Write-Host "ERROR: Self-elevation failed." -ForegroundColor Red
-    }
-    Remove-BackupFolder
-    exit
 }
 
 if (-not $Admin -and $isElevated) {
@@ -249,7 +246,17 @@ function Remove-WTMaudeProfiles {
         Write-Host "Windows Terminal settings not found, skipping." -ForegroundColor Gray
         return
     }
-    $wtJson = Get-Content -LiteralPath $wtSettingsPath -Raw | ConvertFrom-Json
+    $raw = Get-Content -LiteralPath $wtSettingsPath -Raw -Encoding UTF8
+    $wtJson = $null
+    try { $wtJson = $raw | ConvertFrom-Json }
+    catch {
+        # PowerShell 5.1 rejects comments: drop the lines that start with // (never inside a JSON string).
+        try { $wtJson = (($raw -split "`n" | Where-Object { $_.TrimStart() -notlike '//*' }) -join "`n") | ConvertFrom-Json } catch { }
+    }
+    if (-not $wtJson -or -not $wtJson.profiles -or -not $wtJson.profiles.PSObject.Properties['list']) {
+        Write-Host "WARNING: cannot read $wtSettingsPath, so it is NOT changed. Remove the $DistroName profile by hand." -ForegroundColor Yellow
+        return
+    }
     $before = $wtJson.profiles.list.Count
     $removeNames = @($DistroName)
     if ($IncludeTemplate) { $removeNames += @("Ubuntu-24.04-Template", "Ubuntu-26.04-Template") }
@@ -260,9 +267,16 @@ function Remove-WTMaudeProfiles {
         }
     )
     if ($wtJson.profiles.list.Count -lt $before) {
-        $wtJson | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $wtSettingsPath -Encoding UTF8
-        $removed = $before - $wtJson.profiles.list.Count
-        Write-Host "Removed $removed profile(s) from Windows Terminal." -ForegroundColor Gray
+        $wtText = $wtJson | ConvertTo-Json -Depth 100
+        if (-not $wtText) { return }
+        try {
+            Copy-Item -LiteralPath $wtSettingsPath -Destination "$wtSettingsPath.bak" -Force -ErrorAction Stop
+            $wtText | Set-Content -LiteralPath $wtSettingsPath -Encoding UTF8
+            $removed = $before - $wtJson.profiles.list.Count
+            Write-Host "Removed $removed profile(s) from Windows Terminal." -ForegroundColor Gray
+        } catch {
+            Write-Host "WARNING: could not change ${wtSettingsPath}: $_" -ForegroundColor Yellow
+        }
     } else {
         Write-Host "No matching Windows Terminal profiles to remove." -ForegroundColor Gray
     }
@@ -308,7 +322,8 @@ try {
 # ── Step 2 (user): Unregister the Maude WSL distro ──
 # wsl --unregister writes to HKCU\...\Lxss — per-user, no admin needed.
 Write-Host "`n[2/4] Checking for $DistroName WSL distro..." -ForegroundColor Green
-if (Test-WslDistro $DistroName) {
+$wasRegistered = Test-WslDistro $DistroName
+if ($wasRegistered) {
     Write-Host "Unregistering $DistroName..."
     wsl --terminate $DistroName 2>$null
     wsl --unregister $DistroName 2>&1 | Out-Null
@@ -324,7 +339,7 @@ if (Test-WslDistro $DistroName) {
 # Browser bridge (enable-bridge.ps1): removed when no other Maude distro uses it.
 $bridgeDir = Join-Path $env:LOCALAPPDATA "Maude\bridge"
 $bridgeConfig = Join-Path $bridgeDir "bridge.json"
-if ($Admin -and -not (Test-Path -LiteralPath $bridgeConfig)) {
+if ($isElevated -and -not (Test-Path -LiteralPath $bridgeConfig)) {
     Write-Host "No browser bridge found for the account '$env:USERNAME'. If Maude was installed by another account, its" -ForegroundColor Yellow
     Write-Host "%LOCALAPPDATA%\Maude\bridge folder, the MaudeBridge logon entry and the running helper were NOT removed:" -ForegroundColor Yellow
     Write-Host "run enable-bridge.ps1 -Remove as that user." -ForegroundColor Yellow
@@ -357,16 +372,20 @@ Write-Host "`n[3/4] Removing install directory..." -ForegroundColor Green
 # Safety guard: NEVER delete a path that is %LOCALAPPDATA%\Maude itself
 # (parent of Data\) or that contains the Data\ subtree. The Data\ folder
 # holds user project work and must survive any teardown operation.
-$resolvedInstall = $InstallDir.TrimEnd('\').TrimEnd('/')
 # A distro that is still registered in this folder (or below it) is another sandbox, or an unregister that failed: never delete its disk.
-$usedBy = @(Get-DistrosIn $resolvedInstall)
-$resolvedLocalRoot = (Join-Path $env:LOCALAPPDATA "Maude").TrimEnd('\').TrimEnd('/')
-$dataParent = $DataFolder.TrimEnd('\').TrimEnd('/')
-if ($resolvedInstall -ieq $resolvedLocalRoot) {
+$usedBy = @(Get-DistrosIn $InstallDir)
+# Both paths end in a backslash, so that Maude2 is not taken as inside Maude.
+$installSlash = "$InstallDir\"
+$dataSlash = "$DataFolder\"
+if ($InstallDir -ieq $LocalRoot) {
     Write-Host "REFUSING to remove $InstallDir — this is the parent of Data\ and would delete user files." -ForegroundColor Red
     Write-Host "  (the safe install dir is $env:LOCALAPPDATA\Maude\OS)" -ForegroundColor Yellow
-} elseif ((Test-Path -LiteralPath $dataParent) -and ($dataParent -like "$resolvedInstall*")) {
-    Write-Host "REFUSING to remove $InstallDir — it contains the Data\ folder with user files." -ForegroundColor Red
+} elseif ($installSlash.StartsWith($dataSlash, [StringComparison]::OrdinalIgnoreCase) -or
+          ((Test-Path -LiteralPath $DataFolder) -and $dataSlash.StartsWith($installSlash, [StringComparison]::OrdinalIgnoreCase))) {
+    Write-Host "REFUSING to remove $InstallDir — it contains or is inside the Data\ folder with user files." -ForegroundColor Red
+} elseif ($isElevated -and -not $wasRegistered) {
+    # An elevated shell can belong to another account, which does not see the user's distro.
+    Write-Host "Keeping ${InstallDir}: '$DistroName' is not registered for '$env:USERNAME'. Run teardown without elevation to remove it." -ForegroundColor Yellow
 } elseif ($usedBy) {
     Write-Host "REFUSING to remove ${InstallDir}: the WSL distro '$($usedBy -join "', '")' is installed there." -ForegroundColor Red
     Write-Host "  (for a second sandbox pass its own folder with -InstallDir)" -ForegroundColor Yellow
@@ -451,13 +470,20 @@ if ($Admin) {
         (Join-Path $env:LOCALAPPDATA "Maude")
         (Join-Path $env:LOCALAPPDATA "Maude-Template")
     )
-    foreach ($excl in $exclusionPaths) {
-        try {
-            Remove-MpPreference -ExclusionPath $excl -ErrorAction Stop
-            Write-Host "  Removed exclusion: $excl" -ForegroundColor Gray
-        } catch {
-            # Silent: the exclusion likely wasn't there, which is fine.
+    # Only this runs elevated. The paths of THIS user are written into the command, single-quoted.
+    $cmd = ($exclusionPaths | ForEach-Object {
+        $q = [Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_)
+        "try { Remove-MpPreference -ExclusionPath '$q' -ErrorAction Stop } catch { }"
+    }) -join '; '
+    try {
+        if ($isElevated) {
+            & ([scriptblock]::Create($cmd))
+        } else {
+            Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -Command `"$cmd`"" -Wait -ErrorAction Stop
         }
+        Write-Host "  Removed the exclusions for: $($exclusionPaths -join ', ')" -ForegroundColor Gray
+    } catch {
+        Write-Host "WARNING: elevation failed, the Defender exclusion is still there." -ForegroundColor Yellow
     }
 } else {
     # Inform the user that the Defender exclusion is still present (it's
