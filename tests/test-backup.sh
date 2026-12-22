@@ -258,7 +258,7 @@ finish_claude_swap(boom); "ok"')"
 
 suite_header "backup: other code that reads ~/.claude works with a real folder (A6)"
 rh="$d/rd/home"; mkdir -p "$rh/.claude" "$d/rd/raw/light" "$d/rd/raw/.claude/skills/codex" "$d/rd/bin"
-cp "$L/MAUDE.md" "$d/rd/raw/light/MAUDE.md"; echo "user template" > "$d/rd/raw/light/CLAUDE.template.md"
+cp "$L/MAUDE.md" "$d/rd/raw/light/MAUDE.md"; echo "@MAUDE.md" > "$d/rd/raw/light/CLAUDE.template.md"
 cp "$REPO/.claude/skills/codex/SKILL.md" "$d/rd/raw/.claude/skills/codex/SKILL.md"
 # a fake git that "clones" two skill folders
 printf '#!/bin/sh\nfor a; do last="$a"; done\nmkdir -p "$last/skills/pdf" "$last/skills/docx"; echo s > "$last/skills/pdf/SKILL.md"; echo s > "$last/skills/docx/SKILL.md"\n' > "$d/rd/bin/git"; chmod +x "$d/rd/bin/git"
@@ -267,7 +267,7 @@ assert_contains "maude_fetch_skill installs into a real folder" "installed (new)
 assert_file_exists "... the skill file is there" "$rh/.claude/skills/codex/SKILL.md"
 rd 'refresh_claude_md' >/dev/null
 assert_file_exists "refresh_claude_md writes MAUDE.md into a real folder" "$rh/.claude/MAUDE.md"
-assert_eq "... and the user template once" "user template" "$(cat "$rh/.claude/CLAUDE.md")"
+assert_eq "... and the user template once" "@MAUDE.md" "$(cat "$rh/.claude/CLAUDE.md")"
 assert_eq "update_skills copies into a real folder" "2" "$(rd 'update_skills')"
 assert_file_exists "... a skill folder is there" "$rh/.claude/skills/pdf/SKILL.md"
 rd 'link_kiro_skills' >/dev/null

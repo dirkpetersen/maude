@@ -59,7 +59,12 @@ refresh_claude_md() {
 
     # CLAUDE.md template is created once and then user-owned.
     if [[ ! -f "$claude_md" ]]; then
-        curl -fsSL --max-time 10 "$MAUDE_RAW/CLAUDE.template.md" \
-            -o "$claude_md" 2>/dev/null || true
+        # Only a file with the include line is kept: a proxy page written once would stay for ever.
+        if curl -fsSL --max-time 10 "$MAUDE_RAW/CLAUDE.template.md" -o "$claude_md.new.$$" 2>/dev/null \
+           && grep -q '^@MAUDE\.md' "$claude_md.new.$$"; then
+            mv -f "$claude_md.new.$$" "$claude_md"
+        else
+            rm -f "$claude_md.new.$$"
+        fi
     fi
 }

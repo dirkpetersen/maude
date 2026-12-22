@@ -78,7 +78,7 @@ A sandbox that was moved is created again as a local folder. Setup restores logi
 - Any program of your Windows user can read the backup folder. It holds your SSH keys and logins.
 - An agent in the sandbox can read, change and delete the backup. Old copies of the archive help, but an agent that deletes everything wins. Keep the backup in mind when you give an agent full permissions.
 - A chat file that an agent writes at the moment of a save can be copied as half a line. The next save fixes it.
-- Windows does not tell apart names that differ only by case, and it refuses some characters. Such a file is reported by `maude backup status` and is not saved.
+- Windows does not tell apart names that differ only by case, and it refuses some characters. Such a file is reported by `maude backup status` and is not saved. A file that is already saved keeps its copy. A `.db` or `.sqlite` file that is not an SQLite database is saved as a normal file.
 
 ## Teardown
 

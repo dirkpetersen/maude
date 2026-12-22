@@ -101,7 +101,8 @@ usermod -aG mom "$USERNAME" 2>/dev/null || true
 # ── Read host folder path (written by setup-wsl-maude.ps1) ──────────
 HOST_FOLDER=""
 if [[ -f /tmp/maude-hostfolder ]]; then
-    HOST_FOLDER=$(cat /tmp/maude-hostfolder)
+    # Drop a UTF-8 BOM and CRs that the PowerShell pipe can add.
+    HOST_FOLDER=$(sed $'1s/^\xef\xbb\xbf//; s/\r$//' /tmp/maude-hostfolder)
 fi
 
 # ── WSL config (default user + sandbox: disable Windows drive mounts) ─
@@ -167,8 +168,8 @@ if [[ -n "$HOST_FOLDER" ]]; then
     mkdir -p "$MOUNT_POINT"
     chown "$USERNAME:$USERNAME" "$MOUNT_POINT"
 
-    # Escape spaces as \040 for fstab (backslashes are literal for drvfs paths)
-    FSTAB_SRC=$(echo "$HOST_FOLDER" | sed 's/ /\\040/g')
+    # A backslash before three octal digits (C:\Users\104523) would be read as an fstab escape: write it as \134. Spaces: \040.
+    FSTAB_SRC=$(printf '%s' "$HOST_FOLDER" | sed -E 's/\\([0-7]{3})/\\134\1/g; s/ /\\040/g')
     USER_UID=$(id -u "$USERNAME")
     USER_GID=$(id -g "$USERNAME")
 

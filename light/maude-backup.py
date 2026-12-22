@@ -223,7 +223,11 @@ def is_db(name):
 @contextlib.contextmanager
 def snapshot(p):
     """The file itself, or for an SQLite file a consistent copy made with the SQLite backup function."""
-    if not is_db(p.name):
+    head = b""
+    if is_db(p.name):
+        with open(p, "rb") as f:
+            head = f.read(16)
+    if head != b"SQLite format 3\0":       # not a database by content (a locked or damaged one has the header): plain copy
         yield p
         return
     d = Path(tempfile.mkdtemp(prefix="maude-snap-", dir=STATE))
@@ -580,7 +584,8 @@ def mirror_sync(deadline, force, st, problems):
         st["warning"] = "mirror: %d of %d saved history files are gone from the sandbox; nothing changed (save --force accepts)" % (len(lost), len(live))
         return None
     t, partial, nowt, flushed = 0, False, now().timestamp(), time.monotonic()
-    fold = {}
+    # Names already saved come first: a later name that differs only by case must not overwrite their copy.
+    fold = {r.casefold(): r for r in live if r in src or r in prot}
     for r in sorted(src):
         if fold.setdefault(r.casefold(), r) != r:     # the Windows folder cannot hold two names that differ only by case
             problems.append("name differs only by case from another file, not saved: " + r)
@@ -614,7 +619,8 @@ def mirror_sync(deadline, force, st, problems):
     if not st.get("warning"):                 # delete a copy only 7 days after it vanished, and never while a warning is open
         for r in [r for r, v in files.items() if v.get("gone") and r not in prot and nowt - v["gone"] > KEEP_GONE_DAYS * 86400
                   and not (r.startswith(".claude/") and not claude_live())]:
-            (DEST / "mirror" / r).unlink(missing_ok=True)
+            if not any(k != r and k.casefold() == r.casefold() and not v.get("gone") for k, v in files.items()):
+                (DEST / "mirror" / r).unlink(missing_ok=True)   # else (renamed only by case) it is the other name's copy
             del files[r]
             dirty = True
     if dirty:
@@ -1490,17 +1496,21 @@ def bring_back(new, done):
     return n, failed, clash
 
 
-def backup_missing(done):
+def backup_missing(done, twins=None):
     """Files below ~/.claude (or ALT) that the tool saves but the backup does not hold with the same checksum."""
     arch = archives()
     mem = arch[0][1]["members"] if arch else {}
     mir = jload(DEST / "mirror.json", {}).get("files", {})
-    out, fold = [], {}
+    out = []
+    # As mirror_sync: the name already saved wins over one that differs only by case.
+    fold = {r.casefold(): r for r, v in mir.items() if not v.get("gone") and P(r).exists()}
     for root in A + M:
         for r, st in walk(root) if root == ".claude" or root.startswith(".claude/") else []:
             if not stat.S_ISREG(st.st_mode) or r == ".claude/" + LOCAL_MARK or (root == ".claude" and in_a(r)):
                 continue
             if root not in A and fold.setdefault(r.casefold(), r) != r:
+                if twins is not None:
+                    twins.append(r)
                 continue                      # a name that differs only by case: the mirror keeps one of them (a problem line says so)
             want = done.get(r[8:])
             got = (mem if root in A else mir).get(r)
@@ -1775,7 +1785,11 @@ def cmd_forget(a):
     if cmd_save(save_args(), lk) != 0:
         print("The backup is not up to date (maude backup status). Nothing was deleted.")
         return 1
-    miss = backup_missing({r: (None, file_sha(c / r)) for r, v in scan(c).items() if v[0] == stat.S_IFREG})
+    twins = []
+    miss = backup_missing({r: (None, file_sha(c / r)) for r, v in scan(c).items() if v[0] == stat.S_IFREG}, twins)
+    if twins:
+        print("Nothing was deleted. These files are not in the backup, because their name differs only by case from a saved file. Rename or delete them, then run this again: %s" % ", ".join(twins[:5]))
+        return 1
     if miss:
         print("The backup does not hold these files with the same content, nothing was deleted: %s" % ", ".join(miss[:5]))
         return 1

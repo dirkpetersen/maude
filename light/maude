@@ -109,6 +109,12 @@ delete_project() {
         exit 1
     fi
 
+    # The name is one folder in Projects: no path, no '.', '..' or hidden folder.
+    if [[ "$name" == .* || "$name" == */* || "$name" == *\\* ]]; then
+        echo -e "${RED}Error: '$name' is not a project name.${NC}" >&2
+        exit 1
+    fi
+
     local path="$PROJECTS_DIR/$name"
     local deleted_dir="$PROJECTS_DIR/.deleted"
 
@@ -126,13 +132,16 @@ delete_project() {
     case "$answer" in
         [Yy]|[Yy][Ee][Ss])
             mkdir -p "$deleted_dir"
-            # If a previously deleted version exists, remove it first
-            if [[ -d "$deleted_dir/$name" ]]; then
-                rm -rf "$deleted_dir/$name"
+            # Never remove an older deleted copy: the new one gets a time stamp (and a number) in its name.
+            local target="$deleted_dir/$name" base n=2
+            if [[ -e "$target" || -L "$target" ]]; then
+                base="$target.$(date +%Y%m%d-%H%M%S)"
+                target="$base"
+                while [[ -e "$target" || -L "$target" ]]; do target="$base-$n"; n=$((n + 1)); done
             fi
-            mv "$path" "$deleted_dir/$name"
+            mv -T "$path" "$target" || exit 1
             echo ""
-            echo -e "${GREEN}Project '$name' moved to .deleted/${NC}"
+            echo -e "${GREEN}Project '$name' moved to .deleted/${target##*/}${NC}"
             echo ""
             ;;
         *)
@@ -297,9 +306,16 @@ _inline_ensure_tool_symlinks() {
 load_lib() {
     local name="$1"
     local lib="$MAUDE_LIB_DIR/$name"
-    if [[ ! -f "$lib" ]]; then
+    # A missing file or one without a shell function (a proxy page) is fetched again; only a checked copy is kept.
+    if ! grep -q '^[a-z_]*()' "$lib" 2>/dev/null; then
         mkdir -p "$MAUDE_LIB_DIR"
-        curl -fsSL --max-time 10 "$GH_RAW/lib/$name" -o "$lib" 2>/dev/null || return 1
+        if curl -fsSL --max-time 10 "$GH_RAW/lib/$name" -o "$lib.new.$$" 2>/dev/null \
+           && grep -q '^[a-z_]*()' "$lib.new.$$"; then
+            mv -f "$lib.new.$$" "$lib"
+        else
+            rm -f "$lib.new.$$"
+            return 1
+        fi
     fi
     # shellcheck source=/dev/null
     . "$lib"
@@ -683,6 +699,7 @@ update_all() {
 
     _alloc_job maudepy
     ( mkdir -p "$(dirname "$MAUDE_PY")"
+      py_rc=0
       if _fetch_maude_py "$ts"; then
           # Mark today's daily-update stamp so maude.py's own self-update
           # doesn't re-fetch on the next launch.
@@ -691,10 +708,12 @@ update_all() {
           rm -rf "$(dirname "$MAUDE_PY")/__pycache__"
       else
           echo "could not fetch a valid maude.py (kept existing copy)"
-          exit 1
+          py_rc=1
       fi
-      _fetch_pplx_tui "$ts" 2>&1 || true  # the Perplexity CLI agent: its failure must not fail the maude.py job
-      _fetch_backup_tool "$ts" 2>&1 || true  # the backup tool: same rule
+      # The Perplexity CLI agent and the backup tool print their own warning; a failure fails this job.
+      _fetch_pplx_tui "$ts" 2>&1 || py_rc=1
+      _fetch_backup_tool "$ts" 2>&1 || py_rc=1
+      exit $py_rc
     ) > "${JOUT[maudepy]}" 2>&1 8>&- &
     JPID[maudepy]=$!
 
@@ -1332,8 +1351,8 @@ esac
 PROJECT_NAME="$1"
 
 # Basic name validation
-if [[ "$PROJECT_NAME" =~ [^a-zA-Z0-9._-] ]]; then
-    echo -e "${RED}Error: Project name can only contain letters, numbers, dots, dashes, and underscores.${NC}" >&2
+if [[ "$PROJECT_NAME" =~ [^a-zA-Z0-9._-] || "$PROJECT_NAME" == .* ]]; then
+    echo -e "${RED}Error: Project name can only contain letters, numbers, dots, dashes, and underscores, and cannot start with a dot.${NC}" >&2
     echo "" >&2
     echo "Examples of valid names:  banana, my-app, test_01, v2.0" >&2
     exit 1
@@ -1400,9 +1419,14 @@ if ! declare -F refresh_claude_md >/dev/null; then
                 rm -f "$tmp"
             fi
         fi
-        if [[ ! -f "$HOME/.claude/CLAUDE.md" ]]; then
-            curl -fsSL --max-time 10 "$GH_RAW/CLAUDE.template.md" \
-                -o "$HOME/.claude/CLAUDE.md" 2>/dev/null || true
+        local md="$HOME/.claude/CLAUDE.md"
+        if [[ ! -f "$md" ]]; then
+            if curl -fsSL --max-time 10 "$GH_RAW/CLAUDE.template.md" -o "$md.new.$$" 2>/dev/null \
+               && grep -q '^@MAUDE\.md' "$md.new.$$"; then
+                mv -f "$md.new.$$" "$md"
+            else
+                rm -f "$md.new.$$"
+            fi
         fi
     }
 fi
